@@ -1,4 +1,4 @@
-# Govee 2.0 support matrix
+# Govee Connect support matrix
 
 Version 0.2.0 beta. **Nothing in this matrix is claimed hardware-proven
 by this project yet.** "Listed" means the model or category appears in

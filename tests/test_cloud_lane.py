@@ -1,4 +1,4 @@
-"""Offline tests for the Govee 2.0 cloud lane and transport labelling.
+"""Offline tests for the Govee Connect cloud lane and transport labelling.
 
 No Home Assistant, no network, no real API key: the cloud session is mocked.
 Run: python3 -m unittest discover -s tests -v
@@ -11,7 +11,7 @@ import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PKG = ROOT / "custom_components" / "govee_2_0"
+PKG = ROOT / "custom_components" / "govee_connect"
 
 
 def load(name):

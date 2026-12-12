@@ -1,0 +1,89 @@
+"""Honest per-device transport labelling and local-wins de-duplication.
+
+Pure helpers (no Home Assistant imports) so they can be unit-tested offline.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+TRANSPORT_LOCAL_BLUETOOTH = "local_bluetooth"
+TRANSPORT_LOCAL_LAN = "local_lan"
+TRANSPORT_CLOUD = "cloud"
+TRANSPORT_CLOUD_FALLBACK = "cloud_fallback"
+
+TRANSPORT_LABELS = {
+    TRANSPORT_LOCAL_BLUETOOTH: "Local — Bluetooth",
+    TRANSPORT_LOCAL_LAN: "Local — LAN (Wi-Fi)",
+    TRANSPORT_CLOUD: "Cloud — Govee Developer API",
+    TRANSPORT_CLOUD_FALLBACK: "Cloud fallback — Govee Developer API (local device also exists)",
+}
+
+UNKNOWN_MODEL_EXPLANATION = (
+    "This model is not in the known capability list, so only on/off is "
+    "offered. Brightness, colour and scenes are not guessed at. Report the "
+    "exact model number to get it added."
+)
+
+
+def transport_label(transport: str) -> str:
+    """Human label shown in device info, setup and diagnostics."""
+    return TRANSPORT_LABELS.get(transport, transport)
+
+
+def normalize_device_id(value: Any) -> str:
+    """Normalize a MAC/device id for cross-transport matching.
+
+    ``AA:BB:CC:DD:EE:FF``, ``aa-bb-cc-dd-ee-ff`` and ``AABBCCDDEEFF``
+    all normalize to the same string. Non-hex ids keep their alphanumerics.
+    """
+    if value is None:
+        return ""
+    return re.sub(r"[^0-9A-Za-z]", "", str(value)).upper()
+
+
+def local_device_ids(entries: Iterable[Mapping[str, Any]]) -> set[str]:
+    """Collect normalized ids of locally configured devices.
+
+    Each entry mapping may carry ``unique_id`` and a ``data`` mapping; LAN
+    entries store their device id under ``lan_device_id``.
+    """
+    ids: set[str] = set()
+    for entry in entries:
+        for candidate in (
+            entry.get("unique_id"),
+            (entry.get("data") or {}).get("lan_device_id"),
+        ):
+            normalized = normalize_device_id(candidate)
+            # Cloud entries use a synthetic unique id; never treat it as local.
+            if normalized and not normalized.startswith("GOVEECLOUD"):
+                ids.add(normalized)
+    return ids
+
+
+def partition_cloud_devices(
+    devices: Iterable[Mapping[str, Any]],
+    local_ids: set[str],
+    *,
+    cloud_fallback_enabled: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split cloud devices into (to_create, skipped_as_local_duplicates).
+
+    Local wins: a cloud device whose id matches a locally configured
+    device is skipped unless the user explicitly enabled cloud fallback,
+    in which case it is created and labelled as fallback — never silent.
+    """
+    create: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for device in devices:
+        item = dict(device)
+        matched = normalize_device_id(item.get("device")) in local_ids
+        if matched and not cloud_fallback_enabled:
+            item["transport"] = "local (cloud duplicate skipped)"
+            skipped.append(item)
+            continue
+        item["transport"] = TRANSPORT_CLOUD_FALLBACK if matched else TRANSPORT_CLOUD
+        create.append(item)
+    return create, skipped

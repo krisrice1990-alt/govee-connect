@@ -1,4 +1,4 @@
-# Govee 2.0 for Home Assistant
+# Govee Connect for Home Assistant
 
 One Home Assistant integration for Govee devices.
 
@@ -50,11 +50,11 @@ Cloud is never silent.
 
 1. In Home Assistant, open **HACS**.
 2. Open the **⋮** menu and choose **Custom repositories**.
-3. Add `https://github.com/krisrice1990-alt/govee-2.0` with
+3. Add `https://github.com/krisrice1990-alt/govee-connect` with
    type **Integration**.
-4. Find **Govee 2.0**, download it, and restart Home Assistant.
+4. Find **Govee Connect**, download it, and restart Home Assistant.
 5. Go to **Settings → Devices & Services → Add Integration** and
-   search for **Govee 2.0**.
+   search for **Govee Connect**.
 
 For LAN lights, first enable **LAN Control** for the device in the
 Govee Home app (device settings). For Bluetooth, the device must be
