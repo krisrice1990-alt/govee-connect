@@ -39,6 +39,11 @@ PARALLEL_UPDATES = 0
 async def async_setup_entry(
     hass: HomeAssistant, entry: GoveeBLEConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
+    from .cloud_coordinator import GoveeCloudCoordinator
+    if isinstance(entry.runtime_data, GoveeCloudCoordinator):
+        from .cloud_entities import async_setup_cloud_platform
+        async_setup_cloud_platform("sensor", hass, entry, async_add_entities)
+        return
     coordinator = entry.runtime_data
     if isinstance(coordinator, GoveePassiveSensorCoordinator):
         if coordinator.model in PASSIVE_CLIMATE_SENSOR_MODELS:

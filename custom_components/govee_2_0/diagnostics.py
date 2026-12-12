@@ -15,7 +15,7 @@ from .effect_diagnostics import empty_effect_diagnostic_snapshot
 from .h6199_calibration import WHITE_BALANCE_POSITIONS
 from .video_applicability import h6199_camera_controls_state, video_control_states
 
-REDACT_KEYS = {"address", "unique_id"}
+REDACT_KEYS = {"address", "unique_id", "api_key", "lan_ip", "device", "device_id"}
 
 
 async def async_get_config_entry_diagnostics(
@@ -23,6 +23,8 @@ async def async_get_config_entry_diagnostics(
     entry: GoveeBLEConfigEntry,
 ) -> dict[str, Any]:
     coordinator = entry.runtime_data
+    if not (hasattr(coordinator, "packet_log") and hasattr(coordinator, "profile")):
+        return _non_ble_light_diagnostics(entry, coordinator)
     packet_log = [_bounded_packet_entry(entry) for entry in coordinator.packet_log[-PACKET_LOG_LIMIT:]]
     last_rx_aa05_raw = next(
         (
@@ -40,6 +42,7 @@ async def async_get_config_entry_diagnostics(
     expected_brightness = coordinator._expected_state.get("brightness_pct")
     white_balance = coordinator.white_balance
     coordinator_data = {
+        "transport": "Local — Bluetooth",
         "address": coordinator.address,
         "model": coordinator.model,
         "release_capabilities": diagnostics_release_capabilities(coordinator.model),
@@ -301,3 +304,64 @@ def _active_effect_state(hass: HomeAssistant, config_entry_id: str) -> dict[str,
     if cache is None or (state := cache.get(config_entry_id)) is None:
         return None
     return cast(dict[str, Any], state.to_public_dict())
+
+def _non_ble_light_diagnostics(entry: Any, coordinator: Any) -> dict[str, Any]:
+    """Diagnostics for LAN, passive BLE, appliance BLE and cloud entries.
+
+    Transport is labelled plainly; API key, IPs and device ids are redacted.
+    """
+    from .cloud_api import redact
+    from .const import CONF_TRANSPORT, TRANSPORT_CLOUD
+    from .transport_label import UNKNOWN_MODEL_EXPLANATION, transport_label
+
+    if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
+        devices = [
+            {
+                "sku": d.sku,
+                "name": d.name,
+                "type": d.device_type,
+                "transport": transport_label(d.transport),
+                "online": d.online,
+                "capabilities": [
+                    {"type": c.type, "instance": c.instance} for c in d.capabilities
+                ],
+                "state_instances": sorted(d.state),
+            }
+            for d in getattr(coordinator, "devices", {}).values()
+        ]
+        coordinator_data: dict[str, Any] = {
+            "transport": transport_label("cloud"),
+            "cloud_fallback_enabled": getattr(coordinator, "cloud_fallback_enabled", False),
+            "devices": devices,
+            "skipped_local_duplicates": redact(
+                getattr(coordinator, "skipped_local_duplicates", [])
+            ),
+        }
+    elif "lan_ip" in entry.data:
+        known = getattr(coordinator, "is_known_model", None)
+        coordinator_data = {
+            "transport": transport_label("local_lan"),
+            "model": getattr(coordinator, "sku", None),
+            "known_model": known,
+            "unknown_model_explanation": None if known else UNKNOWN_MODEL_EXPLANATION,
+            "available": getattr(coordinator, "available", None),
+        }
+    else:
+        coordinator_data = {
+            "transport": transport_label("local_bluetooth"),
+            "model": getattr(coordinator, "model", None),
+            "available": getattr(coordinator, "available", None),
+        }
+    return {
+        "entry": async_redact_data(
+            {
+                "entry_id": entry.entry_id,
+                "unique_id": entry.unique_id,
+                "data": dict(entry.data),
+                "options": dict(entry.options),
+            },
+            REDACT_KEYS,
+        ),
+        "coordinator": async_redact_data(coordinator_data, REDACT_KEYS),
+    }
+

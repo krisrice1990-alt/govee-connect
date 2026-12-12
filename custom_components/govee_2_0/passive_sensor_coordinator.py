@@ -31,7 +31,7 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[ClimateAdvertisement |
             identifiers={(DOMAIN, self.address)},
             name=f"Govee {self.model}",
             manufacturer="Govee",
-            model=self.model,
+            model=f"{self.model} — Local — Bluetooth",
         )
 
     async def async_setup(self) -> None:

@@ -1,27 +1,84 @@
 {
   "entity": {
     "switch": {
-      "low_blue_light": {"name": "Low-blue-light"},
-      "gradual": {"name": "Gradual"},
-      "limit": {"name": "Limit"},
-      "power_off_memory": {"name": "Power-off memory"},
-      "panel_enabled": {"name": "Panel enabled"},
-      "ring_enabled": {"name": "Ring enabled"},
-      "left_bar_enabled": {"name": "Left light bar enabled"},
-      "right_bar_enabled": {"name": "Right light bar enabled"}
+      "low_blue_light": {
+        "name": "Low-blue-light"
+      },
+      "gradual": {
+        "name": "Gradual"
+      },
+      "limit": {
+        "name": "Limit"
+      },
+      "power_off_memory": {
+        "name": "Power-off memory"
+      },
+      "panel_enabled": {
+        "name": "Panel enabled"
+      },
+      "ring_enabled": {
+        "name": "Ring enabled"
+      },
+      "left_bar_enabled": {
+        "name": "Left light bar enabled"
+      },
+      "right_bar_enabled": {
+        "name": "Right light bar enabled"
+      }
     },
     "number": {
-      "low_blue_light_level": {"name": "Low-blue-light level"}
+      "low_blue_light_level": {
+        "name": "Low-blue-light level"
+      }
     },
     "select": {
-      "strip_direction": {"name": "Strip direction", "state": {"clockwise": "Clockwise", "anticlockwise": "Anticlockwise"}},
-      "camera_position": {"name": "Camera position", "state": {"top": "Top", "bottom": "Bottom"}},
-      "gradient": {"name": "Gradient", "state": {"off": "Off", "on": "On"}},
-      "configured_strings": {"name": "Configured bulb strings", "state": {"1": "One string (15 bulbs)", "2": "Two strings (30 bulbs)"}},
-      "power_on_behaviour": {"name": "Power-on behaviour", "state": {"previous": "Previous state", "on": "On", "off": "Off"}}
+      "strip_direction": {
+        "name": "Strip direction",
+        "state": {
+          "clockwise": "Clockwise",
+          "anticlockwise": "Anticlockwise"
+        }
+      },
+      "camera_position": {
+        "name": "Camera position",
+        "state": {
+          "top": "Top",
+          "bottom": "Bottom"
+        }
+      },
+      "gradient": {
+        "name": "Gradient",
+        "state": {
+          "off": "Off",
+          "on": "On"
+        }
+      },
+      "configured_strings": {
+        "name": "Configured bulb strings",
+        "state": {
+          "1": "One string (15 bulbs)",
+          "2": "Two strings (30 bulbs)"
+        }
+      },
+      "power_on_behaviour": {
+        "name": "Power-on behaviour",
+        "state": {
+          "previous": "Previous state",
+          "on": "On",
+          "off": "Off"
+        }
+      }
     },
     "sensor": {
-      "camera_status": {"name": "Camera status", "state": {"absent": "Absent", "healthy": "Connected", "incompatible": "Incompatible", "unknown": "Unknown"}}
+      "camera_status": {
+        "name": "Camera status",
+        "state": {
+          "absent": "Absent",
+          "healthy": "Connected",
+          "incompatible": "Incompatible",
+          "unknown": "Unknown"
+        }
+      }
     }
   },
   "config": {
@@ -48,11 +105,13 @@
         "description": "Do you want to set up the Govee {model} found via Bluetooth?"
       },
       "user": {
+        "title": "Add Govee device",
+        "description": "Local first: Bluetooth and LAN devices work with no Govee account. Cloud is only for devices that have no local path, and needs a Govee Developer API key (never your account password).",
         "data": {
           "transport": "Connection type"
         },
         "data_description": {
-          "transport": "Choose Bluetooth for direct local BLE control, or LAN (Wi-Fi) for direct local network control."
+          "transport": "Local devices are labelled Local. Cloud devices are labelled Cloud. If a device can do both, local wins and the cloud copy is skipped unless you turn on cloud fallback."
         }
       },
       "manual_ble": {
@@ -98,6 +157,25 @@
           "h6102_app_firmware": "Use the exact value shown by Govee Home, for example 1.03.01. Leave blank to store no firmware context.",
           "h6102_app_hardware": "Use the exact value shown by Govee Home, for example 1.00.03. Leave blank to store no hardware context."
         }
+      },
+      "cloud": {
+        "title": "Govee cloud (API key)",
+        "description": "Only for devices with no local path. Paste a Govee Developer API key from the Govee Home app (About → Apply for API Key). Never enter your Govee account password here — it is not asked for and not used. Warning: asking Govee for a new API key cancels older keys. Devices already set up locally will be skipped (local wins) unless cloud fallback is on.",
+        "data": {
+          "api_key": "Govee Developer API key",
+          "cloud_fallback": "Cloud fallback for local devices"
+        },
+        "data_description": {
+          "api_key": "Stored only in this Home Assistant config entry and hidden in diagnostics.",
+          "cloud_fallback": "Off by default. When on, cloud copies of local devices are also added and labelled Cloud fallback. Never silent."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Govee API key rejected",
+        "description": "Paste a current Govee Developer API key. Warning: asking Govee for a new API key cancels older keys.",
+        "data": {
+          "api_key": "Govee Developer API key"
+        }
       }
     },
     "error": {
@@ -107,8 +185,11 @@
       "invalid_pact": "Select a known Pact or leave it automatic.",
       "cannot_connect": "Unable to connect to the device.",
       "model_mismatch": "The device at this address advertises a different supported model.",
-      "unknown": "Unexpected error while validating the device."
-      ,"no_device_selected": "Select a discovered device or enter both an IP address and model."
+      "unknown": "Unexpected error while validating the device.",
+      "no_device_selected": "Select a discovered device or enter both an IP address and model.",
+      "invalid_api_key": "That API key was rejected by Govee. Check the key, or ask Govee for a new one (a new key cancels older keys).",
+      "cannot_connect_cloud": "Could not reach Govee cloud. Check internet access and try again.",
+      "rate_limited": "Govee cloud rate limit reached. Wait a few minutes and try again."
     },
     "abort": {
       "already_configured": "Device is already configured",
@@ -271,7 +352,8 @@
           "show_experimental_feedback": "Show experimental feedback notice",
           "fade": "Colour change fade",
           "fade_on": "Power-on fade-in",
-          "fade_off": "Power-off fade-to-black"
+          "fade_off": "Power-off fade-to-black",
+          "cloud_fallback": "Cloud fallback for local devices"
         },
         "data_description": {
           "connection_mode": "Release disconnects after use so the Govee app can connect. Hold keeps the BLE connection open and may prevent the app from connecting.",
@@ -279,7 +361,8 @@
           "show_experimental_feedback": "Show the feedback notice in Effect Studio for this light.  Turning this off hides it for all users.  Hide in Studio dismisses it only for the current tab session.",
           "fade": "Crossfade duration for an ordinary colour or colour-temperature change while the light is already on.",
           "fade_on": "Ramp-up duration when the light turns on, fading in from black.",
-          "fade_off": "Fade-to-black duration before the light powers off."
+          "fade_off": "Fade-to-black duration before the light powers off.",
+          "cloud_fallback": "Off by default. When on, cloud copies of local devices are added and labelled Cloud fallback. Local still wins by default; this is never silent."
         }
       }
     }

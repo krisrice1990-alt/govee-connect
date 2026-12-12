@@ -635,7 +635,8 @@
   ],
   "requirements": [
     "kaitaistruct==0.11",
-    "govee-local-api>=3.1.0"
+    "govee-local-api>=3.1.0",
+    "requests>=2.31.0"
   ],
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

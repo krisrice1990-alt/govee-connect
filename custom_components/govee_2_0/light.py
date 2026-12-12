@@ -209,6 +209,11 @@ async def async_setup_entry(
     config_entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
+    from .cloud_coordinator import GoveeCloudCoordinator
+    if isinstance(config_entry.runtime_data, GoveeCloudCoordinator):
+        from .cloud_entities import async_setup_cloud_platform
+        async_setup_cloud_platform("light", hass, config_entry, async_add_entities)
+        return
     if "lan_ip" in config_entry.data:
         from .lan_light import async_setup_entry as async_setup_lan_entry
 

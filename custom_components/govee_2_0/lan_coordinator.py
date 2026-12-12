@@ -171,6 +171,12 @@ class GoveeLANCoordinator(GoveeCoordinator):
         # govee-local-api's per-SKU table, available before the device is
         # bound - segment entities are created at setup, not on discovery.
         capabilities = GOVEE_LIGHT_CAPABILITIES.get(sku)
+        self.is_known_model = capabilities is not None
+        if not self.is_known_model:
+            _LOGGER.warning(
+                'Govee LAN model %s is not in the known capability list; '
+                'only on/off is offered. Brightness, colour and scenes are '
+                'not guessed at. Report the exact model number to get it added.', sku)
         # Unknown SKUs are intentionally on/off-only in govee-local-api. Do
         # not expose RGB/CT controls just because the transport discovered a
         # device; the library has no evidence that it accepts those commands.

@@ -28,6 +28,8 @@ from .const import (
     CONF_H6102_PACT,
     CONF_LAN_IP,
     CONF_LAN_SKU,
+    CONF_TRANSPORT,
+    TRANSPORT_CLOUD,
     CONF_MODEL,
     CONF_PREFIX_EFFECT_NAMES,
     CONF_REGISTER_EFFECT_STUDIO,
@@ -55,14 +57,16 @@ from .coordinator_dreamview import (
 )
 from .editor import EDITOR_PANEL_PATH, async_register_editor_panel, editor_url
 from .effect_setup import async_setup_effects, get_effect_backend
+from .cloud_coordinator import GoveeCloudCoordinator
 from .lan_coordinator import GoveeLANCoordinator
 from .light_services import async_register_light_services
 
-type GoveeBLEConfigEntry = ConfigEntry[GoveeBLECoordinator | GoveeApplianceCoordinator | GoveePassiveSensorCoordinator]
+type GoveeBLEConfigEntry = ConfigEntry[GoveeBLECoordinator | GoveeApplianceCoordinator | GoveePassiveSensorCoordinator | GoveeCloudCoordinator]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 BLE_PLATFORMS = [Platform.LIGHT, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 LAN_PLATFORMS = [Platform.BINARY_SENSOR, Platform.LIGHT]
+CLOUD_PLATFORMS = [Platform.LIGHT, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 PASSIVE_SENSOR_PLATFORMS = [Platform.BINARY_SENSOR, Platform.EVENT, Platform.SENSOR]
 _LEGACY_ENTITY_SUFFIXES = {
     "_active_mode",
@@ -260,6 +264,13 @@ def _maybe_flag_music_mode_replaced(hass: HomeAssistant, entry: GoveeBLEConfigEn
 
 async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> bool:
     assert entry.unique_id is not None
+    if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
+        coordinator = GoveeCloudCoordinator(hass, entry)
+        await coordinator.async_discover()
+        entry.runtime_data = coordinator
+        await coordinator.async_config_entry_first_refresh()
+        await hass.config_entries.async_forward_entry_setups(entry, CLOUD_PLATFORMS)
+        return True
     if (lan_ip := entry.data.get(CONF_LAN_IP)) is not None:
         sku = entry.data.get(CONF_LAN_SKU)
         if not isinstance(lan_ip, str) or not isinstance(sku, str):
@@ -388,6 +399,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> bool:
+    if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
+        if unload_ok := await hass.config_entries.async_unload_platforms(entry, CLOUD_PLATFORMS):
+            await entry.runtime_data.async_shutdown()
+        return unload_ok
     if entry.data.get(CONF_LAN_IP) is not None:
         if unload_ok := await hass.config_entries.async_unload_platforms(entry, LAN_PLATFORMS):
             entry.runtime_data.cleanup()
@@ -413,6 +428,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) ->
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> None:
+    if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
+        ir.async_delete_issue(hass, DOMAIN, _unsupported_model_issue_id(entry))
+        return
     if entry.data.get(CONF_LAN_IP) is not None:
         # LAN entries never register BLE Effect Studio state or DreamView
         # claims. Keep their teardown in the LAN transport boundary.

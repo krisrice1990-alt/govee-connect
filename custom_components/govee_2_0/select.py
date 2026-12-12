@@ -26,6 +26,11 @@ _OPTIONS = {
 async def async_setup_entry(
     hass: HomeAssistant, entry: GoveeBLEConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
+    from .cloud_coordinator import GoveeCloudCoordinator
+    if isinstance(entry.runtime_data, GoveeCloudCoordinator):
+        from .cloud_entities import async_setup_cloud_platform
+        async_setup_cloud_platform("select", hass, entry, async_add_entities)
+        return
     coordinator = entry.runtime_data
     added = False
     strings_added = False

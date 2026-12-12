@@ -361,9 +361,9 @@ class GoveeBLECoordinator(
             identifiers={(DOMAIN, self.address)},
             name=f"Govee {self.model}",
             manufacturer="Govee",
-            model=f"{self.model} (Experimental)"
+            model=f"{self.model} (Experimental) — Local — Bluetooth"
             if self.profile.support_quality is SupportQuality.EXPERIMENTAL
-            else self.model,
+            else f"{self.model} — Local — Bluetooth",
             model_id=self.model,
             configuration_url=self.configuration_url,
             sw_version=self.fw_version,

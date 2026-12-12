@@ -97,7 +97,7 @@ class GoveeLight(LightEntity, RestoreEntity):
             identifiers={(DOMAIN, hub.unique_device_id)},
             name=self._device_label,
             manufacturer="Govee",
-            model=self._device_label,
+            model=f"{self._device_label} — Local — LAN (Wi-Fi)",
         )
 
         self._attr_is_on: bool | None = False
@@ -155,7 +155,16 @@ class GoveeLight(LightEntity, RestoreEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Diagnostic attributes for automations and support."""
-        attrs: dict[str, Any] = {"govee_model": self._device_label}
+        attrs: dict[str, Any] = {
+            "govee_model": self._device_label,
+            "govee_transport": "Local — LAN (Wi-Fi)",
+        }
+        if getattr(self._coordinator, "is_known_model", True) is False:
+            attrs["govee_unknown_model"] = (
+                "This model is not in the known capability list, so only "
+                "on/off is offered. Brightness, colour and scenes are not "
+                "guessed at. Report the exact model number to get it added."
+            )
 
         if self._coordinator.segment_count:
             attrs["govee_segments"] = self._coordinator.segment_count

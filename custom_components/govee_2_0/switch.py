@@ -24,6 +24,11 @@ async def async_setup_entry(
     entry: GoveeBLEConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
+    from .cloud_coordinator import GoveeCloudCoordinator
+    if isinstance(entry.runtime_data, GoveeCloudCoordinator):
+        from .cloud_entities import async_setup_cloud_platform
+        async_setup_cloud_platform("switch", hass, entry, async_add_entities)
+        return
     if isinstance(entry.runtime_data, GoveeApplianceCoordinator):
         async_add_entities([GoveeIceMakerSwitch(entry.runtime_data)])
         return

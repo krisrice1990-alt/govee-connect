@@ -3,9 +3,13 @@
 One Home Assistant integration for Govee devices.
 
 **Local first, cloud second.** Devices that can work locally use
-local control — Bluetooth or LAN — with no Govee account. A cloud
-lane for devices that have no local path is planned second and is
-not in this release yet.
+local control — Bluetooth or LAN — with no Govee account. Devices
+with no local path can use the cloud lane: an optional Govee
+Developer API key (never your account password). Every device is
+labelled Local or Cloud. If a device can do both, local wins and
+the cloud copy is skipped, unless you turn on cloud fallback in
+the cloud entry's options — then it is labelled Cloud fallback.
+Cloud is never silent.
 
 > **Beta — incomplete.** This is a work in progress published for
 > testing. Catalog entries and parser tests do not prove a model
@@ -23,11 +27,19 @@ not in this release yet.
 - Sensors, binary sensors, switches, numbers, selects and events
   where the model reports them
 - Appliance entities where a local path is known
-- Diagnostics and an effects editor
+- Cloud lane (0.2.0): capability-based devices from the Govee
+  Developer API — lights (on/off, brightness, colour, colour
+  temperature, scenes/work modes where reported) and generic
+  switch/number/select/sensor entities from reported capabilities,
+  with rate-limit-aware polling and re-authentication if the key
+  is rejected
+- Diagnostics (API key, IPs and device ids redacted) and an
+  effects editor
 
 ## What is not in this release yet
 
-- Cloud control for devices with no local path (planned second)
+- Leak-detector alerts (not in the Govee Developer API — not promised)
+- Cameras (no proven Govee security/IP camera path found)
 - Matter routing — use Home Assistant's Matter integration for
   Matter models for now
 - Any promise that a specific model is hardware-proven. Support is
@@ -48,8 +60,15 @@ For LAN lights, first enable **LAN Control** for the device in the
 Govee Home app (device settings). For Bluetooth, the device must be
 in range of the Home Assistant host or a Bluetooth proxy.
 
+For cloud devices, add the integration again and choose
+**Cloud — Govee API key**. Get a key in the Govee Home app
+(About → Apply for API Key). Warning: asking Govee for a new API
+key cancels older keys. The key is stored only in Home Assistant
+and hidden in diagnostics.
+
 ## Docs
 
+- [Support matrix — listed vs hardware-proven](docs/SUPPORT.md)
 - [LAN protocol notes](docs/GOVEE_LAN.md)
 - [Bluetooth protocol notes](docs/GOVEE_BLE.md)
 - [Bluetooth evidence ledger](docs/BLE_EVIDENCE.md)

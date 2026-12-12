@@ -32,7 +32,12 @@ from .const import (
     CONF_H6102_APP_HARDWARE,
     CONF_H6102_PACT,
     CONF_LAN_IP,
+    CONF_API_KEY,
+    CONF_CLOUD_FALLBACK,
     CONF_MODEL,
+    CONF_TRANSPORT,
+    CLOUD_UNIQUE_ID,
+    TRANSPORT_CLOUD,
     CONF_PREFIX_EFFECT_NAMES,
     CONF_REGISTER_EFFECT_STUDIO,
     CONF_SHOW_EXPERIMENTAL_FEEDBACK,
@@ -106,15 +111,93 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
         return await self._async_finish_new_device(self._discovered)
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Choose a local transport before entering its established flow."""
+        """Local first; cloud only for devices with no local path."""
         if user_input is None:
             return self.async_show_form(
                 step_id="user",
-                data_schema=vol.Schema({vol.Required("transport"): vol.In({"ble": "Bluetooth", "lan": "LAN (Wi-Fi)"})}),
+                data_schema=vol.Schema(
+                    {
+                        vol.Required("transport"): vol.In(
+                            {
+                                "ble": "Local — Bluetooth (no account)",
+                                "lan": "Local — LAN / Wi-Fi (no account)",
+                                "cloud": "Cloud — Govee API key (only for devices with no local path)",
+                            }
+                        )
+                    }
+                ),
             )
         if user_input["transport"] == "lan":
             return await self.async_step_lan()
+        if user_input["transport"] == "cloud":
+            return await self.async_step_cloud()
         return await self.async_step_manual_ble()
+
+    async def async_step_cloud(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Optional Govee Developer API key. No account password, ever."""
+        from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+        from .cloud_api import CloudApiError, CloudAuthError, CloudRateLimitError, async_validate_api_key
+
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            api_key = str(user_input.get(CONF_API_KEY, "")).strip()
+            try:
+                devices = await async_validate_api_key(async_get_clientsession(self.hass), api_key)
+            except CloudAuthError:
+                errors["base"] = "invalid_api_key"
+            except CloudRateLimitError:
+                errors["base"] = "rate_limited"
+            except CloudApiError:
+                errors["base"] = "cannot_connect_cloud"
+            else:
+                await self.async_set_unique_id(CLOUD_UNIQUE_ID)
+                self._abort_if_unique_id_configured()
+                return self.async_create_entry(
+                    title=f"Govee 2.0 cloud ({len(devices)} device(s) found)",
+                    data={CONF_TRANSPORT: TRANSPORT_CLOUD, CONF_API_KEY: api_key},
+                    options={CONF_CLOUD_FALLBACK: bool(user_input.get(CONF_CLOUD_FALLBACK, False))},
+                )
+        return self.async_show_form(
+            step_id="cloud",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_API_KEY): str,
+                    vol.Optional(CONF_CLOUD_FALLBACK, default=False): bool,
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+        from .cloud_api import CloudApiError, CloudAuthError, async_validate_api_key
+
+        entry = getattr(self, "_reauth_entry", None)
+        if entry is None:
+            entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            api_key = str(user_input.get(CONF_API_KEY, "")).strip()
+            try:
+                await async_validate_api_key(async_get_clientsession(self.hass), api_key)
+            except CloudAuthError:
+                errors["base"] = "invalid_api_key"
+            except CloudApiError:
+                errors["base"] = "cannot_connect_cloud"
+            else:
+                return self.async_update_reload_and_abort(
+                    entry, data={**entry.data, CONF_API_KEY: api_key}
+                )
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({vol.Required(CONF_API_KEY): str}),
+            errors=errors,
+        )
 
     async def async_step_manual_ble(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Run the imported manual Bluetooth setup flow."""
@@ -157,6 +240,10 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         entry = self._get_reconfigure_entry()
+        if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
+            # Reuse the reauth form to replace the API key.
+            self._reauth_entry = entry  # type: ignore[attr-defined]
+            return await self.async_step_reauth_confirm(user_input)
         if user_input is not None:
             selected_model = user_input[CONF_MODEL]
             assert entry.unique_id is not None
@@ -351,6 +438,20 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
 
 class GoveeOptionsFlow(OptionsFlowWithReload):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if self.config_entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
+            if user_input is not None:
+                return self.async_create_entry(data=user_input)
+            return self.async_show_form(
+                step_id="init",
+                data_schema=vol.Schema(
+                    {
+                        vol.Optional(
+                            CONF_CLOUD_FALLBACK,
+                            default=self.config_entry.options.get(CONF_CLOUD_FALLBACK, False),
+                        ): bool
+                    }
+                ),
+            )
         # LAN entries use the bulk-ported local API coordinator, which has no
         # BLE profile/effect options but does support its existing fade tuning.
         if CONF_LAN_IP in self.config_entry.data:

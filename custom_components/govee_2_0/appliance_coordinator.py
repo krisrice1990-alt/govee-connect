@@ -56,7 +56,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             identifiers={(DOMAIN, self.address)},
             name=f"Govee {self.model}",
             manufacturer="Govee",
-            model=self.model,
+            model=f"{self.model} — Local — Bluetooth",
         )
 
     async def _async_update_data(self) -> dict[str, Any]:
