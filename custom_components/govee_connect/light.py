@@ -434,9 +434,29 @@ def _require_whole_light_command(
 def _projection_color_mode(
     projection: Mapping[str, Any] | None, supported: Any
 ) -> ColorMode | None:
-    """Colour mode from the fresher of projected rgb/kelvin, if any."""
+    """Colour mode from projected colour-domain intent/freshness.
+
+    Explicit active colour-domain intent (U2, resolved in the
+    projection with provenance) wins over field freshness: a cloud
+    poll re-reports the inactive colour field's retained value, and
+    that must not flip the retained merged entity's mode.  Freshness
+    remains the fallback when no intent is projected.
+    """
     if not projection:
         return None
+    domain = projection.get("color_domain")
+    if (
+        domain == "color_temp"
+        and projection.get("kelvin") is not None
+        and ColorMode.COLOR_TEMP in supported
+    ):
+        return ColorMode.COLOR_TEMP
+    if (
+        domain == "rgb"
+        and projection.get("rgb") is not None
+        and ColorMode.RGB in supported
+    ):
+        return ColorMode.RGB
     provenance = projection.get("provenance") or {}
     rgb_at = (provenance.get("colorRgb") or {}).get("observed_at")
     kelvin_at = (provenance.get("colorTemperatureK") or {}).get("observed_at")

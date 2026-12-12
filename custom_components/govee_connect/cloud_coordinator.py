@@ -96,7 +96,12 @@ from .transport_label import (
     reconcile_cloud_devices,
     transport_label,
 )
-from .unified_routing import peek_registry
+from .unified_routing import (
+    COLOR_DOMAIN_BY_INSTANCE,
+    COLOR_DOMAIN_INSTANCE,
+    active_color_domain,
+    peek_registry,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -700,22 +705,11 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                     continue
                 polled += 1
                 if values:
-                    for instance, value in values.items():
-                        result = router.note_state(
-                            instance,
-                            value,
-                            observed_at=requested_at,
-                            source=Route.CLOUD,
-                            confirmed=False,
-                            command_generation=causal_generation,
-                        )
-                        if result.accepted_incoming:
-                            device.state[instance] = value
-                        self._note_translated_projection(
-                            device, router, instance, value,
-                            observed_at=requested_at,
-                            command_generation=causal_generation,
-                        )
+                    self._note_polled_state(
+                        device, router, values,
+                        requested_at=requested_at,
+                        causal_generation=causal_generation,
+                    )
                 if online is not None:
                     device.online = online
             if poll_errors and polled == 0:
@@ -731,6 +725,147 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             raise UpdateFailed(str(err)) from err
         self._rate_limit_attempts = 0
         return self.devices
+
+    def _note_color_domain(
+        self, router, domain, *, observed_at, expectation,
+        command_generation=None,
+    ) -> None:
+        """Note explicit active colour-domain intent (U2).
+
+        ``expectation=True`` is a command target the cloud accepted
+        but the device has not confirmed; ``False`` is report
+        evidence.  The historical value in the other domain is
+        retained untouched -- only which domain is active changes.
+        """
+        router.note_state(
+            COLOR_DOMAIN_INSTANCE,
+            domain,
+            observed_at=observed_at,
+            source=Route.CLOUD,
+            confirmed=False,
+            expectation=expectation,
+            command_generation=command_generation,
+        )
+
+    def _note_polled_state(
+        self, device, router, values, *, requested_at, causal_generation,
+    ) -> None:
+        """Merge one cloud state poll, with colour-domain care (U2).
+
+        A poll re-reports both colour fields; the inactive one
+        retains its last value.  Re-noting an unchanged colour field
+        would refresh its freshness and flip the active mode to a
+        stale/inactive domain, so an unchanged colour field is only
+        noted when it reconciles a pending expectation for that
+        field.  Domain intent then follows the change evidence:
+
+        * exactly one colour field changed (and the merge accepted
+          it): that domain is active -- this is also how an external
+          app change is recognised;
+        * both changed in one poll interval: their order is
+          unknowable from the poll, so prior intent is retained
+          (re-noted as report evidence) instead of flipping on a
+          freshness tie; with no prior intent nothing is noted and
+          the deterministic freshness tie-break applies;
+        * neither changed but the poll confirms the expected active
+          value: the expectation reconciles to a report;
+        * a delayed/stale poll the merge rejects changes neither
+          state nor domain.
+        """
+        previous = dict(device.state)
+        prior_domain, _obs, _basis = active_color_domain(router.state)
+        colour_known_before = any(
+            instance in previous for instance in COLOR_DOMAIN_BY_INSTANCE
+        )
+        changed: list[str] = []
+        reconciled: list[str] = []
+        for instance, value in values.items():
+            is_colour = instance in COLOR_DOMAIN_BY_INSTANCE
+            current = router.state.get(instance)
+            unchanged = (
+                instance in previous
+                and type(previous[instance]) is type(value)
+                and previous[instance] == value
+            )
+            if (
+                is_colour
+                and unchanged
+                and current is not None
+                and current.value == value
+                and not current.expectation
+            ):
+                # Mere re-report of a known colour value: no
+                # freshness refresh, no mode flip (U2).
+                continue
+            if (
+                is_colour
+                and instance not in previous
+                and colour_known_before
+                and current is None
+            ):
+                # A colour field surfacing for the first time while
+                # the other domain is already known is retained-value
+                # evidence, not proof it just became active: record
+                # the historical value without refreshing freshness
+                # or flipping the domain.  A later change to it is
+                # change evidence and does flip (U2).
+                device.state[instance] = value
+                continue
+            result = router.note_state(
+                instance,
+                value,
+                observed_at=requested_at,
+                source=Route.CLOUD,
+                confirmed=False,
+                command_generation=causal_generation,
+            )
+            if result.accepted_incoming:
+                device.state[instance] = value
+                if is_colour:
+                    if instance in previous and not unchanged:
+                        changed.append(instance)
+                    elif current is not None and current.expectation:
+                        reconciled.append(instance)
+            self._note_translated_projection(
+                device, router, instance, value,
+                observed_at=requested_at,
+                command_generation=causal_generation,
+            )
+        if len(changed) == 1:
+            self._note_color_domain(
+                router,
+                COLOR_DOMAIN_BY_INSTANCE[changed[0]],
+                observed_at=requested_at,
+                expectation=False,
+                command_generation=causal_generation,
+            )
+        elif len(changed) > 1:
+            if prior_domain is not None:
+                self._note_color_domain(
+                    router,
+                    prior_domain,
+                    observed_at=requested_at,
+                    expectation=False,
+                    command_generation=causal_generation,
+                )
+        elif reconciled:
+            domains = {
+                COLOR_DOMAIN_BY_INSTANCE[instance] for instance in reconciled
+            }
+            # One reconciled domain is report evidence for it; both
+            # retained values confirming at once only confirms the
+            # prior intent, never a flip.
+            domain = (
+                domains.pop() if len(domains) == 1 else prior_domain
+            )
+            if domain is not None:
+                self._note_color_domain(
+                    router,
+                    domain,
+                    observed_at=requested_at,
+                    expectation=False,
+                    command_generation=causal_generation,
+                )
 
     def _note_translated_projection(
         self, device, router, instance, value, *, observed_at,
@@ -816,7 +951,7 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         # which a later cloud poll or local report reconciles.  The
         # routed command's generation is reused (M1: no drift from
         # multi-write commands noting one expectation per write).
-        router.note_state(
+        result = router.note_state(
             capability.instance,
             value,
             observed_at=time.time(),
@@ -825,6 +960,20 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             expectation=True,
             command_generation=command_generation,
         )
+        domain = COLOR_DOMAIN_BY_INSTANCE.get(capability.instance)
+        if domain is not None and result.accepted_incoming:
+            # U2: a newer colour-domain command expectation
+            # supersedes the previous domain's mode, explicitly
+            # unconfirmed until a report reconciles it.  A failed
+            # command never reaches here, so it cannot flip mode;
+            # the other domain's historical value is retained.
+            self._note_color_domain(
+                router,
+                domain,
+                observed_at=time.time(),
+                expectation=True,
+                command_generation=command_generation,
+            )
         self._note_translated_projection(
             device, router, capability.instance, value,
             observed_at=time.time(),

@@ -1,0 +1,4 @@
+# Test-suite dependencies for running `python -m unittest discover -s tests`
+# outside Home Assistant. HA installs manifest requirements itself; raw
+# unittest/CI does not. Keep in sync with manifest.json "requirements".
+requests>=2.31.0

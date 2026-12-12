@@ -1,6 +1,8 @@
 # Govee Connect — local support inventory
 
-Date: 2026-12-12. Version 0.5.2 beta. Per-family evidence for local
+Date: 2026-12-12. Written at version 0.5.2 beta; current release is
+0.6.0 beta (see [SUPPORT.md](SUPPORT.md) for the current matrix).
+Per-family evidence for local
 (Bluetooth first, then LAN) support: what layout was found, where it
 came from, and what is still missing. Cloud is not a substitute for
 missing local support; cloud-only paths are labelled **unsupported

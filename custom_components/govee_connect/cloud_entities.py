@@ -35,7 +35,7 @@ from .routing import (
     RouteCommandError,
     RoutedCommand,
 )
-from .unified_routing import cloud_adapter
+from .unified_routing import active_color_domain, cloud_adapter
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -151,6 +151,40 @@ class _CloudEntity(CoordinatorEntity[GoveeCloudCoordinator]):
 
 
 class GoveeCloudLight(_CloudEntity, LightEntity):
+    """Cloud light with complete-command preflight (U1) and explicit
+    active colour-domain intent (U2).
+
+    Turn-on policy, all decided before any write:
+
+    * The complete intended command is built and every write is
+      validated against the live reported capability grammar (the
+      same validator the cloud adapter uses) before the first
+      write.  A missing/duplicated capability, unknown scene,
+      invalid brightness/colour/kelvin, or an attribute this lane
+      cannot honour (transition, flash, hs/xy colour, ...) rejects
+      the whole request with zero writes -- never a partial success
+      that silently discards a requested attribute.
+    * Scene + brightness applies both, in power -> scene ->
+      brightness order: brightness is an independent absolute level
+      capability, and sending it after the scene means a level the
+      scene carries internally cannot override the requested level.
+    * Effect + RGB/colour-temperature is rejected preflight.  A
+      scene is a mode; a static colour write after it would exit
+      the scene and one before it would be overwritten by it, so
+      either order silently defeats one requested attribute and no
+      cloud grammar evidences a combined scene+static-colour
+      command.  RGB + colour-temperature together is likewise
+      rejected rather than dropping one.
+    * Brightness 0 is off (the integration-wide T4 mapper policy):
+      a single power-off write, colour/effect payload dropped.
+    * Only a known-on light may skip the power write; off/unknown
+      state sends power first.  A known-on light with nothing else
+      requested still sends power rather than faking success.
+    * Writes are sequential cloud requests, not atomic: if a later
+      write fails after earlier ones were accepted, the error says
+      exactly what was applied and what failed.
+    """
+
     def __init__(self, coordinator: GoveeCloudCoordinator, device: CloudDevice) -> None:
         super().__init__(coordinator, device, "powerSwitch", None)
         modes: set[ColorMode] = set()
@@ -173,6 +207,23 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
         else:
             self._scene_capability = None
 
+    # -- live capability helpers -------------------------------------
+    @staticmethod
+    def _unique_capability(
+        device: CloudDevice, instance: str
+    ) -> Capability | None:
+        """The live capability for ``instance``, or None if the
+        device does not report exactly one (missing or duplicated
+        instances are ambiguous and must refuse, M4)."""
+        matches = [c for c in device.capabilities if c.instance == instance]
+        return matches[0] if len(matches) == 1 else None
+
+    def _live_scene_capability(self, device: CloudDevice) -> Capability | None:
+        if self._scene_capability is None:
+            return None
+        return self._unique_capability(device, self._scene_capability.instance)
+
+    # -- state ---------------------------------------------------------
     @property
     def is_on(self) -> bool | None:
         value = self._value
@@ -185,105 +236,300 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
 
     @property
     def rgb_color(self) -> tuple[int, int, int] | None:
+        """Last known RGB value, retained even in colour-temp mode.
+
+        Black (0, 0, 0) is a real colour: presence is decided by
+        ``is not None`` and the active domain, never tuple truthiness.
+        """
         device = self.device
-        return rgb_int_to_tuple(device.state.get("colorRgb")) if device else None
+        if device is None:
+            return None
+        value = device.state.get("colorRgb")
+        if type(value) is not int or not 0 <= value <= 0xFFFFFF:
+            return None
+        return rgb_int_to_tuple(value)
 
     @property
     def color_temp_kelvin(self) -> int | None:
+        """Last known kelvin value, retained even in RGB mode."""
         device = self.device
         value = device.state.get("colorTemperatureK") if device else None
-        return int(value) if isinstance(value, (int, float)) else None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        if int(value) != value or int(value) <= 0:
+            return None
+        return int(value)
+
+    def _colour_domain(self) -> tuple[str | None, Any, str]:
+        """(domain, provenance observation, basis) for U2."""
+        device = self.device
+        if device is None:
+            return None, None, "unknown"
+        router = self.coordinator.router_for(device)
+        return active_color_domain(router.state)
 
     @property
     def color_mode(self) -> ColorMode | None:
-        if ColorMode.RGB in self._attr_supported_color_modes and self.rgb_color:
-            return ColorMode.RGB
-        if ColorMode.COLOR_TEMP in self._attr_supported_color_modes and self.color_temp_kelvin:
-            return ColorMode.COLOR_TEMP
-        return next(iter(self._attr_supported_color_modes), ColorMode.ONOFF)
+        """Active colour domain, not whichever field is retained.
+
+        Explicit domain intent (command expectation, unconfirmed
+        until a report reconciles it, or report change evidence)
+        wins; freshness of the rgb/kelvin observations is the
+        fallback, with an exact tie resolving to colour temperature
+        exactly as the retained merged light does.  State known only
+        as retained values with no provenance (e.g. before the first
+        poll notes it) uses the same tie-break when both are
+        present, so cloud-only and merged entities agree.
+        """
+        supported = self._attr_supported_color_modes
+        values = {
+            "rgb": self.rgb_color,
+            "color_temp": self.color_temp_kelvin,
+        }
+        modes = {"rgb": ColorMode.RGB, "color_temp": ColorMode.COLOR_TEMP}
+        domain, _obs, _basis = self._colour_domain()
+        candidates = [domain, "color_temp", "rgb"] if domain else [
+            "color_temp", "rgb"
+        ]
+        seen: set[str] = set()
+        for candidate in candidates:
+            if candidate is None or candidate in seen:
+                continue
+            seen.add(candidate)
+            if modes[candidate] in supported and values[candidate] is not None:
+                return modes[candidate]
+        for mode in (
+            ColorMode.BRIGHTNESS,
+            ColorMode.ONOFF,
+            ColorMode.RGB,
+            ColorMode.COLOR_TEMP,
+        ):
+            if mode in supported:
+                return mode
+        return ColorMode.ONOFF
+
+    @property
+    def assumed_state(self) -> bool:
+        """True while any shown target is an unconfirmed expectation."""
+        device = self.device
+        if device is None:
+            return False
+        router = self.coordinator.router_for(device)
+        instances = ["powerSwitch", "brightness", "colorRgb",
+                     "colorTemperatureK", "colorDomain"]
+        if self._scene_capability is not None:
+            instances.append(self._scene_capability.instance)
+        return any(
+            (obs := router.state.get(instance)) is not None and obs.expectation
+            for instance in instances
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        attrs = super().extra_state_attributes
+        if attrs is None:
+            return None
+        domain, obs, basis = self._colour_domain()
+        if obs is not None and obs.expectation:
+            provenance = "command_expectation_unconfirmed"
+        elif basis == "intent":
+            provenance = "report"
+        elif basis == "freshness":
+            provenance = "freshness"
+        else:
+            provenance = "unknown"
+        attrs.update(
+            {
+                "govee_color_domain": domain,
+                "govee_color_domain_provenance": provenance,
+                "govee_color_domain_confirmed": bool(
+                    obs is not None and obs.confirmed
+                ),
+            }
+        )
+        return attrs
 
     @property
     def effect(self) -> str | None:
-        if self._scene_capability is None or self.device is None:
+        device = self.device
+        if device is None:
             return None
-        return self._scene_capability.option_name_for_value(
-            state_scalar(self.device.state.get(self._scene_capability.instance))
+        scene = self._live_scene_capability(device)
+        if scene is None:
+            return None
+        return scene.option_name_for_value(
+            state_scalar(device.state.get(scene.instance))
         )
 
+    # -- control -------------------------------------------------------
     async def async_turn_on(self, **kwargs: Any) -> None:
         device = self.device
         if device is None:
             raise HomeAssistantError("Cloud device is no longer available")
-        # Validate every requested attribute BEFORE any write (H8):
-        # a missing capability is an error, never silently ignored
-        # after a partial write, and unknown/stale power state still
-        # sends powerSwitch (only a known-on light may skip it).
+        known = {
+            ATTR_BRIGHTNESS,
+            ATTR_RGB_COLOR,
+            ATTR_COLOR_TEMP_KELVIN,
+            ATTR_EFFECT,
+        }
+        unknown = sorted(set(kwargs) - known)
+        if unknown:
+            raise HomeAssistantError(
+                "Cloud light cannot honour "
+                + ", ".join(unknown)
+                + "; nothing was sent"
+            )
+        brightness_pct: int | None = None
+        if ATTR_BRIGHTNESS in kwargs:
+            raw_brightness = kwargs[ATTR_BRIGHTNESS]
+            if type(raw_brightness) is not int or not (
+                0 <= raw_brightness <= 255
+            ):
+                raise HomeAssistantError(
+                    f"Invalid brightness {raw_brightness!r}; nothing was sent"
+                )
+            if raw_brightness == 0:
+                # Brightness 0 is off, never power-on at a level
+                # (T4); colour/effect payload is dropped with it,
+                # exactly as the routed-command mapper does.
+                await self.async_turn_off()
+                return
+            brightness_pct = brightness_ha_to_pct(raw_brightness)
+        has_effect = ATTR_EFFECT in kwargs
+        has_rgb = ATTR_RGB_COLOR in kwargs
+        has_kelvin = ATTR_COLOR_TEMP_KELVIN in kwargs
+        if has_effect and (has_rgb or has_kelvin):
+            raise HomeAssistantError(
+                "Effect and RGB colour/colour temperature cannot both "
+                "be set on a cloud light; nothing was sent"
+            )
+        if has_rgb and has_kelvin:
+            raise HomeAssistantError(
+                "RGB colour and colour temperature cannot both be set; "
+                "nothing was sent"
+            )
+
+        # Build the complete intended command (U1).  Order: power,
+        # scene, colour, brightness -- scene+brightness therefore
+        # sends power -> scene -> brightness.
         writes: list[tuple[Capability, Any]] = []
-        power = device.capability("powerSwitch")
+
+        def require(instance: str) -> Capability:
+            cap = self._unique_capability(device, instance)
+            if cap is None:
+                raise HomeAssistantError(
+                    f"Cloud light does not report a single {instance} "
+                    "capability; nothing was sent"
+                )
+            return cap
+
         if self.is_on is not True:
-            if power is None:
+            writes.append((require("powerSwitch"), 1))
+        if has_effect:
+            scene = self._live_scene_capability(device)
+            if scene is None:
                 raise HomeAssistantError(
-                    "Cloud light does not report a powerSwitch capability"
+                    "Cloud light does not report a single scene "
+                    "capability; nothing was sent"
                 )
-            writes.append((power, 1))
-        if ATTR_EFFECT in kwargs:
-            if self._scene_capability is None:
+            effect = kwargs[ATTR_EFFECT]
+            if not isinstance(effect, str) or scene.option_names.count(
+                effect
+            ) != 1:
                 raise HomeAssistantError(
-                    "Cloud light does not report a scene capability"
+                    f"Unknown effect {effect!r} for this cloud light; "
+                    "nothing was sent"
                 )
-            try:
-                scene_value = self._scene_capability.option_value(kwargs[ATTR_EFFECT])
-            except ValueError as err:
-                raise HomeAssistantError(str(err)) from err
-            writes.append((self._scene_capability, scene_value))
-        else:
-            if ATTR_RGB_COLOR in kwargs and ATTR_COLOR_TEMP_KELVIN in kwargs:
+            writes.append((scene, scene.option_value(effect)))
+        if has_rgb:
+            rgb = kwargs[ATTR_RGB_COLOR]
+            if (
+                not isinstance(rgb, (list, tuple))
+                or len(rgb) != 3
+                or any(
+                    type(channel) is not int or not 0 <= channel <= 255
+                    for channel in rgb
+                )
+            ):
                 raise HomeAssistantError(
-                    "RGB colour and colour temperature cannot both be set"
+                    f"Invalid RGB colour {rgb!r}; nothing was sent"
                 )
-            if ATTR_RGB_COLOR in kwargs:
-                cap = device.capability("colorRgb")
-                if cap is None:
-                    raise HomeAssistantError(
-                        "Cloud light does not report a colorRgb capability"
-                    )
-                writes.append((cap, rgb_tuple_to_int(kwargs[ATTR_RGB_COLOR])))
-            elif ATTR_COLOR_TEMP_KELVIN in kwargs:
-                cap = device.capability("colorTemperatureK")
-                if cap is None:
-                    raise HomeAssistantError(
-                        "Cloud light does not report a colorTemperatureK capability"
-                    )
-                writes.append((cap, int(kwargs[ATTR_COLOR_TEMP_KELVIN])))
-            if ATTR_BRIGHTNESS in kwargs:
-                cap = device.capability("brightness")
-                if cap is None:
-                    raise HomeAssistantError(
-                        "Cloud light does not report a brightness capability"
-                    )
-                writes.append((cap, brightness_ha_to_pct(kwargs[ATTR_BRIGHTNESS])))
+            writes.append(
+                (require("colorRgb"), rgb_tuple_to_int(tuple(rgb)))
+            )
+        if has_kelvin:
+            kelvin = kwargs[ATTR_COLOR_TEMP_KELVIN]
+            if type(kelvin) is not int or kelvin <= 0:
+                raise HomeAssistantError(
+                    f"Invalid colour temperature {kelvin!r}; "
+                    "nothing was sent"
+                )
+            writes.append((require("colorTemperatureK"), kelvin))
+        if brightness_pct is not None:
+            writes.append((require("brightness"), brightness_pct))
         if not writes:
-            # Known-on, nothing else requested: still send powerSwitch
-            # rather than fake success with zero writes.
-            if power is None:
-                raise HomeAssistantError(
-                    "Cloud light does not report a powerSwitch capability"
-                )
-            writes.append((power, 1))
+            # Known-on, nothing else requested: still send
+            # powerSwitch rather than fake success with zero writes.
+            writes.append((require("powerSwitch"), 1))
+
+        # Validate every write against the live capability grammar
+        # before the first write, with the adapter's own validator,
+        # so a value the cloud lane would reject (out of reported
+        # range/step/options) cannot surface after earlier writes.
+        validated: list[tuple[Capability, Any]] = []
         for cap, value in writes:
-            await self._control(cap, value)
+            ok, write_value = self.coordinator._capability_write_value(
+                cap, value
+            )
+            if not ok:
+                raise HomeAssistantError(
+                    f"Cloud light cannot honour {cap.instance}={value!r} "
+                    "within its reported capability; nothing was sent"
+                )
+            validated.append((cap, write_value))
+
+        applied: list[str] = []
+        for cap, value in validated:
+            try:
+                await self._control(cap, value)
+            except HomeAssistantError as err:
+                if applied:
+                    raise HomeAssistantError(
+                        "Partially applied: "
+                        + ", ".join(applied)
+                        + f" applied, then {cap.instance} failed "
+                        f"({err}); remaining writes were not attempted"
+                    ) from err
+                raise
+            applied.append(cap.instance)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         device = self.device
         if device is None:
             raise HomeAssistantError("Cloud device is no longer available")
-        cap = device.capability("powerSwitch")
+        unsupported = sorted(
+            key for key, value in kwargs.items() if value not in (None, 0, False)
+        )
+        if unsupported:
+            raise HomeAssistantError(
+                "Cloud light cannot honour "
+                + ", ".join(unsupported)
+                + " when turning off; nothing was sent"
+            )
+        cap = self._unique_capability(device, "powerSwitch")
         if cap is None:
             # Never fake success (H8).
             raise HomeAssistantError(
-                "Cloud light does not report a powerSwitch capability"
+                "Cloud light does not report a single powerSwitch "
+                "capability; nothing was sent"
             )
-        await self._control(cap, 0)
+        ok, write_value = self.coordinator._capability_write_value(cap, 0)
+        if not ok:
+            raise HomeAssistantError(
+                "Cloud light cannot honour powerSwitch=0 within its "
+                "reported capability; nothing was sent"
+            )
+        await self._control(cap, write_value)
 
 
 class GoveeCloudSwitch(_CloudEntity, SwitchEntity):

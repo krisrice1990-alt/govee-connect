@@ -83,6 +83,63 @@ class ReportToken:
     issued_at: float
 
 
+# Synthetic router-state instance carrying the explicit active
+# colour-domain intent (U2): "rgb" or "color_temp".  The cloud
+# coordinator notes it as an unconfirmed expectation when a colour
+# command is accepted, and as a report when a poll's change evidence
+# identifies the active domain.  It exists because a cloud state
+# poll re-reports BOTH colour fields (the inactive one retains its
+# last value), so field freshness alone cannot tell which domain is
+# active, and tuple truthiness must never be used as the indicator
+# (black RGB (0, 0, 0) is a real colour).
+COLOR_DOMAIN_INSTANCE = "colorDomain"
+COLOR_DOMAIN_BY_INSTANCE = {
+    "colorRgb": "rgb",
+    "colorTemperatureK": "color_temp",
+}
+
+
+def active_color_domain(
+    state: Mapping[str, StateObservation],
+) -> tuple[str | None, StateObservation | None, str]:
+    """Resolve the active colour domain from router provenance (U2).
+
+    Returns ``(domain, observation, basis)`` where domain is
+    ``"rgb"``/``"color_temp"``/None and basis is ``"intent"`` (the
+    explicit colour-domain intent noted by the cloud coordinator),
+    ``"freshness"`` (the newer of the rgb/kelvin observations; an
+    exact tie resolves to colour temperature, matching the retained
+    light's historical tie-break) or ``"unknown"``.
+
+    The explicit intent wins while it is at least as fresh as both
+    colour observations.  A strictly fresher colour observation --
+    a local command/report or an external change the cloud lane did
+    not note intent for -- supersedes stale intent by freshness, so
+    merged devices stay consistent whichever route last acted.
+    Callers still validate that the domain is supported and that a
+    value for it is actually known.
+    """
+    rgb_obs = state.get("colorRgb")
+    kelvin_obs = state.get("colorTemperatureK")
+    domain_obs = state.get(COLOR_DOMAIN_INSTANCE)
+    if domain_obs is not None and domain_obs.value in ("rgb", "color_temp"):
+        colour_obs = [o for o in (rgb_obs, kelvin_obs) if o is not None]
+        if not colour_obs or domain_obs.observed_at >= max(
+            o.observed_at for o in colour_obs
+        ):
+            return domain_obs.value, domain_obs, "intent"
+    if rgb_obs is not None and kelvin_obs is not None:
+        if kelvin_obs.observed_at >= rgb_obs.observed_at:
+            return "color_temp", kelvin_obs, "freshness"
+        return "rgb", rgb_obs, "freshness"
+    if kelvin_obs is not None:
+        return "color_temp", kelvin_obs, "freshness"
+    if rgb_obs is not None:
+        return "rgb", rgb_obs, "freshness"
+    if domain_obs is not None and domain_obs.value in ("rgb", "color_temp"):
+        return domain_obs.value, domain_obs, "intent"
+    return None, None, "unknown"
+
 def classify_local_exception(err: BaseException) -> CommandOutcome:
     """Classify a local transport failure for safe-fallback decisions.
 
@@ -574,6 +631,13 @@ class RoutingRegistry:
         kelvin = instances.get("colorTemperatureK")
         if isinstance(kelvin, (int, float)) and not isinstance(kelvin, bool):
             projection["kelvin"] = int(kelvin)
+        # Explicit active colour-domain intent (U2), resolved with
+        # its provenance in projection["provenance"]["colorDomain"]
+        # when the intent basis won, so retained merged entities do
+        # not flip mode on a poll re-reporting the inactive field.
+        domain, _domain_obs, _basis = active_color_domain(router.state)
+        if domain is not None:
+            projection["color_domain"] = domain
         return projection
 
     def subscribe_state(
