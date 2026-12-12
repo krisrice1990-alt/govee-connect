@@ -36,23 +36,38 @@ REDACT_KEYS = {
 
 
 
-def _routing_diagnostics(entry: Any, coordinator: Any, default_route: str) -> dict[str, Any]:
-    """Connection preference + active route/fallback reason.
+def _routing_diagnostics(
+    entry: Any, coordinator: Any, default_route: str, hass: Any = None
+) -> dict[str, Any]:
+    """Live connection preference + active route/fallback reason.
 
-    Secret-free by construction (preference/route/reason only).  Entries
-    created before the preference existed report ``automatic``.
+    Secret-free by construction (preference/route/reason/provenance
+    only, no ids).  Values come from the live per-device router when
+    one exists -- observed route, outcome, availability and state
+    provenance -- not just the configured preference.  Entries created
+    before the preference existed report ``automatic``.
     """
     from .const import CONF_CONNECTION_PREFERENCE
-    from .routing import ConnectionPreference, parse_preference
+    from .routing import ConnectionPreference, local_identity, parse_preference
+    from .unified_routing import peek_registry
 
     if hasattr(coordinator, "routing_diagnostics"):
         return coordinator.routing_diagnostics()
+    registry = peek_registry(hass)
+    identity = local_identity(getattr(entry, "unique_id", None), entry.data)
+    if registry is not None and identity is not None:
+        live = registry.diagnostics_for_local(identity)
+        if live is not None:
+            live = dict(live)
+            live.setdefault("active_route", default_route)
+            if live.get("active_route") is None:
+                live["active_route"] = default_route
+            return live
     preference = parse_preference(entry.options.get(CONF_CONNECTION_PREFERENCE))
     if preference is ConnectionPreference.CLOUD_ONLY and default_route != "cloud":
         reason = (
-            "Cloud only is set on the cloud entry; this local entry "
-            "still controls locally (unified per-device routing is a "
-            "labelled remainder, see docs/ROUTING.md)"
+            "Cloud only is set for this device; commands route via "
+            "cloud only and local is not used as a silent fallback"
         )
     elif preference is ConnectionPreference.LOCAL_ONLY:
         reason = "Local only: cloud device control is prohibited"
@@ -63,6 +78,8 @@ def _routing_diagnostics(entry: Any, coordinator: Any, default_route: str) -> di
         "active_route": default_route,
         "route_reason": reason,
         "fallback_reason": None,
+        "merged_verified_device": False,
+        "route_availability": {default_route: True},
     }
 
 async def async_get_config_entry_diagnostics(
@@ -71,7 +88,7 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     coordinator = entry.runtime_data
     if not (hasattr(coordinator, "packet_log") and hasattr(coordinator, "profile")):
-        return _non_ble_light_diagnostics(entry, coordinator)
+        return _non_ble_light_diagnostics(entry, coordinator, hass)
     packet_log = [_bounded_packet_entry(entry) for entry in coordinator.packet_log[-PACKET_LOG_LIMIT:]]
     last_rx_aa05_raw = next(
         (
@@ -90,7 +107,7 @@ async def async_get_config_entry_diagnostics(
     white_balance = coordinator.white_balance
     coordinator_data = {
         "transport": "Local — Bluetooth",
-        "routing": _routing_diagnostics(entry, coordinator, "bluetooth"),
+        "routing": _routing_diagnostics(entry, coordinator, "bluetooth", hass),
         "address": coordinator.address,
         "model": coordinator.model,
         "release_capabilities": diagnostics_release_capabilities(coordinator.model),
@@ -357,7 +374,7 @@ def _active_effect_state(hass: HomeAssistant, config_entry_id: str) -> dict[str,
         return None
     return cast(dict[str, Any], state.to_public_dict())
 
-def _non_ble_light_diagnostics(entry: Any, coordinator: Any) -> dict[str, Any]:
+def _non_ble_light_diagnostics(entry: Any, coordinator: Any, hass: Any = None) -> dict[str, Any]:
     """Diagnostics for LAN, passive BLE, appliance BLE and cloud entries.
 
     Transport is labelled plainly; API key, IPs and device ids are redacted.
@@ -388,6 +405,15 @@ def _non_ble_light_diagnostics(entry: Any, coordinator: Any) -> dict[str, Any]:
             "skipped_local_duplicates": redact(
                 getattr(coordinator, "skipped_local_duplicates", [])
             ),
+            "merged_devices": [
+                {
+                    "sku": d.sku,
+                    "transport": transport_label(d.transport),
+                    "online": d.online,
+                    "state_instances": sorted(d.state),
+                }
+                for d in getattr(coordinator, "merged_devices", {}).values()
+            ],
         }
     elif "lan_ip" in entry.data:
         known = getattr(coordinator, "is_known_model", None)
@@ -412,7 +438,7 @@ def _non_ble_light_diagnostics(entry: Any, coordinator: Any) -> dict[str, Any]:
         else "bluetooth"
     )
     coordinator_data["routing"] = _routing_diagnostics(
-        entry, coordinator, default_route
+        entry, coordinator, default_route, hass
     )
     return {
         "entry": async_redact_data(

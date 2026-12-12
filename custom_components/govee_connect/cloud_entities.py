@@ -28,6 +28,14 @@ from .cloud_api import (
     state_scalar,
 )
 from .cloud_coordinator import GoveeCloudCoordinator
+from .routing import (
+    CommandKind,
+    Operation,
+    Route,
+    RouteCommandError,
+    RoutedCommand,
+)
+from .unified_routing import cloud_adapter
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -57,12 +65,54 @@ class _CloudEntity(CoordinatorEntity[GoveeCloudCoordinator]):
         device = self.device
         return device.state.get(self._instance) if device else None
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        device = self.device
+        if device is None:
+            return None
+        router = self.coordinator.router_for(device)
+        return {
+            "govee_connection_preference": router.preference.value,
+            "govee_active_route": (
+                router.last_decision.route.value if router.last_decision else "cloud"
+            ),
+            "govee_merged_verified_device": router.merged,
+        }
+
     async def _control(self, capability: Capability, value: Any) -> None:
         device = self.device
         if device is None:
             raise HomeAssistantError("Cloud device is no longer available")
+        # Route through the per-device router even for cloud-only
+        # devices: preference enforcement, outcome classification and
+        # live diagnostics are the same code path as merged devices.
+        # Merged devices have no cloud entities (one entity set), so
+        # this path only serves cloud-only/labelled-fallback devices.
+        kind = CommandKind.ABSOLUTE
+        instance = capability.instance.lower()
+        if "timer" in instance or "delay" in instance:
+            kind = CommandKind.TIMER
+        elif "temperature" in instance and value not in (0, False):
+            kind = CommandKind.HEATING
+        elif (
+            capability.instance == "powerSwitch"
+            and value in (1, True)
+            and not device.is_light
+        ):
+            kind = CommandKind.APPLIANCE_START
+        command = RoutedCommand(
+            operation=Operation(f"cloud_{capability.instance}", kind),
+            instance=capability.instance,
+            value=value,
+            confirmed_state={capability.instance: value},
+        )
+        router = self.coordinator.router_for(device)
         try:
-            await self.coordinator.async_control(device, capability, value)
+            await router.async_execute(
+                command, {Route.CLOUD: cloud_adapter(self.coordinator, device)}
+            )
+        except RouteCommandError as err:
+            raise HomeAssistantError(str(err)) from err
         except CloudApiError as err:
             raise HomeAssistantError(str(err)) from err
 

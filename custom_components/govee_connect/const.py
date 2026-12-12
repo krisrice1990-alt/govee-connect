@@ -299,6 +299,10 @@ class ModelProfile:
     supports_rgb: bool = False
     supports_installation_direction: bool = False
     supports_color_temperature: bool = False
+    # H60B0 native ripple/CT/music frames (community ports,
+    # docs/SOURCE-INVENTORY.md): exact frame shapes the generated
+    # grammar cannot parse, allowed only on this profile.
+    supports_h60b0_native_frames: bool = False
     supports_low_blue_light: bool = False
     min_color_temp_kelvin: int = 2000
     max_color_temp_kelvin: int = 9000
@@ -915,6 +919,79 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         outbound_transform=transform_legacy_0d_percent_brightness,
         supports_rgb=True,
         whole_device_mask=1,
+        connection_idle_timeout=3.0,
+    ),
+    # Community hardware-verified dialect corrections (2026-12-12 source
+    # ports, docs/SOURCE-INVENTORY.md).  These models were previously in
+    # the legacy-generic 0x02/raw-brightness catalogue; the sources below
+    # verified on hardware that they use the 0x0D envelope with a 0-100
+    # brightness byte (H7015: segmented 0x15, percent brightness).
+    # H6006: Mezzle/govee-bluetooth@fe954d3 models.py (fw 1.00.38,
+    # 0x02/0x0B/0x15 rejected, kelvin clamped 2700-6500).
+    # H6181: Mezzle models.py (fw 2.03.11, RGBWW 0x0D, brightness 0-100).
+    # H6022/H60B0: digital-homesteaders/ha-govee@05b59f3 ble_codec.py
+    # (captured 2026-11-15, replayed/confirmed on hardware).
+    "H6006": ModelProfile(
+        "H6006 LED Bulb",
+        support_quality=SupportQuality.SUPPORTED,
+        command_grammar="H600A",
+        command_operations=frozenset({"power", "brightness", "static"}),
+        outbound_transform=transform_legacy_0d_percent_brightness,
+        supports_rgb=True,
+        whole_device_mask=1,
+        min_color_temp_kelvin=2700,
+        max_color_temp_kelvin=6500,
+        connection_idle_timeout=3.0,
+    ),
+    "H6181": ModelProfile(
+        "H6181 TV Backlight",
+        support_quality=SupportQuality.SUPPORTED,
+        command_grammar="H600A",
+        command_operations=frozenset({"power", "brightness", "static"}),
+        outbound_transform=transform_legacy_0d_percent_brightness,
+        supports_rgb=True,
+        whole_device_mask=1,
+        connection_idle_timeout=3.0,
+    ),
+    "H6022": ModelProfile(
+        "H6022 LED Light",
+        support_quality=SupportQuality.SUPPORTED,
+        command_grammar="H600A",
+        command_operations=frozenset({"power", "brightness", "static"}),
+        outbound_transform=transform_legacy_0d_percent_brightness,
+        supports_rgb=True,
+        whole_device_mask=1,
+        connection_idle_timeout=3.0,
+    ),
+    "H60B0": ModelProfile(
+        "H60B0 LED Light",
+        support_quality=SupportQuality.SUPPORTED,
+        command_grammar="H600A",
+        command_operations=frozenset({"power", "brightness", "static"}),
+        outbound_transform=transform_legacy_0d_percent_brightness,
+        supports_rgb=True,
+        # Native CT frame 33 05 2c 03 03 <kelvin BE16>, clamped
+        # 2000-9000 (lasswellt issue #211 / digital-homesteaders
+        # capture); ripple + music frames share the native gate.
+        supports_color_temperature=True,
+        supports_h60b0_native_frames=True,
+        min_color_temp_kelvin=2000,
+        max_color_temp_kelvin=9000,
+        whole_device_mask=1,
+        connection_idle_timeout=3.0,
+    ),
+    # H7015: Jaano/govee_lights PR #1 @b841969 (hardware-verified Oct
+    # 2026): 15-bulb string, plain 0x02 RGB silently ignored, segmented
+    # 0x15 form works, percent brightness, no encryption handshake.
+    "H7015": ModelProfile(
+        "H7015 String Lights",
+        support_quality=SupportQuality.SUPPORTED,
+        command_grammar="H617A",
+        command_operations=frozenset({"power", "brightness", "static"}),
+        supports_rgb=True,
+        whole_device_mask=0x7FFF,
+        segment_count=15,
+        supports_segment_writes=True,
         connection_idle_timeout=3.0,
     ),
     # GoveeBleMqttServer documents H6172 and H618F together: 0x15 segment
@@ -2104,9 +2181,9 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
 # expose only power, RGB and brightness: its source does not establish shared
 # segment, effect, colour-temperature or state-readback semantics for them.
 _LEGACY_GENERIC_RGB_MODELS = (
-    "H6006", "H6009", "H6010", "H601A", "H601B", "H6047", "H604A", "H604B",
+    "H6009", "H6010", "H601A", "H601B", "H6047", "H604A", "H604B",
     "H6054", "H6056", "H6057", "H6059", "H605C", "H6061", "H6062", "H6065",
-    "H6066", "H6067", "H6078", "H6088", "H610A", "H610B", "H6138", "H6139",
+    "H6066", "H6067", "H6078", "H6088", "H610A", "H610B", "H6135", "H6137", "H6138", "H6139",
     "H6143", "H6144", "H615E", "H6171", "H6173", "H618A", "H618E", "H6196",
     "H619A", "H619C", "H619E", "H61A0", "H61A1", "H61A2", "H61A5", "H61A8",
     "H61B2", "H61C3", "H61C5", "H61E0", "H61E1", "H6602", "H6609", "H7021",
@@ -2123,12 +2200,12 @@ _HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS = (
     "H2800", "H2A40", "H2A41", "H30D0", "H30D1", "H3200", "H3351", "H3401",
     "H3500", "H3501", "H3510", "H3511", "H3751", "H3860", "H3A51", "H3A52",
     "H3A53", "H6001", "H6002", "H6003", "H6004", "H600B", "H600C", "H600D",
-    "H6011", "H6013", "H601D", "H601E", "H6020", "H6022", "H6038", "H6039",
+    "H6011", "H6013", "H601D", "H601E", "H6020", "H6038", "H6039",
     "H6042", "H6043", "H6048", "H6049", "H604C", "H604D", "H6050", "H6051",
     "H6055", "H605A", "H605B", "H605D", "H6063", "H6069", "H606A", "H6071",
     "H6073", "H6075", "H6079", "H607C", "H6085", "H6086", "H6087", "H6089",
     "H608A", "H608B", "H608C", "H608D", "H6091", "H6092", "H6093", "H6094",
-    "H6095", "H6098", "H609D", "H60A0", "H60A4", "H60B0", "H60B1", "H60B2",
+    "H6095", "H6098", "H609D", "H60A0", "H60A4", "H60B1", "H60B2",
     "H60B3", "H60C1", "H6104", "H6105", "H6107", "H6109", "H6110", "H6113",
     "H6114", "H6116", "H6117", "H6118", "H6119", "H611A", "H6121", "H6126",
     "H6127", "H6129", "H612A", "H612B", "H612C", "H612D", "H612E", "H612F",
@@ -2136,7 +2213,7 @@ _HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS = (
     "H614A", "H614B", "H614C", "H614E", "H6154", "H6159", "H615A", "H615C",
     "H615D", "H6160", "H6161", "H6163", "H6165", "H6166", "H6167", "H6168",
     "H6169", "H616B", "H616C", "H616D", "H616E", "H6170", "H6175", "H6176",
-    "H6178", "H6181", "H6182", "H6184", "H6185", "H6188", "H6194", "H6195",
+    "H6178", "H6182", "H6184", "H6185", "H6188", "H6194", "H6195",
     "H6198", "H619B", "H619D", "H61A3", "H61A9", "H61B1", "H61B3", "H61B5",
     "H61B6", "H61B8", "H61B9", "H61BA", "H61BC", "H61BE", "H61C2", "H61D2",
     "H61D3", "H61D5", "H61D6", "H61E5", "H61E6", "H61F2", "H61F6", "H6350",
@@ -2144,7 +2221,7 @@ _HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS = (
     "H6641", "H6671", "H6672", "H6690", "H66A1", "H6800", "H6810", "H6811",
     "H6821", "H6840", "H6841", "H6842", "H6843", "H6850", "H6860", "H6861",
     "H6870", "H6871", "H7001", "H7002", "H7004", "H7010", "H7011", "H7012",
-    "H7013", "H7015", "H7016", "H7017", "H7019", "H7022", "H7023", "H7024",
+    "H7013", "H7016", "H7017", "H7019", "H7022", "H7023", "H7024",
     "H7026", "H7027", "H7028", "H7029", "H702A", "H702B", "H702C", "H7031",
     "H7032", "H7037", "H7038", "H7039", "H703A", "H703B", "H7040", "H7042",
     "H7045", "H7046", "H7052", "H7053", "H7056", "H7057", "H7058", "H705D",

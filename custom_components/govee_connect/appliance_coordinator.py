@@ -1,5 +1,19 @@
 """Small local-BLE coordinator for APK-verified Govee appliances.
 
+Community-port wiring (0.5.0, ``community_ports_protocol`` /
+docs/SOURCE-INVENTORY.md), each gated to exactly the evidenced
+models so plaintext models are unchanged: H5083 runs the V1
+encrypted session (e7 handshake before B1/B2, wrap outbound /
+unwrap inbound, session key invalidated on disconnect, pairing
+B1 retried about once a second); H5086 ``ee19`` electric
+notifications decode encrypted or plaintext including the wire
+power-factor byte; plug advertisement on/off state
+(H5080/H5082/H5083/H5086) seeds passive state while disconnected;
+H7101/H7111 fan speed sends the captured frame (byte-identical
+to the APK gear frame, step clamped 1..12).  Fan oscillation's
+captured frame is deliberately not sent -- see
+``community_ports_protocol.FAN_OSCILLATION_WIRING_REFUSAL``.
+
 Beyond primary power this wires the mode/gear/setting frames from
 ``appliance_family_protocol`` (exact APK serializer layouts; nothing here
 is hardware-proven).  Controls whose payload the APK gates on data this
@@ -14,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 
@@ -86,10 +101,22 @@ from .appliance_protocol import (
     parse_kettle_temperature_reply,
 )
 from .ble_connection import async_establish_ble_connection
+from .community_ports_protocol import (
+    FAN_SPEED_MODELS,
+    H5083_ENCRYPTED_MODELS,
+    H5086_ELECTRIC_MODELS,
+    PLUG_ADVERTISEMENT_STATE_MODELS,
+    H5083EncryptedSession,
+    InvalidPowerPacket,
+    build_fan_speed_frame,
+    decode_h5086_notification,
+    plug_advertisement_state_from_manufacturer_data,
+)
 from .const import DOMAIN, ICE_MAKER_MODELS, KETTLE_TEMPERATURE_MODELS, PLUG_MODELS
 from .plug_protocol import (
     CMD_CHECK_SECRET_KEY,
     CMD_READ_SECRET_KEY,
+    ElectricReading,
     PlugSessionState,
     capability_for,
     secret_token_from_base64,
@@ -110,6 +137,23 @@ APPLIANCE_DISCONNECT_DELAY = 15
 # reply; unrelated notifications never satisfy either wait.
 PLUG_AUTH_TIMEOUT = 3.0
 
+# How long to wait for a switch write to be confirmed by its write ack
+# (33 01, frame[2] == 0) or by a switch readback showing the requested
+# state.  A completed GATT write alone is not confirmation.
+PLUG_SWITCH_TIMEOUT = 3.0
+
+# H5083 pairing: the plug answers AA B1 00 until its button is
+# pressed, so B1 is resent about once a second (upstream
+# behaviour) inside one bounded pairing window instead of
+# failing on the first refusal.  The window is long enough to
+# walk to the plug and press the button; it is not a silent
+# retry loop -- it only runs when no credential is held, i.e.
+# during deliberate pairing, and raises after the window.
+H5083_PAIRING_RETRY_INTERVAL = 1.0
+H5083_PAIRING_TIMEOUT = 30.0
+# e7 handshake reply wait (one round trip, same order as auth).
+H5083_HANDSHAKE_TIMEOUT = 3.0
+
 
 class PlugAuthenticationError(Exception):
     """Plug secret-key authentication did not confirm session readiness.
@@ -120,6 +164,17 @@ class PlugAuthenticationError(Exception):
     frames or publish optimistic state after this error, and must not
     silently re-pair (read a fresh token) in response to it -- see
     docs/PAIRING.md.
+    """
+
+
+class PlugSwitchError(Exception):
+    """A plug switch write was rejected or its outcome is uncertain.
+
+    Raised for a negative write ack, a disconnect mid-write, or no
+    ack/readback confirmation within PLUG_SWITCH_TIMEOUT.  In the
+    uncertain case the published state is unknown (None), never the
+    requested state: the write may or may not have landed, and
+    retrying blindly could double-toggle other outlets' expectations.
     """
 
 # Models whose auto mode is the evidenced auto-humidity serializer.
@@ -265,6 +320,17 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Heater auto variant is APK-gated; None means refuse to guess.
         self.heater_auto_variant: str | None = None
         self.plug_session = PlugSessionState(model) if model in PLUG_MODELS else None
+        # H5083-only V1 encrypted session; None for every plaintext
+        # model, so their frames are never wrapped/unwrapped.
+        self._h5083_session = (
+            H5083EncryptedSession()
+            if self.model in H5083_ENCRYPTED_MODELS else None
+        )
+        self._h5083_handshake_waiter: asyncio.Future[bytes] | None = None
+        # Passive advertisement on/off state (upstream tuple order;
+        # H5082 is (left, right), not mask-bitfield order).
+        self.advertised_switch_states: tuple[bool, ...] | None = None
+        self._advertisement_unsubscribe: Any | None = None
         # Credential persistence (docs/PAIRING.md): a token stored in the
         # config entry survives restart, so no silent re-pair (B1 read)
         # is needed.  The token itself is never logged.
@@ -279,12 +345,31 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "Govee %s: stored plug credential is unreadable; "
                     "pairing will be required again", self.model,
                 )
+                self._plug_credential_unreadable = True
         self._plug_reply = asyncio.Event()
         # Command-specific auth waiters, registered before the frame is
         # written so a fast reply cannot be missed.  Only the matching
         # reply kind resolves each one (see _notify).
         self._plug_token_waiter: asyncio.Future[bytes | None] | None = None
         self._plug_auth_waiter: asyncio.Future[bool] | None = None
+        # Switch-write confirmation waiter: resolved by _notify with
+        # ("ack", bool) or ("state", switch_states) -- see async_set_power.
+        self._plug_switch_waiter: asyncio.Future[tuple[str, Any]] | None = None
+        # Last switch-write outcome, for snapshot/diagnostics:
+        # confirmed_ack / confirmed_readback / readback_mismatch /
+        # rejected / uncertain / None (no write yet).
+        self.plug_switch_outcome: str | None = None
+        if not hasattr(self, "_plug_credential_unreadable"):
+            self._plug_credential_unreadable = False
+        if self.plug_session is not None and self.plug_session.secret_token is None:
+            # Missing credential on an existing/new entry: surface a
+            # repair prompt instead of silently pairing on first poll
+            # with no explanation.  Cleared on successful auth.
+            self._raise_plug_repair_issue(
+                "the stored pairing credential is unreadable"
+                if self._plug_credential_unreadable
+                else "no pairing credential is stored yet"
+            )
         self._client: BleakClient | None = None
         self._lock = asyncio.Lock()
         self._power_reply = asyncio.Event()
@@ -427,15 +512,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         f"Govee {self.model}: plug session is not "
                         "authenticated; switch command not sent"
                     )
-                await self._write(self.plug_session.switch_write_frame(enabled, outlet))
-                states = list(self.plug_session.switch_states or ())
-                while len(states) <= outlet:
-                    states.append(False)
-                states[outlet] = enabled
-                self.plug_session.switch_states = tuple(states)
-                self.is_on = states[0] if states else enabled
-                self.async_set_updated_data(self._snapshot())
-                await self._write(self.plug_session.switch_read_frame())
+                await self._async_plug_switch_write(enabled, outlet)
                 self._reset_disconnect_timer()
                 return
             self._power_reply.clear()
@@ -450,6 +527,108 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Read back with the exact APK query after an optimistic update.
             await self._write(build_h7172_power_query())
             self._reset_disconnect_timer()
+
+    async def _async_plug_switch_write(self, enabled: bool, outlet: int) -> None:
+        """Write one outlet and confirm it; never publish optimistic state.
+
+        Confirmation is the evidenced write ack (33 01 reply with
+        frame[2] == 0, which PlugSessionState already folds into
+        switch_states) or a switch readback (AA 01) showing the
+        requested state.  The read frame is sent right after the
+        write, as before, so command order is unchanged.
+
+        Outcomes:
+        * ack success -> ``confirmed_ack``;
+        * readback matches -> ``confirmed_readback``;
+        * readback shows a different state and no ack arrives ->
+          ``readback_mismatch``: published state is the readback
+          truth (the switch visibly flips back), logged as a warning;
+        * negative ack -> ``rejected``, PlugSwitchError, prior state
+          kept;
+        * neither ack nor readback in time (or disconnect) ->
+          ``uncertain``, PlugSwitchError, published state unknown
+          (None) rather than the requested state.
+        """
+        assert self.plug_session is not None
+        waiter: asyncio.Future[tuple[str, Any]] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self._plug_switch_waiter = waiter
+        readback_states: tuple[bool, ...] | None = None
+        try:
+            await self._write(
+                self.plug_session.switch_write_frame(enabled, outlet)
+            )
+            await self._write(self.plug_session.switch_read_frame())
+            deadline = asyncio.get_running_loop().time() + PLUG_SWITCH_TIMEOUT
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise TimeoutError
+                kind, value = await asyncio.wait_for(
+                    asyncio.shield(waiter), remaining
+                )
+                if kind == "ack":
+                    if value:
+                        self.plug_switch_outcome = "confirmed_ack"
+                        break
+                    self.plug_switch_outcome = "rejected"
+                    self.async_set_updated_data(self._snapshot())
+                    raise PlugSwitchError(
+                        f"Govee {self.model}: plug rejected the switch "
+                        "command; state was not changed"
+                    )
+                # kind == "state": a readback/heartbeat state frame.
+                readback_states = value
+                if (
+                    readback_states is not None
+                    and outlet < len(readback_states)
+                    and readback_states[outlet] is enabled
+                ):
+                    self.plug_switch_outcome = "confirmed_readback"
+                    break
+                # Mismatched readback may be a pre-write heartbeat;
+                # keep waiting for the ack until the deadline.  The
+                # waiter is single-use, so re-register for the ack.
+                waiter = asyncio.get_running_loop().create_future()
+                self._plug_switch_waiter = waiter
+        except PlugSwitchError:
+            if self.plug_switch_outcome != "rejected":
+                # Disconnect mid-write: outcome genuinely uncertain.
+                self.plug_switch_outcome = "uncertain"
+                self.plug_session.switch_states = None
+                self.is_on = None
+                self.async_set_updated_data(self._snapshot())
+            raise
+        except TimeoutError:
+            if readback_states is not None:
+                # Device answered and shows a different state: that is
+                # the truth to publish, not the requested state.
+                self.plug_switch_outcome = "readback_mismatch"
+                _LOGGER.warning(
+                    "Govee %s outlet %d: switch write to %s was not "
+                    "confirmed; readback shows %s",
+                    self.model, outlet, enabled,
+                    readback_states[outlet]
+                    if outlet < len(readback_states) else None,
+                )
+                self.async_set_updated_data(self._snapshot())
+                return
+            self.plug_switch_outcome = "uncertain"
+            self.plug_session.switch_states = None
+            self.is_on = None
+            self.async_set_updated_data(self._snapshot())
+            raise PlugSwitchError(
+                f"Govee {self.model}: switch command outcome is "
+                "uncertain (no acknowledgement or readback); state "
+                "is unknown until the next successful read"
+            ) from None
+        finally:
+            if self._plug_switch_waiter is waiter:
+                self._plug_switch_waiter = None
+        if self.plug_session.switch_states:
+            self.is_on = self.plug_session.switch_states[0]
+        self.async_set_updated_data(self._snapshot())
 
     async def async_set_mode(self, mode: str) -> None:
         """Select a mode using this package's own mode numbering."""
@@ -511,7 +690,14 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_set_gear(self, gear: int) -> None:
         self._require("gear")
-        frame = build_gear_write(self.model, gear)
+        if self.model in FAN_SPEED_MODELS:
+            # Captured H7101/H7111 speed frame (33 05 01 <step>);
+            # byte-identical to the APK gear frame, step clamped
+            # 1..12 as upstream.  H7102 keeps the APK builder.
+            gear = max(1, min(12, int(gear)))
+            frame = build_fan_speed_frame(gear)
+        else:
+            frame = build_gear_write(self.model, gear)
 
         def optimistic() -> None:
             self.gear = gear
@@ -814,9 +1000,64 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # reading a fresh token would be a silent re-pair, which can rotate
     # the credential and break the phone app's BLE access.
 
+    @property
+    def plug_repair_issue_id(self) -> str:
+        """Stable Repairs issue id for this plug (model + address)."""
+        suffix = "".join(
+            char if char.isalnum() else "_"
+            for char in self.address.lower()
+        )
+        return f"plug_pairing_{self.model.lower()}_{suffix}"
+
+    def _raise_plug_repair_issue(self, reason: str) -> None:
+        """Raise/update the pairing repair prompt (best effort).
+
+        Signalling must never break the control path, and the token
+        itself is never included -- only the model and a plain reason.
+        The issue text (strings.json ``plug_pairing_required``) tells
+        the user to close the Govee app, press the plug's button if
+        prompted, and retry, or re-pair deliberately via
+        reauthentication/removing and re-adding after the pairing
+        warning.  Cleared on successful authentication.
+        """
+        try:
+            from homeassistant.helpers import issue_registry as ir
+
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                self.plug_repair_issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="plug_pairing_required",
+                translation_placeholders={
+                    "model": self.model,
+                    "reason": reason,
+                },
+            )
+        except Exception:  # noqa: BLE001 - repair signalling is best effort
+            _LOGGER.debug(
+                "Could not raise plug pairing repair issue for %s",
+                self.model, exc_info=True,
+            )
+
+    def _clear_plug_repair_issue(self) -> None:
+        try:
+            from homeassistant.helpers import issue_registry as ir
+
+            ir.async_delete_issue(self.hass, DOMAIN, self.plug_repair_issue_id)
+        except Exception:  # noqa: BLE001 - repair signalling is best effort
+            _LOGGER.debug(
+                "Could not clear plug pairing repair issue for %s",
+                self.model, exc_info=True,
+            )
+
     async def _plug_authenticate(self) -> None:
         """Confirm plug session readiness on the current connection."""
         assert self.plug_session is not None
+        # H5083: the encrypted session must exist before B1/B2 --
+        # every plug frame after the handshake is wrapped.
+        await self._ensure_h5083_session()
         if self.plug_session.authenticated is True:
             return  # already confirmed on this connection (reset on
             # every connect/disconnect, so this cannot be stale)
@@ -827,27 +1068,105 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise PlugAuthenticationError(
                 f"Govee {self.model}: plug did not confirm authentication"
             )
+        self._plug_credential_unreadable = False
+        self._clear_plug_repair_issue()
 
-    async def _plug_acquire_token(self) -> None:
-        """Stage 1: read the device-issued token (pairing; B1)."""
-        assert self.plug_session is not None
-        waiter: asyncio.Future[bytes | None] = (
+    async def _ensure_h5083_session(self) -> None:
+        """Run the H5083 e7 handshake once per connection.
+
+        No-op for plaintext models and when a session key is
+        already established on this connection (it is invalidated
+        on every disconnect, so a stale key cannot be reused).
+        Handshake frames themselves are written raw (they are
+        already V1-wrapped under the static key by the builder);
+        ``_write`` only wraps once a session key exists.
+        """
+        session = self._h5083_session
+        if session is None or session.session_key is not None:
+            return
+        waiter: asyncio.Future[bytes] = (
             asyncio.get_running_loop().create_future()
         )
-        self._plug_token_waiter = waiter
+        self._h5083_handshake_waiter = waiter
         try:
-            await self._write(self.plug_session.read_secret_key_frame())
-            token = await asyncio.wait_for(waiter, PLUG_AUTH_TIMEOUT)
+            await self._write(session.handshake_frame(1))
+            reply = await asyncio.wait_for(
+                waiter, H5083_HANDSHAKE_TIMEOUT)
         except TimeoutError:
             raise PlugAuthenticationError(
-                f"Govee {self.model}: timed out waiting for the plug to "
-                "provide its secret token; the plug may need its pairing "
-                "button pressed (see docs/PAIRING.md)"
+                f"Govee {self.model}: timed out waiting for the "
+                "encrypted-session handshake reply; no plug command "
+                "was sent"
             ) from None
         finally:
-            if self._plug_token_waiter is waiter:
-                self._plug_token_waiter = None
+            if self._h5083_handshake_waiter is waiter:
+                self._h5083_handshake_waiter = None
+        try:
+            session.accept_handshake_reply(reply)
+        except ValueError as err:
+            session.invalidate()
+            raise PlugAuthenticationError(
+                f"Govee {self.model}: encrypted-session handshake "
+                "reply did not validate; no plug command was sent"
+            ) from err
+        # Finish frame is static-key wrapped like the start frame,
+        # so it must bypass session wrapping in _write.
+        await self._write_raw(session.handshake_frame(2))
+
+    async def _plug_acquire_token(self) -> None:
+        """Stage 1: read the device-issued token (pairing; B1).
+
+        H5083 answers AA B1 00 until its button is pressed, so for
+        that model only, B1 is resent about once a second inside
+        H5083_PAIRING_TIMEOUT and a refusal reply means "not yet",
+        not failure.  Every other model keeps the single-attempt
+        behaviour: a refusal is a refusal.
+        """
+        assert self.plug_session is not None
+        pairing = self.model in H5083_ENCRYPTED_MODELS
+        deadline = asyncio.get_running_loop().time() + (
+            H5083_PAIRING_TIMEOUT if pairing else PLUG_AUTH_TIMEOUT
+        )
+        token: bytes | None = None
+        while True:
+            waiter: asyncio.Future[bytes | None] = (
+                asyncio.get_running_loop().create_future()
+            )
+            self._plug_token_waiter = waiter
+            try:
+                await self._write(self.plug_session.read_secret_key_frame())
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise TimeoutError
+                wait = (
+                    min(H5083_PAIRING_RETRY_INTERVAL, remaining)
+                    if pairing else remaining
+                )
+                token = await asyncio.wait_for(
+                    asyncio.shield(waiter), wait)
+            except TimeoutError:
+                if pairing and asyncio.get_running_loop().time() < deadline:
+                    continue  # no answer yet; resend B1 (~1 s cadence)
+                raise PlugAuthenticationError(
+                    f"Govee {self.model}: timed out waiting for the plug to "
+                    "provide its secret token; the plug may need its pairing "
+                    "button pressed (see docs/PAIRING.md)"
+                ) from None
+            finally:
+                if self._plug_token_waiter is waiter:
+                    self._plug_token_waiter = None
+            if token is not None:
+                break
+            if pairing and asyncio.get_running_loop().time() < deadline:
+                # AA B1 00: button not pressed yet.  Wait out the
+                # ~1 s cadence, then resend; never spin.
+                await asyncio.sleep(H5083_PAIRING_RETRY_INTERVAL)
+                continue
+            break
         if token is None:
+            self._raise_plug_repair_issue(
+                "the plug refused to provide its pairing credential"
+            )
             raise PlugAuthenticationError(
                 f"Govee {self.model}: plug refused to provide its secret "
                 "token; pairing was not completed and will not be "
@@ -868,6 +1187,9 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Stages 2+3: present the held token (B2) and await its ack."""
         assert self.plug_session is not None
         if self.plug_session.secret_token is None:
+            self._raise_plug_repair_issue(
+                "no pairing credential is stored yet"
+            )
             raise PlugAuthenticationError(
                 f"Govee {self.model}: no secret token is held for this "
                 "plug, so authentication cannot be presented"
@@ -891,6 +1213,10 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if self._plug_auth_waiter is waiter:
                 self._plug_auth_waiter = None
         if not accepted:
+            self._raise_plug_repair_issue(
+                "the plug rejected the stored pairing credential "
+                "(it may have been rotated by pairing in the Govee app)"
+            )
             raise PlugAuthenticationError(
                 f"Govee {self.model}: plug rejected its secret token; "
                 "the stored credential may have been rotated by pairing "
@@ -899,9 +1225,23 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
 
     def _invalidate_plug_authentication(self, *, fail_waiters: bool) -> None:
-        """Reset per-connection auth proof; the credential is retained."""
+        """Reset per-connection auth proof; the credential is retained.
+
+        The H5083 session key dies with the connection too: the
+        next connection must redo the e7 handshake before B1/B2.
+        """
         if self.plug_session is not None:
             self.plug_session.invalidate_authentication()
+        if self._h5083_session is not None:
+            self._h5083_session.invalidate()
+        handshake_waiter = self._h5083_handshake_waiter
+        if handshake_waiter is not None and not handshake_waiter.done():
+            if fail_waiters:
+                handshake_waiter.set_exception(PlugAuthenticationError(
+                    f"Govee {self.model}: Bluetooth disconnected "
+                    "during encrypted-session handshake"
+                ))
+            self._h5083_handshake_waiter = None
         if fail_waiters:
             for waiter in (self._plug_token_waiter, self._plug_auth_waiter):
                 if waiter is not None and not waiter.done():
@@ -911,6 +1251,13 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     ))
             self._plug_token_waiter = None
             self._plug_auth_waiter = None
+            switch_waiter = self._plug_switch_waiter
+            if switch_waiter is not None and not switch_waiter.done():
+                switch_waiter.set_exception(PlugSwitchError(
+                    f"Govee {self.model}: Bluetooth disconnected "
+                    "during switch write; outcome is uncertain"
+                ))
+            self._plug_switch_waiter = None
 
     def _disconnected_callback(self, client: BleakClient) -> None:
         """Unexpected disconnect: auth proof dies with the connection."""
@@ -956,16 +1303,77 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return frame.hex()
 
     async def _write(self, frame: bytes) -> None:
+        """Write one plaintext frame, wrapping for H5083 sessions.
+
+        Only an established H5083 session wraps; handshake frames
+        (no session key yet, or the static-key finish frame via
+        ``_write_raw``) and every plaintext model go out as-is.
+        The log line shows the plaintext frame (credential frames
+        redacted by ``_frame_for_log``), never the wrapped bytes.
+        """
+        session = self._h5083_session
+        if session is not None and session.session_key is not None:
+            await self._write_raw(session.wrap(frame), log_frame=frame)
+            return
+        await self._write_raw(frame)
+
+    async def _write_raw(
+        self, frame: bytes, *, log_frame: bytes | None = None
+    ) -> None:
         assert self._client is not None
         _LOGGER.debug("Appliance tx %s: %s", self.address,
-                      self._frame_for_log(frame))
+                      self._frame_for_log(log_frame or frame))
         await self._client.write_gatt_char(WRITE_UUID, frame, response=False)
 
     def _notify(self, _sender: int, data: bytearray) -> None:
         frame = bytes(data)
         if self.plug_session is not None:
+            # H5083 handshake reply arrives before a session key
+            # exists; hand the raw frame to the waiter, which
+            # validates/unwraps it under the static key.
+            handshake_waiter = self._h5083_handshake_waiter
+            if handshake_waiter is not None and not handshake_waiter.done():
+                # Only an e7 frame under the static key resolves
+                # the handshake; unrelated notifications arriving
+                # first are dropped, not mistaken for the reply.
+                session = self._h5083_session
+                plain = session.unwrap(frame) if session else None
+                if plain is not None and plain[0] == 0xE7:
+                    handshake_waiter.set_result(frame)
+                return
+            session = self._h5083_session
+            if session is not None and session.session_key is not None:
+                unwrapped = session.unwrap(frame)
+                if unwrapped is None:
+                    _LOGGER.debug(
+                        "Appliance rx %s: undecryptable frame dropped",
+                        self.address)
+                    return
+                frame = unwrapped
             _LOGGER.debug("Appliance rx %s: %s", self.address,
                           self._frame_for_log(frame))
+            if self.model in H5086_ELECTRIC_MODELS:
+                # ee19 electric notification, encrypted or
+                # plaintext firmware, incl. wire power factor.
+                # Anything that is not a valid ee19 record falls
+                # through to the normal plug frame parser.
+                try:
+                    reading = decode_h5086_notification(frame)
+                except InvalidPowerPacket:
+                    reading = None
+                if reading is not None:
+                    self.plug_session.electric = ElectricReading(
+                        runtime_raw=reading.time_on_s,
+                        runtime_minutes=reading.time_on_s // 60,
+                        energy_kwh=reading.accum_wh / 1000.0,
+                        voltage_v=reading.voltage_v,
+                        current_a=reading.current_a,
+                        power_w=reading.power_w,
+                        power_factor_pct=reading.power_factor_pct,
+                    )
+                    self._plug_reply.set()
+                    self.async_set_updated_data(self._snapshot())
+                    return
             prior_token = self.plug_session.secret_token
             event = self.plug_session.apply_frame(frame)
             # Command-specific correlation: only the matching reply
@@ -991,6 +1399,13 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     # Stale/unsolicited ack (e.g. from a previous
                     # connection): it proves nothing about this one.
                     self.plug_session.authenticated = None
+            if event.kind in ("switch_write_result", "switch_state"):
+                waiter = self._plug_switch_waiter
+                if waiter is not None and not waiter.done():
+                    if event.kind == "switch_write_result":
+                        waiter.set_result(("ack", bool(event.write_success)))
+                    else:
+                        waiter.set_result(("state", event.switch_states))
             if self.plug_session.switch_states:
                 self.is_on = self.plug_session.switch_states[0]
             if event.kind in ("switch_state", "electric",
@@ -1178,11 +1593,84 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "ice_size": self.ice_size,
             "equipment_status": self.equipment_status,
             "plug_switch_states": self.plug_session.switch_states if self.plug_session else None,
+            "plug_switch_outcome": self.plug_switch_outcome,
             "plug_power_w": electric.power_w if electric else None,
             "plug_voltage_v": electric.voltage_v if electric else None,
             "plug_current_a": electric.current_a if electric else None,
             "plug_energy_kwh": electric.energy_kwh if electric else None,
+            "plug_power_factor_pct": (
+                electric.power_factor_pct if electric else None),
+            "plug_advertised_switch_states": self.advertised_switch_states,
         }
+
+    # -- passive advertisement state ------------------------------------
+
+    def apply_advertisement_state(
+        self, manufacturer_data: Any
+    ) -> bool:
+        """Fold one advertisement's plug on/off state into state.
+
+        Only H5080/H5082/H5083/H5086 have an evidenced layout.
+        The advertised tuple is always recorded for
+        snapshot/diagnostics.  It seeds ``switch_states``/``is_on``
+        only while disconnected and only for single-outlet models:
+        a connected readback is more authoritative than an
+        advertisement, and H5082's advertised (left, right) order
+        is the reverse of the mask bitfield, so folding it into
+        outlet state would invent the outlet mapping.
+        """
+        if self.model not in PLUG_ADVERTISEMENT_STATE_MODELS:
+            return False
+        if not isinstance(manufacturer_data, Mapping):
+            return False
+        states = plug_advertisement_state_from_manufacturer_data(
+            self.model, manufacturer_data)
+        if states is None:
+            return False
+        self.advertised_switch_states = states
+        connected = self._client is not None and self._client.is_connected
+        if (
+            not connected
+            and self.plug_session is not None
+            and len(states) == 1
+        ):
+            self.plug_session.switch_states = states
+            self.is_on = states[0]
+        self.async_set_updated_data(self._snapshot())
+        return True
+
+    def _async_on_advertisement(self, service_info: Any, _change: Any) -> None:
+        self.apply_advertisement_state(
+            getattr(service_info, "manufacturer_data", None))
+
+    async def _async_setup(self) -> None:
+        """Register passive advertisement tracking for plugs.
+
+        HA calls this before the first refresh.  Only models with
+        an evidenced advertisement state layout register; other
+        appliances keep their existing poll-only behaviour.
+        """
+        if self.model not in PLUG_ADVERTISEMENT_STATE_MODELS:
+            return
+        try:
+            from homeassistant.components import bluetooth
+        except Exception:  # noqa: BLE001 - offline/stubbed HA
+            return
+        info = bluetooth.async_last_service_info(
+            self.hass, self.address, connectable=True)
+        if info is not None:
+            self.apply_advertisement_state(
+                getattr(info, "manufacturer_data", None))
+        self._advertisement_unsubscribe = bluetooth.async_register_callback(
+            self.hass,
+            self._async_on_advertisement,
+            bluetooth.BluetoothCallbackMatcher(
+                address=self.address, connectable=True),
+            bluetooth.BluetoothScanningMode.PASSIVE,
+        )
+        if self.config_entry is not None:
+            self.config_entry.async_on_unload(
+                self._advertisement_unsubscribe)
 
     def _reset_disconnect_timer(self) -> None:
         if self._cancel_disconnect is not None:
@@ -1222,3 +1710,5 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await super().async_shutdown()
         async with self._lock:
             await self._disconnect_locked()
+        if self.plug_session is not None:
+            self._clear_plug_repair_issue()

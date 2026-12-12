@@ -12,6 +12,9 @@ exact bounded SKU token in the advertised name names the model.
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from .community_ports_protocol import (
+    plug_advertisement_state_from_manufacturer_data,
+)
 from .govee_encryption import GoveeCryptoError, parse_wire
 from .plug_protocol import (
     PlugAdvertisementMatch,
@@ -25,6 +28,7 @@ __all__ = [
     "parse_govee_advertisement",
     "plug_advertisement_match",
     "plug_model_from_advertisement",
+    "plug_advertisement_state_from_manufacturer_data",
 ]
 
 
@@ -58,3 +62,4 @@ def plug_match_from_service_info(
 ) -> PlugAdvertisementMatch:
     """Plug match for a BluetoothServiceInfo name/service-UUID pair."""
     return plug_advertisement_match(name, service_uuids)
+

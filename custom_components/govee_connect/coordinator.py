@@ -265,6 +265,10 @@ class GoveeBLECoordinator(
         self.gradient: int | None = None
         self.camera_status = "unknown"
         self.music_mode = "off"
+        # H60B0 native ripple/music state (None = never set here;
+        # no readback layout is evidenced, so never invented).
+        self.h60b0_ripple_speed: int | None = None
+        self.h60b0_music_on: bool | None = None
         self.video_mode = "off"
         self.diy_code: int | None = None
         self.color_mode: ParsedMode | None = None
@@ -2896,6 +2900,31 @@ class GoveeBLECoordinator(
                         s = str(err).lower()
                         if "already shutdown" in s or "not found" in s:
                             await asyncio.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
+
+    async def async_set_h60b0_ripple_flow(self, speed: int) -> None:
+        """H60B0 ripple flow speed (native frame, H60B0 only)."""
+        if not self.profile.supports_h60b0_native_frames:
+            raise ValueError(
+                f"{self.model}: ripple flow frame is evidenced "
+                "for H60B0 only; refusing to guess")
+        from .community_ports_protocol import build_h60b0_ripple_flow_frame
+
+        frame = build_h60b0_ripple_flow_frame(speed)
+        await self.send_command(frame)
+        self.h60b0_ripple_speed = int(speed)
+        self.async_set_updated_data(self.data or {})
+
+    async def async_set_h60b0_music(self, on: bool) -> None:
+        """H60B0 music/mic mode (native frame, H60B0 only)."""
+        if not self.profile.supports_h60b0_native_frames:
+            raise ValueError(
+                f"{self.model}: music frame is evidenced "
+                "for H60B0 only; refusing to guess")
+        from .community_ports_protocol import build_h60b0_music_frame
+
+        await self.send_command(build_h60b0_music_frame(on))
+        self.h60b0_music_on = bool(on)
+        self.async_set_updated_data(self.data or {})
 
     def _record_packet(
         self,

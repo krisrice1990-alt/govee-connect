@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from .community_ports_protocol import is_h60b0_native_frame, parse_h60b0_ct_frame
 from .const import MODE_COMMAND_GRAMMARS, VIDEO_GRAMMARS, ModelProfile, get_profile
 from .coordinator_status import ParsedMode
 from .generated_protocol_adapter import parse_command, parse_video_command, video_parameters_from_detail
@@ -20,6 +21,11 @@ def expectations_from_packet(
 ) -> dict[str, Any]:
     """Map an outgoing command to the optimistic fields its replies should confirm."""
     profile = profile or get_profile(model)
+    if profile.supports_h60b0_native_frames and is_h60b0_native_frame(packet):
+        kelvin = parse_h60b0_ct_frame(packet)
+        # Ripple/music carry no optimistic light fields; their
+        # entity state is set by the coordinator methods.
+        return {"color_temp_kelvin": kelvin} if kelvin is not None else {}
     if profile.command_grammar == "H6179":
         return _h6179_expectations(packet, model, static_echoes_color=static_echoes_color, profile=profile)
     video = parse_video_command(packet, model, profile=profile)

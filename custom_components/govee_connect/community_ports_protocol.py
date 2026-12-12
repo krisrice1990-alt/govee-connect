@@ -1,0 +1,548 @@
+"""Licensed community ports: pure protocol code, no HA imports, no I/O.
+
+Ports landed 2026-12-12 from real code inspection (see
+``docs/SOURCE-INVENTORY.md`` for commits/files read).  Each section
+names its source and licence; nothing here is hardware-proven by
+*this* project -- the hardware claims are the sources', recorded
+with their models/firmware where they stated them.
+
+1. H5086 power notification (encrypted + plaintext ``ee19``), incl.
+   the power-factor byte our APK-derived parser did not surface.
+   Source: virtuald/govee-ble-plugs@e3fc07b ``h5086_power.py`` /
+   ``const.py`` / ``tests/test_h5086_power.py`` (Apache-2.0), itself
+   ported from haileyok/govee-h5086-homeassistant (MIT, see
+   ``LICENSE.haileyok-MIT``).  Exact packet fixtures in
+   ``tests/test_source_ports.py`` are that repo's captured packets.
+2. H5083 encrypted plug session (V1 AES-ECB/RC4 wrap + ``e7``
+   handshake).  Source: virtuald/govee-ble-plugs@e3fc07b
+   ``plugs.py`` ``_H5083Session`` (Apache-2.0, PR #14 gh-MJ).
+   This contradicts ``plug_protocol.py``'s "no encryption found in
+   the h5080 package" APK reading for H5083 specifically: the
+   community implementation is hardware-used, and the same V1
+   scheme is independently implemented for fans/lights by
+   digital-homesteaders/ha-govee@05b59f3 ``ble_codec.py`` (MIT) and
+   borexola/novee2mqtt (MIT).  Wired 0.5.0 into
+   ``appliance_coordinator`` for H5083 only (the one model with
+   evidenced encrypted-session use; plaintext plug models are
+   unchanged): handshake before B1/B2, wrap outbound / unwrap
+   inbound, session key invalidated on disconnect, pairing B1
+   retried about once a second until the button press answers.
+3. Plug advertisement on/off state.  Source: virtuald plugs.py
+   ``handle_bluetooth_event`` (Apache-2.0; H5086 byte-4 fix PR #16).
+4. Fan oscillation/speed captured frames (H7101/H7111).
+   Source: digital-homesteaders/ha-govee@05b59f3 ``ble_codec.py``
+   (MIT), captured 2026-11-15.  NOTE disagreement: our APK-derived
+   ``appliance_family_protocol.build_shake_write`` sends
+   ``33 1F 01 <0|1>``; the capture says ``33 16 <0|1> ff ff ff ff``
+   and ``0x1F`` appears only as a read.  Both are kept; do not
+   silently replace one with the other without hardware/APK
+   re-trace (see inventory "disagreements").  Wiring (0.5.0):
+   speed is wired -- ``build_fan_speed_frame`` is byte-identical
+   to the APK gear frame and is now the builder the appliance
+   coordinator sends for H7101/H7111 (step clamped 1..12 as
+   upstream).  Oscillation is deliberately NOT wired: the
+   captured frame was sent inside that source's V1 encrypted
+   fan session, whose handshake for fans is not in the recorded
+   evidence, and sending it plaintext (or replacing the APK
+   ``33 1F 01`` frame the coordinator sends today) would invent
+   transport/model gating.  It stays as a fixture builder until
+   a fan-session handshake capture or an APK re-trace settles
+   which frame a plaintext session accepts; see
+   ``FAN_OSCILLATION_WIRING_REFUSAL``.
+5. H60B0 ripple/CT/music frames.  Sources: lasswellt/govee-homeassistant
+   @1bc6e2f ``api/ble_packet.py`` (MIT, issue #211 frame table,
+   hardware-verified) and digital-homesteaders ble_codec (MIT,
+   captured + LAN-replayed 2026-11-15).  Wired 0.5.0, H60B0
+   only: CT via the light colour-temperature path, ripple flow
+   speed as a number entity, music/mic as a switch entity.
+
+AES-128 below is a small pure-Python implementation written for
+this module (the offline test environment has no ``cryptography``
+package); it is verified against the captured H5086 fixtures and
+the FIPS-197 test vector in the tests.  RC4 is the textbook
+algorithm.  The V1 scheme is the vendor's unauthenticated
+AES-ECB/RC4 construction, not modern secure messaging; the static
+key is an app-global constant, not a per-device secret.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+try:  # package import (Home Assistant)
+    from .plug_protocol import build_frame, xor_checksum
+except ImportError:  # direct file load (offline tests)
+    from plug_protocol import build_frame, xor_checksum  # type: ignore[no-redef]
+
+__all__ = [
+    "STATIC_V1_KEY",
+    "aes128_ecb_encrypt_block",
+    "aes128_ecb_decrypt_block",
+    "rc4",
+    "v1_wrap_frame",
+    "v1_unwrap_frame",
+    "H5086PowerReading",
+    "InvalidPowerPacket",
+    "decode_h5086_notification",
+    "H5083EncryptedSession",
+    "plug_advertisement_state",
+    "build_fan_oscillation_frame",
+    "build_fan_speed_frame",
+    "build_h60b0_ripple_flow_frame",
+    "build_h60b0_ct_frame",
+    "build_h60b0_music_frame",
+    "parse_h60b0_ct_frame",
+    "is_h60b0_native_frame",
+    "H5083_ENCRYPTED_MODELS",
+    "H5086_ELECTRIC_MODELS",
+    "PLUG_ADVERTISEMENT_STATE_MODELS",
+    "FAN_SPEED_MODELS",
+    "FAN_OSCILLATION_WIRING_REFUSAL",
+    "plug_advertisement_state_from_manufacturer_data",
+]
+
+#: App-global V1 static key ("MakingLifeSmarte").  virtuald const.py
+#: notes H5083 uses it only to bootstrap a per-connection session
+#: key while H5086 uses it directly for every status frame; the two
+#: uses are kept as separate named constants at call sites below.
+STATIC_V1_KEY = b"MakingLifeSmarte"
+H5086_PSK = STATIC_V1_KEY
+H5083_STATIC_KEY = STATIC_V1_KEY
+
+#: Exact model gating for the wired ports.  Nothing here is
+#: extrapolated to sibling models: H5083 is the only plug with
+#: evidenced encrypted-session use, H5086 the only ee19 electric
+#: model, the advertisement layouts exist only for these four,
+#: and the captured fan speed steps only for H7101/H7111.
+H5083_ENCRYPTED_MODELS = frozenset({"H5083"})
+H5086_ELECTRIC_MODELS = frozenset({"H5086"})
+PLUG_ADVERTISEMENT_STATE_MODELS = frozenset(
+    {"H5080", "H5082", "H5083", "H5086"})
+FAN_SPEED_MODELS = frozenset({"H7101", "H7111"})
+
+#: Why build_fan_oscillation_frame is not sent by production code.
+FAN_OSCILLATION_WIRING_REFUSAL = (
+    "captured 33 16 oscillation was sent inside a V1 encrypted fan "
+    "session whose fan handshake is not in the recorded evidence, "
+    "and it disagrees with the APK-derived 33 1F 01 frame sent "
+    "today; wiring it plaintext or replacing the APK frame would "
+    "invent transport/model gating. Needs a fan-session handshake "
+    "capture or APK re-trace."
+)
+
+# ---------------------------------------------------------------------------
+# Pure-Python AES-128 (single block, ECB use only)
+# ---------------------------------------------------------------------------
+
+def _gf_mul(a: int, b: int) -> int:
+    result = 0
+    while b:
+        if b & 1:
+            result ^= a
+        a = ((a << 1) ^ 0x1B) & 0xFF if a & 0x80 else a << 1
+        b >>= 1
+    return result
+
+
+def _build_sboxes() -> tuple[list[int], list[int]]:
+    # Multiplicative inverse in GF(2^8) via exponentiation, then the
+    # AES affine transform.  Generated, not copied from a table.
+    sbox = [0] * 256
+    inv_sbox = [0] * 256
+    for value in range(256):
+        inverse = 0
+        if value:
+            inverse = 1
+            base, exponent = value, 254
+            while exponent:
+                if exponent & 1:
+                    inverse = _gf_mul(inverse, base)
+                base = _gf_mul(base, base)
+                exponent >>= 1
+        transformed = inverse
+        for shift in (1, 2, 3, 4):
+            transformed ^= ((inverse << shift) | (inverse >> (8 - shift))) & 0xFF
+        sbox[value] = (transformed ^ 0x63) & 0xFF
+        inv_sbox[sbox[value]] = value
+    return sbox, inv_sbox
+
+
+_SBOX, _INV_SBOX = _build_sboxes()
+_RCON = (0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36)
+
+
+def _expand_key(key: bytes) -> list[list[int]]:
+    if len(key) != 16:
+        raise ValueError("AES-128 key must be 16 bytes")
+    words = [list(key[i : i + 4]) for i in range(0, 16, 4)]
+    for i in range(4, 44):
+        temp = list(words[i - 1])
+        if i % 4 == 0:
+            temp = temp[1:] + temp[:1]
+            temp = [_SBOX[b] for b in temp]
+            temp[0] ^= _RCON[i // 4 - 1]
+        words.append([words[i - 4][j] ^ temp[j] for j in range(4)])
+    return words
+
+
+def _add_round_key(state: list[int], words: list[list[int]], round_: int) -> None:
+    for column in range(4):
+        for row in range(4):
+            state[column * 4 + row] ^= words[round_ * 4 + column][row]
+
+
+def _shift_rows(state: list[int], *, inverse: bool) -> list[int]:
+    out = [0] * 16
+    for row in range(4):
+        for column in range(4):
+            source = (column - row) % 4 if inverse else (column + row) % 4
+            out[column * 4 + row] = state[source * 4 + row]
+    return out
+
+
+def _mix_columns(state: list[int], *, inverse: bool) -> list[int]:
+    factors = (14, 11, 13, 9) if inverse else (2, 3, 1, 1)
+    out = [0] * 16
+    for column in range(4):
+        col = state[column * 4 : column * 4 + 4]
+        for row in range(4):
+            value = 0
+            for k in range(4):
+                value ^= _gf_mul(col[k], factors[(k - row) % 4])
+            out[column * 4 + row] = value
+    return out
+
+
+def aes128_ecb_encrypt_block(key: bytes, block: bytes) -> bytes:
+    if len(block) != 16:
+        raise ValueError("AES block must be 16 bytes")
+    words = _expand_key(key)
+    state = list(block)
+    _add_round_key(state, words, 0)
+    for round_ in range(1, 10):
+        state = [_SBOX[b] for b in state]
+        state = _shift_rows(state, inverse=False)
+        state = _mix_columns(state, inverse=False)
+        _add_round_key(state, words, round_)
+    state = [_SBOX[b] for b in state]
+    state = _shift_rows(state, inverse=False)
+    _add_round_key(state, words, 10)
+    return bytes(state)
+
+
+def aes128_ecb_decrypt_block(key: bytes, block: bytes) -> bytes:
+    if len(block) != 16:
+        raise ValueError("AES block must be 16 bytes")
+    words = _expand_key(key)
+    state = list(block)
+    _add_round_key(state, words, 10)
+    for round_ in range(9, 0, -1):
+        state = _shift_rows(state, inverse=True)
+        state = [_INV_SBOX[b] for b in state]
+        _add_round_key(state, words, round_)
+        state = _mix_columns(state, inverse=True)
+    state = _shift_rows(state, inverse=True)
+    state = [_INV_SBOX[b] for b in state]
+    _add_round_key(state, words, 0)
+    return bytes(state)
+
+
+def rc4(key: bytes, data: bytes) -> bytes:
+    """Textbook RC4 stream (symmetric)."""
+    if not key:
+        raise ValueError("RC4 key must not be empty")
+    box = list(range(256))
+    j = 0
+    for i in range(256):
+        j = (j + box[i] + key[i % len(key)]) % 256
+        box[i], box[j] = box[j], box[i]
+    i = j = 0
+    out = bytearray()
+    for byte in data:
+        i = (i + 1) % 256
+        j = (j + box[i]) % 256
+        box[i], box[j] = box[j], box[i]
+        out.append(byte ^ box[(box[i] + box[j]) % 256])
+    return bytes(out)
+
+
+def v1_wrap_frame(frame: bytes, key: bytes) -> bytes:
+    """V1 wrap: AES-ECB(bytes[0:16]) + RC4(bytes[16:20]), same key."""
+    if len(frame) != 20:
+        raise ValueError("V1 frames are 20 bytes")
+    return aes128_ecb_encrypt_block(key, frame[:16]) + rc4(key, frame[16:])
+
+
+def v1_unwrap_frame(frame: bytes, key: bytes) -> bytes:
+    if len(frame) != 20:
+        raise ValueError("V1 frames are 20 bytes")
+    return aes128_ecb_decrypt_block(key, frame[:16]) + rc4(key, frame[16:])
+
+
+# ---------------------------------------------------------------------------
+# 1. H5086 power notification (virtuald/haileyok port)
+#
+# Plaintext layout (frame bytes):
+#   ee 19 <time_on:3B BE s> <accum:3B BE 0.1Wh> <volt:2B BE 0.01V>
+#         <amp:2B BE 0.01A> <pow:3B BE 0.01W> <pf_pct:1B> ...
+# Encrypted firmware: first 16 bytes AES-ECB under H5086_PSK,
+# trailing 4 bytes are a plaintext marker+tag (68 ee 40 xx in the
+# captured fixtures) and are not part of the reading.
+# Plaintext firmware: normal frame, byte 19 = XOR checksum.
+# This settles two gaps in plug_protocol.parse_electric_payload:
+# the PF byte at frame[15] (payload[13]) exists on the wire, and
+# energy resolution is 0.1 Wh (accum/10 Wh = accum/10000 kWh, the
+# same value our kWh field already produced).
+# ---------------------------------------------------------------------------
+
+class InvalidPowerPacket(ValueError):
+    """A notification that cannot be decoded as an ee19 power record."""
+
+
+@dataclass(frozen=True, slots=True)
+class H5086PowerReading:
+    time_on_s: int
+    accum_wh: float
+    voltage_v: float
+    current_a: float
+    power_w: float
+    power_factor_pct: int
+
+
+def decode_h5086_notification(raw: bytes) -> H5086PowerReading:
+    if len(raw) != 20:
+        raise InvalidPowerPacket(f"expected 20-byte packet, got {len(raw)}")
+    if raw[0] == 0xEE and raw[1] == 0x19 and xor_checksum(raw) == raw[19]:
+        plaintext = raw[:16]
+    else:
+        plaintext = aes128_ecb_decrypt_block(H5086_PSK, raw[:16])
+    if plaintext[0] != 0xEE or plaintext[1] != 0x19:
+        raise InvalidPowerPacket(
+            f"decrypted header {plaintext[:2].hex()} != ee19; "
+            "key wrong or packet corrupt"
+        )
+    reading = H5086PowerReading(
+        time_on_s=int.from_bytes(plaintext[2:5], "big"),
+        accum_wh=int.from_bytes(plaintext[5:8], "big") / 10.0,
+        voltage_v=int.from_bytes(plaintext[8:10], "big") / 100.0,
+        current_a=int.from_bytes(plaintext[10:12], "big") / 100.0,
+        power_w=int.from_bytes(plaintext[12:15], "big") / 100.0,
+        power_factor_pct=plaintext[15],
+    )
+    # Plausibility guards from the source: a wrong key or torn
+    # packet must not propagate as a reading.
+    if not 50.0 <= reading.voltage_v <= 300.0:
+        raise InvalidPowerPacket(f"implausible voltage {reading.voltage_v} V")
+    if not 0.0 <= reading.current_a <= 20.0:
+        raise InvalidPowerPacket(f"implausible current {reading.current_a} A")
+    if not 0 <= reading.power_factor_pct <= 100:
+        raise InvalidPowerPacket(f"implausible PF {reading.power_factor_pct}%")
+    return reading
+
+
+# ---------------------------------------------------------------------------
+# 2. H5083 encrypted plug session (virtuald port, pure framing half)
+#
+# Handshake: write V1-wrapped [e7 01 <17 random> <xor>] under the
+# static key; the reply unwraps under the static key and carries
+# the per-connection session key at bytes[2:18]; then write
+# V1-wrapped [e7 02 <17 random> <xor>] under the static key.
+# Every frame after that (B1/B2 secret, switch, reads) is
+# V1-wrapped under the session key.  Inbound: try session key
+# first, then static; a candidate is accepted only if its XOR
+# checksum validates.  Pairing: send AA B1 (wrapped) about once a
+# second until the plug answers AA B1 01 <token>; it answers
+# AA B1 00 until its button is pressed -- do not spin.
+# ---------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class H5083EncryptedSession:
+    """Framing state for one H5083 connection (no I/O).
+
+    ``random_bytes`` is injectable for deterministic tests; the
+    default is ``os.urandom``.  The session key is excluded from
+    repr and must never be logged.
+    """
+
+    session_key: bytes | None = None
+    _random: object = None
+
+    def __repr__(self) -> str:  # never leak key material
+        return f"H5083EncryptedSession(established={self.session_key is not None})"
+
+    def _rand17(self) -> bytes:
+        if self._random is not None:
+            return bytes(self._random(17))  # type: ignore[operator]
+        return os.urandom(17)
+
+    def handshake_frame(self, opcode: int) -> bytes:
+        """Wrapped e7 handshake frame (opcode 1=start, 2=finish)."""
+        if opcode not in (1, 2):
+            raise ValueError("handshake opcode must be 1 or 2")
+        body = bytes((0xE7, opcode)) + self._rand17()
+        plain = body + bytes((xor_checksum(body + b"\x00"),))
+        return v1_wrap_frame(plain, H5083_STATIC_KEY)
+
+    def accept_handshake_reply(self, raw: bytes) -> bytes:
+        """Unwrap the e7/01 reply and adopt bytes[2:18] as session key."""
+        plain = v1_unwrap_frame(raw, H5083_STATIC_KEY)
+        if plain[0] != 0xE7 or xor_checksum(plain) != plain[19]:
+            raise ValueError("invalid H5083 handshake reply")
+        self.session_key = plain[2:18]
+        return self.session_key
+
+    def wrap(self, plain_frame: bytes) -> bytes:
+        if self.session_key is None:
+            raise ValueError("H5083 session key not established yet")
+        return v1_wrap_frame(plain_frame, self.session_key)
+
+    def unwrap(self, raw: bytes) -> bytes | None:
+        """Decrypted frame, or None if neither key validates it."""
+        keys = ([self.session_key] if self.session_key else []) + [H5083_STATIC_KEY]
+        for key in keys:
+            plain = v1_unwrap_frame(raw, key)  # type: ignore[arg-type]
+            if len(plain) == 20 and xor_checksum(plain) == plain[19]:
+                return plain
+        return None
+
+    def invalidate(self) -> None:
+        """Drop the session key on disconnect; a new connection
+        must redo the handshake (the secret token is separate)."""
+        self.session_key = None
+
+
+# ---------------------------------------------------------------------------
+# 3. Plug advertisement on/off state (virtuald port)
+#
+# Manufacturer-data layouts as implemented upstream:
+#   H5080/H5083: last byte == 0x01 means on.
+#   H5082: last byte bit1 = left outlet, bit0 = right outlet.
+#     NOTE the outlet order is the reverse of the mask-switch
+#     bitfield (bit i = outlet i) in plug_protocol; upstream
+#     port_names order is (Left, Right) = (bit1, bit0).
+#   H5086: byte[4] == 0x01 means on (older firmware 5 bytes,
+#     current firmware appends a trailing 0x00, so [-1] is wrong).
+# Returns None when the data is too short to carry the field.
+# ---------------------------------------------------------------------------
+
+def plug_advertisement_state(
+    model: str, manufacturer_data: bytes
+) -> tuple[bool, ...] | None:
+    model = model.strip().upper()
+    data = bytes(manufacturer_data)
+    if model in ("H5080", "H5083"):
+        if not data:
+            return None
+        return (data[-1] == 0x01,)
+    if model == "H5082":
+        if not data:
+            return None
+        return (bool(data[-1] & 0x2), bool(data[-1] & 0x1))
+    if model == "H5086":
+        if len(data) < 5:
+            return None
+        return (data[4] == 0x01,)
+    raise ValueError(f"no advertisement state layout for {model!r}")
+
+
+# ---------------------------------------------------------------------------
+# 4. Fan frames captured on H7101/H7111 (digital-homesteaders, MIT)
+#    Sent inside the V1 encrypted session on those models.
+# ---------------------------------------------------------------------------
+
+def build_fan_oscillation_frame(on: bool) -> bytes:
+    """``33 16 <0|1> ff ff ff ff`` (captured; see module docstring
+    for the disagreement with our APK-derived 33 1F 01 frame)."""
+    return build_frame(0x33, 0x16, bytes((int(on), 0xFF, 0xFF, 0xFF, 0xFF)))
+
+
+def build_fan_speed_frame(step: int) -> bytes:
+    """``33 05 01 <step>``, step clamped 1..12 upstream."""
+    return build_frame(0x33, 0x05, bytes((0x01, max(1, min(12, int(step))))))
+
+
+# ---------------------------------------------------------------------------
+# 5. H60B0 frames (lasswellt MIT / digital-homesteaders MIT)
+# ---------------------------------------------------------------------------
+
+def build_h60b0_ripple_flow_frame(speed: int) -> bytes:
+    """``33 05 2c 01 03 <speed>`` ripple flow speed (issue #211)."""
+    if not 0 <= int(speed) <= 0xFF:
+        raise ValueError("speed must be a single byte")
+    return build_frame(0x33, 0x05, bytes((0x2C, 0x01, 0x03, int(speed))))
+
+
+def build_h60b0_ct_frame(kelvin: int) -> bytes:
+    """``33 05 2c 03 03 <kelvin BE16>`` native CT, clamped 2000-9000."""
+    kelvin = max(2000, min(9000, int(kelvin)))
+    return build_frame(
+        0x33, 0x05, bytes((0x2C, 0x03, 0x03, kelvin >> 8, kelvin & 0xFF))
+    )
+
+
+def build_h60b0_music_frame(on: bool) -> bytes:
+    """``33 30 02 <0|1>`` music/mic mode (ripple zone runs under it)."""
+    return build_frame(0x33, 0x30, bytes((0x02, int(on))))
+
+
+def parse_h60b0_ct_frame(frame: bytes) -> int | None:
+    """Kelvin from a native H60B0 CT frame, else None.
+
+    Exact shape only: ``33 05 2c 03 03 <kelvin BE16>`` + zero pad +
+    XOR checksum, kelvin inside the builder's 2000-9000 clamp.
+    """
+    frame = bytes(frame)
+    if len(frame) != 20 or frame[:5] != bytes((0x33, 0x05, 0x2C, 0x03, 0x03)):
+        return None
+    if any(frame[7:19]) or xor_checksum(frame) != frame[19]:
+        return None
+    kelvin = int.from_bytes(frame[5:7], "big")
+    return kelvin if 2000 <= kelvin <= 9000 else None
+
+
+def is_h60b0_native_frame(frame: bytes) -> bool:
+    """True for exactly the three wired H60B0 native frame shapes.
+
+    Used by the light packet validator as the model-gated
+    allowance for frames the generated H600A grammar cannot parse:
+    ripple ``33 05 2c 01 03 <speed>``, CT (see
+    :func:`parse_h60b0_ct_frame`) and music ``33 30 02 <0|1>``,
+    each zero-padded with a valid XOR checksum.  Anything else
+    (non-zero padding, bad checksum, other sub-bytes) is refused.
+    """
+    frame = bytes(frame)
+    if len(frame) != 20 or xor_checksum(frame) != frame[19]:
+        return False
+    if parse_h60b0_ct_frame(frame) is not None:
+        return True
+    if frame[:5] == bytes((0x33, 0x05, 0x2C, 0x01, 0x03)):
+        return not any(frame[6:19])
+    if frame[:3] == bytes((0x33, 0x30, 0x02)) and frame[3] in (0, 1):
+        return not any(frame[4:19])
+    return False
+
+
+def plug_advertisement_state_from_manufacturer_data(
+    model: str,
+    manufacturer_data: Mapping[int, bytes],
+) -> tuple[bool, ...] | None:
+    """Passive on/off state from a plug advertisement, if evidenced.
+
+    Layouts exist only for H5080/H5082/H5083/H5086; any other
+    model returns None rather than guessing a byte.  Payloads are
+    tried in mapping order; the first long enough to carry the
+    state field wins.  H5082's tuple is upstream (left, right)
+    order -- the reverse of the mask switch bitfield -- so
+    callers must not fold it into outlet readback state without
+    that mapping being proven.
+    """
+    model = model.strip().upper()
+    if model not in PLUG_ADVERTISEMENT_STATE_MODELS:
+        return None
+    for payload in manufacturer_data.values():
+        state = plug_advertisement_state(model, bytes(payload))
+        if state is not None:
+            return state
+    return None

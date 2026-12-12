@@ -33,6 +33,7 @@ from .const import (
     CONF_H6102_APP_HARDWARE,
     CONF_H6102_PACT,
     CONF_LAN_IP,
+    CONF_LAN_SKU,
     CONF_API_KEY,
     CONF_CLOUD_FALLBACK,
     CONF_CONNECTION_PREFERENCE,
@@ -73,8 +74,83 @@ _LOGGER = logging.getLogger(__name__)
 _CONNECTION_PREFERENCE_LABELS = {
     CONNECTION_PREFERENCE_AUTOMATIC: "Automatic (recommended) — prefer local, cloud backup only if enabled",
     CONNECTION_PREFERENCE_LOCAL_ONLY: "Local only — never send cloud device-control commands",
-    CONNECTION_PREFERENCE_CLOUD_ONLY: "Cloud only — use cloud control explicitly",
+    CONNECTION_PREFERENCE_CLOUD_ONLY: "Cloud only — use cloud control explicitly (per-device settings below can override this for one device only)",
 }
+
+# Per-device labels: Cloud only / Local only here affect that one
+# device only; every other device keeps its own setting.
+_DEVICE_PREFERENCE_LABELS = {
+    "default": "Use the cloud entry default above",
+    CONNECTION_PREFERENCE_AUTOMATIC: "Automatic — prefer local for this device, cloud backup only if enabled",
+    CONNECTION_PREFERENCE_LOCAL_ONLY: "Local only — never send cloud commands to this device",
+    CONNECTION_PREFERENCE_CLOUD_ONLY: "Cloud only — cloud control for this device only; other devices keep their own setting",
+}
+
+
+def _cloud_device_option_fields(flow: Any) -> dict[Any, Any]:
+    """Per-device preference + verified-link fields for the cloud entry.
+
+    Devices come from the running cloud coordinator; if it is not
+    loaded yet only the global fields are shown.  A link field lets
+    the user confirm a Bluetooth device is the same physical device
+    as a cloud device (an explicit verified mapping) -- look-alike
+    ids are never merged on their own.
+
+    Field keys are dynamic (``device_pref__<id>`` /
+    ``device_link__<id>``), so each field carries its own
+    ``description`` label ("<name> (<sku>) connection preference" /
+    "verified local link"); strings.json documents the generic
+    ``device_connection_preferences`` / ``verified_device_links``
+    labels and descriptions for these fields.
+    """
+    from .routing import (
+        DEVICE_PREFERENCES_OPTION,
+        VERIFIED_LINKS_OPTION,
+        device_option_field,
+        normalize_identifier,
+        parse_device_preferences,
+        parse_verified_links,
+    )
+
+    coordinator = getattr(flow.config_entry, "runtime_data", None)
+    devices = getattr(coordinator, "account_devices", None) or []
+    merged_ids = set(getattr(coordinator, "merged_devices", {}) or {})
+    preferences = parse_device_preferences(
+        flow.config_entry.options.get(DEVICE_PREFERENCES_OPTION)
+    )
+    links = parse_verified_links(flow.config_entry.options.get(VERIFIED_LINKS_OPTION))
+    local_entries = [
+        entry
+        for entry in flow.hass.config_entries.async_entries(DOMAIN)
+        if entry.entry_id != flow.config_entry.entry_id and entry.unique_id
+    ]
+    fields: dict[Any, Any] = {}
+    for device in devices:
+        key = normalize_identifier(device.device)
+        current = preferences.get(key)
+        fields[
+            vol.Optional(
+                device_option_field("pref", device.device),
+                default=current.value if current else "default",
+                description=f"{device.name} ({device.sku}) connection preference",
+            )
+        ] = vol.In(_DEVICE_PREFERENCE_LABELS)
+        if device.device not in merged_ids and local_entries:
+            link_options = {"": "No link — do not merge with a local device"}
+            for entry in local_entries:
+                link_options[entry.unique_id] = (
+                    f"Same physical device as: {entry.title}"
+                )
+            fields[
+                vol.Optional(
+                    device_option_field("link", device.device),
+                    default=links.get(key, ""),
+                    description=(
+                        f"{device.name} ({device.sku}) verified local link"
+                    ),
+                )
+            ] = vol.In(link_options)
+    return fields
 
 
 def _connection_preference_field(current: Any) -> Any:
@@ -314,7 +390,39 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
+        # Workstream 3 (plug repair): a plug entry reauthenticates by
+        # deliberate re-pairing, not by entering a cloud API key.
+        entry = getattr(self, "_reauth_entry", None)
+        if entry is None:
+            entry = self._get_reauth_entry()
+        if entry.data.get(CONF_MODEL) in PLUG_MODELS:
+            return await self.async_step_reauth_plug_confirm()
         return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_plug_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Deliberate plug re-pair after missing/refused credential.
+
+        Confirming discards the stored token and reloads the entry;
+        the next poll/control then reads a fresh token (pairing).
+        That is a user-initiated re-pair after the warning in the
+        form text -- never an automatic retry.  The repair issue is
+        cleared by the coordinator on successful authentication.
+        """
+        entry = getattr(self, "_reauth_entry", None)
+        if entry is None:
+            entry = self._get_reauth_entry()
+        model = entry.data.get(CONF_MODEL, "")
+        if user_input is not None:
+            data = dict(entry.data)
+            data.pop("plug_secret_token", None)
+            return self.async_update_reload_and_abort(entry, data=data)
+        self._set_confirm_only()
+        return self.async_show_form(
+            step_id="reauth_plug_confirm",
+            description_placeholders={"model": str(model)},
+        )
 
     async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -595,11 +703,45 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class GoveeOptionsFlow(OptionsFlowWithReload):
+    def _lan_options_schema(self) -> vol.Schema:
+        """LAN options form (fade + explicit scene-library refresh)."""
+        from .lan_govee_helper import CONF_DOWNLOAD_SCENE_LIBRARY
+
+        options = self.config_entry.options
+        return vol.Schema(
+            {
+                _connection_preference_field(
+                    options.get(CONF_CONNECTION_PREFERENCE)
+                ): vol.In(_CONNECTION_PREFERENCE_LABELS),
+                vol.Optional(CONF_FADE, default=options.get(CONF_FADE, DEFAULT_FADE)): vol.All(
+                    vol.Coerce(float), vol.Range(min=0)
+                ),
+                vol.Optional(CONF_FADE_ON, default=options.get(CONF_FADE_ON, DEFAULT_FADE)): vol.All(
+                    vol.Coerce(float), vol.Range(min=0)
+                ),
+                vol.Optional(CONF_FADE_OFF, default=options.get(CONF_FADE_OFF, DEFAULT_FADE)): vol.All(
+                    vol.Coerce(float), vol.Range(min=0)
+                ),
+                # One-shot explicit trigger, always shown unchecked:
+                # saving with it checked downloads the scene library
+                # once; it is never a standing "keep downloading" flag.
+                vol.Optional(CONF_DOWNLOAD_SCENE_LIBRARY, default=False): bool,
+            }
+        )
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if self.config_entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
             if user_input is not None:
                 # Merge so unrelated stored options survive; only the
-                # two fields shown here are replaced.
+                # fields shown here are replaced.  Per-device values
+                # replace the maps wholesale only when device fields
+                # were actually shown/submitted.
+                from .routing import (
+                    DEVICE_PREFERENCES_OPTION,
+                    VERIFIED_LINKS_OPTION,
+                    parse_device_option_fields,
+                )
+
                 options = dict(self.config_entry.options)
                 options[CONF_CLOUD_FALLBACK] = bool(
                     user_input.get(CONF_CLOUD_FALLBACK, False)
@@ -607,51 +749,112 @@ class GoveeOptionsFlow(OptionsFlowWithReload):
                 options[CONF_CONNECTION_PREFERENCE] = user_input.get(
                     CONF_CONNECTION_PREFERENCE, CONNECTION_PREFERENCE_AUTOMATIC
                 )
+                if any(
+                    key.startswith(("device_pref__", "device_link__"))
+                    for key in user_input
+                ):
+                    preferences, links = parse_device_option_fields(user_input)
+                    options[DEVICE_PREFERENCES_OPTION] = preferences
+                    # Keep links for devices not shown in this form.
+                    from .routing import parse_verified_links
+
+                    existing_links = parse_verified_links(
+                        options.get(VERIFIED_LINKS_OPTION)
+                    )
+                    shown = {
+                        key.removeprefix("device_link__")
+                        for key in user_input
+                        if key.startswith("device_link__")
+                    }
+                    options[VERIFIED_LINKS_OPTION] = {
+                        **{
+                            k: v
+                            for k, v in existing_links.items()
+                            if k not in shown
+                        },
+                        **links,
+                    }
                 return self.async_create_entry(data=options)
+            schema: dict[Any, Any] = {
+                _connection_preference_field(
+                    self.config_entry.options.get(CONF_CONNECTION_PREFERENCE)
+                ): vol.In(_CONNECTION_PREFERENCE_LABELS),
+                vol.Optional(
+                    CONF_CLOUD_FALLBACK,
+                    default=self.config_entry.options.get(CONF_CLOUD_FALLBACK, False),
+                ): bool,
+            }
+            schema.update(_cloud_device_option_fields(self))
             return self.async_show_form(
                 step_id="init",
-                data_schema=vol.Schema(
-                    {
-                        _connection_preference_field(
-                            self.config_entry.options.get(CONF_CONNECTION_PREFERENCE)
-                        ): vol.In(_CONNECTION_PREFERENCE_LABELS),
-                        vol.Optional(
-                            CONF_CLOUD_FALLBACK,
-                            default=self.config_entry.options.get(CONF_CLOUD_FALLBACK, False),
-                        ): bool,
-                    }
-                ),
+                data_schema=vol.Schema(schema),
             )
         # LAN entries use the bulk-ported local API coordinator, which has no
         # BLE profile/effect options but does support its existing fade tuning.
         if CONF_LAN_IP in self.config_entry.data:
             if user_input is not None:
-                return self.async_create_entry(data=user_input)
-            options = self.config_entry.options
+                # Workstream 3 (scene refresh): the catalogue download
+                # is explicit and one-shot.  Checking the box and
+                # saving downloads it now (internet, once); the stored
+                # option is reset to False so reloads/startup never
+                # download again.  Unchecked = cache-only, offline.
+                from .lan_govee_helper import (
+                    CONF_DOWNLOAD_SCENE_LIBRARY,
+                    GoveeHelper,
+                )
+
+                options = dict(self.config_entry.options)
+                options.update(user_input)
+                if user_input.get(CONF_DOWNLOAD_SCENE_LIBRARY):
+                    sku = self.config_entry.data.get(CONF_LAN_SKU)
+                    try:
+                        await self.hass.async_add_executor_job(
+                            GoveeHelper.refresh_model_scenes,
+                            str(sku),
+                            self.hass.config.config_dir,
+                        )
+                    except Exception:  # noqa: BLE001 - surface as form error
+                        _LOGGER.exception(
+                            "Scene library refresh failed for %s", sku
+                        )
+                        return self.async_show_form(
+                            step_id="init",
+                            data_schema=self._lan_options_schema(),
+                            errors={"base": "scene_download_failed"},
+                        )
+                    options[CONF_DOWNLOAD_SCENE_LIBRARY] = False
+                return self.async_create_entry(data=options)
             return self.async_show_form(
                 step_id="init",
-                data_schema=vol.Schema(
-                    {
-                        vol.Optional(CONF_FADE, default=options.get(CONF_FADE, DEFAULT_FADE)): vol.All(
-                            vol.Coerce(float), vol.Range(min=0)
-                        ),
-                        vol.Optional(CONF_FADE_ON, default=options.get(CONF_FADE_ON, DEFAULT_FADE)): vol.All(
-                            vol.Coerce(float), vol.Range(min=0)
-                        ),
-                        vol.Optional(CONF_FADE_OFF, default=options.get(CONF_FADE_OFF, DEFAULT_FADE)): vol.All(
-                            vol.Coerce(float), vol.Range(min=0)
-                        ),
-                    }
-                ),
+                data_schema=self._lan_options_schema(),
             )
         raw_model = self.config_entry.data.get(CONF_MODEL)
         model = resolve_model(raw_model) if isinstance(raw_model, str) else None
         if model is None:
             # Plugs/appliances/passive sensors have no effect options;
             # that is "no options", not an unsupported model.
+            if isinstance(raw_model, str) and is_appliance_model(raw_model):
+                if user_input is not None:
+                    options = dict(self.config_entry.options)
+                    options[CONF_CONNECTION_PREFERENCE] = user_input.get(
+                        CONF_CONNECTION_PREFERENCE,
+                        CONNECTION_PREFERENCE_AUTOMATIC,
+                    )
+                    return self.async_create_entry(data=options)
+                return self.async_show_form(
+                    step_id="init",
+                    data_schema=vol.Schema(
+                        {
+                            _connection_preference_field(
+                                self.config_entry.options.get(
+                                    CONF_CONNECTION_PREFERENCE
+                                )
+                            ): vol.In(_CONNECTION_PREFERENCE_LABELS),
+                        }
+                    ),
+                )
             if isinstance(raw_model, str) and (
-                is_appliance_model(raw_model)
-                or sensor_model_from_ble_name(raw_model) is not None
+                sensor_model_from_ble_name(raw_model) is not None
             ):
                 return self.async_abort(reason="no_options")
             return self.async_abort(reason="not_supported")
@@ -671,13 +874,21 @@ class GoveeOptionsFlow(OptionsFlowWithReload):
                 options[CONF_CONNECTION_MODE] = user_input[CONF_CONNECTION_MODE]
             if feedback:
                 options[CONF_SHOW_EXPERIMENTAL_FEEDBACK] = user_input[CONF_SHOW_EXPERIMENTAL_FEEDBACK]
+            if CONF_CONNECTION_PREFERENCE in user_input:
+                options[CONF_CONNECTION_PREFERENCE] = user_input[
+                    CONF_CONNECTION_PREFERENCE
+                ]
             return self.async_create_entry(data=options)
         defaults = default_effect_categories(model)
         current = self.config_entry.options.get(CONF_EFFECT_CATEGORIES, list(defaults))
         prefix_effect_names = self.config_entry.options.get(CONF_PREFIX_EFFECT_NAMES, False)
         always_include_custom_effects = self.config_entry.options.get(CONF_ALWAYS_INCLUDE_CUSTOM_EFFECTS, False)
         connection_mode = self.config_entry.options.get(CONF_CONNECTION_MODE, CONNECTION_MODE_RELEASE)
-        schema: dict[Any, Any] = {}
+        schema: dict[Any, Any] = {
+            _connection_preference_field(
+                self.config_entry.options.get(CONF_CONNECTION_PREFERENCE)
+            ): vol.In(_CONNECTION_PREFERENCE_LABELS),
+        }
         if readable:
             schema[vol.Required(CONF_CONNECTION_MODE, default=connection_mode)] = vol.In(
                 {CONNECTION_MODE_RELEASE: "Release", CONNECTION_MODE_HOLD: "Hold"}

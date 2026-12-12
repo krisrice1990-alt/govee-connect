@@ -34,6 +34,54 @@ from .appliance_coordinator import (
 from .appliance_entity import GoveeApplianceEntity
 from .appliance_family_protocol import InsufficientEvidenceError
 from .const import DOMAIN
+from .routing import (
+    CommandKind,
+    DeviceIdentity,
+    Operation,
+    Route,
+    RouteCommandError,
+    RoutedCommand,
+)
+from .unified_routing import async_dispatch_local, local_adapter, peek_registry
+
+
+def _identity(coordinator: Any) -> DeviceIdentity:
+    return DeviceIdentity(source="bluetooth", identifier=coordinator.address)
+
+
+async def _dispatch(entity: Any, command: RoutedCommand, local_fn: Any) -> bool:
+    """Route via UnifiedDeviceRouter when merged/Cloud only.
+
+    Returns False when the caller should run its direct local path.
+    Unsafe kinds (appliance start, heating, timer) are never resent
+    via cloud after an uncertain local outcome.
+    """
+    coordinator = entity.coordinator
+    adapter = local_adapter(
+        Route.BLUETOOTH,
+        lambda _command: local_fn(),
+        available=lambda: bool(getattr(coordinator, "last_update_success", True)),
+    )
+    try:
+        return await async_dispatch_local(
+            getattr(entity, "hass", None) or getattr(coordinator, "hass", None),
+            _identity(coordinator),
+            command,
+            adapter,
+        )
+    except RouteCommandError as err:
+        raise HomeAssistantError(str(err)) from err
+
+
+def _cloud_available(entity: Any) -> bool:
+    registry = peek_registry(
+        getattr(entity, "hass", None)
+        or getattr(entity.coordinator, "hass", None)
+    )
+    return bool(
+        registry is not None
+        and registry.cloud_route_usable(_identity(entity.coordinator))
+    )
 
 PARALLEL_UPDATES = 0
 
@@ -65,11 +113,24 @@ class GoveeApplianceModeSelect(GoveeApplianceEntity, SelectEntity):
             return state.mode
         return None
 
+    @property
+    def available(self) -> bool:
+        return super().available or _cloud_available(self)
+
     async def async_select_option(self, option: str) -> None:
         if option not in self._attr_options:
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="invalid_control_request")
+        command = RoutedCommand(
+            operation=Operation("appliance_mode", CommandKind.APPLIANCE_START),
+            instance="mode",
+            value=option,
+        )
+        if await _dispatch(
+            self, command, lambda: self.coordinator.async_set_mode(option)
+        ):
+            return
         try:
             await self.coordinator.async_set_mode(option)
         except (BleakError, ValueError, TimeoutError) as err:
@@ -156,53 +217,74 @@ class GoveeApplianceNumber(GoveeApplianceEntity, NumberEntity):
             }
         return None
 
+    @property
+    def available(self) -> bool:
+        return super().available or _cloud_available(self)
+
     async def async_set_native_value(self, value: float) -> None:
         if not self._attr_native_min_value <= value <= self._attr_native_max_value:
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="invalid_control_request")
-        coord = self.coordinator
+        kind = (
+            CommandKind.TIMER
+            if self._key in {"timer_hour", "timer_minute", "delay_minutes", "keep_warm_minutes"}
+            else CommandKind.HEATING
+            if self._key in {"constant_temperature", "kettle_temperature"}
+            else CommandKind.ABSOLUTE
+        )
+        command = RoutedCommand(
+            operation=Operation(f"appliance_number_{self._key}", kind),
+            instance=self._key,
+            value=int(value) if float(value).is_integer() else value,
+        )
+        if await _dispatch(self, command, lambda: self._set_local(value)):
+            return
         try:
-            if self._key == "gear":
-                await coord.async_set_gear(int(value))
-            elif self._key == "auto_humidity":
-                await coord.async_set_auto_humidity(int(value))
-            elif self._key == "constant_temperature":
-                await coord.async_set_constant_temp(target_temp=value)
-            elif self._key == "shake_speed":
-                coord.pending_shake_speed = int(value)
-                if coord.shake_on:
-                    await coord.async_set_shake(True, speed=int(value))
-                else:
-                    coord.async_set_updated_data(coord.snapshot())
-            elif self._key == "shake_angle":
-                coord.pending_shake_angle = int(value)
-                if coord.shake_on:
-                    await coord.async_set_shake(True, angle=int(value))
-                else:
-                    coord.async_set_updated_data(coord.snapshot())
-            elif self._key == "timer_hour":
-                await coord.async_set_timer_group(hour=int(value))
-            elif self._key == "timer_minute":
-                await coord.async_set_timer_group(minute=int(value))
-            elif self._key == "delay_minutes":
-                coord.pending_delay_minutes = int(value)
-                if coord.delay_start is not None and coord.delay_start.is_on:
-                    await coord.async_set_delay_start(True, minutes=int(value))
-                else:
-                    coord.async_set_updated_data(coord.snapshot())
-            elif self._key == "keep_warm_minutes":
-                coord.pending_keep_warm_minutes = int(value)
-                if coord.keep_warm is not None and coord.keep_warm.is_keep_warm:
-                    await coord.async_set_keep_warm(True, minutes=int(value))
-                else:
-                    coord.async_set_updated_data(coord.snapshot())
-            elif self._key == "kettle_temperature":
-                await coord.async_set_kettle_mode_temp(temp_c=int(value))
-            elif self._key == "ice_size":
-                await coord.async_set_ice_size(int(value))
+            await self._set_local(value)
         except (BleakError, ValueError, TimeoutError) as err:
             raise _control_error(err) from err
+
+    async def _set_local(self, value: float) -> None:
+        coord = self.coordinator
+        if self._key == "gear":
+            await coord.async_set_gear(int(value))
+        elif self._key == "auto_humidity":
+            await coord.async_set_auto_humidity(int(value))
+        elif self._key == "constant_temperature":
+            await coord.async_set_constant_temp(target_temp=value)
+        elif self._key == "shake_speed":
+            coord.pending_shake_speed = int(value)
+            if coord.shake_on:
+                await coord.async_set_shake(True, speed=int(value))
+            else:
+                coord.async_set_updated_data(coord.snapshot())
+        elif self._key == "shake_angle":
+            coord.pending_shake_angle = int(value)
+            if coord.shake_on:
+                await coord.async_set_shake(True, angle=int(value))
+            else:
+                coord.async_set_updated_data(coord.snapshot())
+        elif self._key == "timer_hour":
+            await coord.async_set_timer_group(hour=int(value))
+        elif self._key == "timer_minute":
+            await coord.async_set_timer_group(minute=int(value))
+        elif self._key == "delay_minutes":
+            coord.pending_delay_minutes = int(value)
+            if coord.delay_start is not None and coord.delay_start.is_on:
+                await coord.async_set_delay_start(True, minutes=int(value))
+            else:
+                coord.async_set_updated_data(coord.snapshot())
+        elif self._key == "keep_warm_minutes":
+            coord.pending_keep_warm_minutes = int(value)
+            if coord.keep_warm is not None and coord.keep_warm.is_keep_warm:
+                await coord.async_set_keep_warm(True, minutes=int(value))
+            else:
+                coord.async_set_updated_data(coord.snapshot())
+        elif self._key == "kettle_temperature":
+            await coord.async_set_kettle_mode_temp(temp_c=int(value))
+        elif self._key == "ice_size":
+            await coord.async_set_ice_size(int(value))
 
 
 # --------------------------------------------------------------------------
@@ -249,23 +331,43 @@ class GoveeApplianceControlSwitch(GoveeApplianceEntity, SwitchEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._set(False)
 
+    @property
+    def available(self) -> bool:
+        return super().available or _cloud_available(self)
+
     async def _set(self, enabled: bool) -> None:
-        coord = self.coordinator
+        if enabled and self._key in {"timer", "delay_start", "keep_warm"}:
+            kind = CommandKind.TIMER
+        elif enabled and self._key == "constant_temperature":
+            kind = CommandKind.HEATING
+        else:
+            kind = CommandKind.ABSOLUTE
+        command = RoutedCommand(
+            operation=Operation(f"appliance_switch_{self._key}", kind),
+            instance=self._key,
+            value=1 if enabled else 0,
+        )
+        if await _dispatch(self, command, lambda: self._set_local(enabled)):
+            return
         try:
-            if self._key == "child_lock":
-                await coord.async_set_child_lock(enabled)
-            elif self._key == "shake":
-                await coord.async_set_shake(enabled)
-            elif self._key == "constant_temperature":
-                await coord.async_set_constant_temp(is_open=enabled)
-            elif self._key == "timer":
-                await coord.async_set_timer_group(enable=enabled)
-            elif self._key == "delay_start":
-                await coord.async_set_delay_start(enabled)
-            elif self._key == "keep_warm":
-                await coord.async_set_keep_warm(enabled)
+            await self._set_local(enabled)
         except (BleakError, ValueError, TimeoutError) as err:
             raise _control_error(err) from err
+
+    async def _set_local(self, enabled: bool) -> None:
+        coord = self.coordinator
+        if self._key == "child_lock":
+            await coord.async_set_child_lock(enabled)
+        elif self._key == "shake":
+            await coord.async_set_shake(enabled)
+        elif self._key == "constant_temperature":
+            await coord.async_set_constant_temp(is_open=enabled)
+        elif self._key == "timer":
+            await coord.async_set_timer_group(enable=enabled)
+        elif self._key == "delay_start":
+            await coord.async_set_delay_start(enabled)
+        elif self._key == "keep_warm":
+            await coord.async_set_keep_warm(enabled)
 
 
 # --------------------------------------------------------------------------

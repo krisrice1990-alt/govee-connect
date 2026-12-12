@@ -28,6 +28,7 @@ from .const import (
     CONF_H6102_PACT,
     CONF_LAN_IP,
     CONF_LAN_SKU,
+    CONF_CONNECTION_PREFERENCE,
     CONF_TRANSPORT,
     TRANSPORT_CLOUD,
     CONF_MODEL,
@@ -65,6 +66,8 @@ from .effect_setup import async_setup_effects, get_effect_backend
 from .cloud_coordinator import GoveeCloudCoordinator
 from .lan_coordinator import GoveeLANCoordinator
 from .light_services import async_register_light_services
+from .routing import Route, local_identity
+from .unified_routing import get_registry, peek_registry
 
 type GoveeBLEConfigEntry = ConfigEntry[GoveeBLECoordinator | GoveeApplianceCoordinator | GoveePassiveSensorCoordinator | GoveeCloudCoordinator | GoveeLANCoordinator]
 
@@ -272,6 +275,54 @@ def _maybe_flag_music_mode_replaced(hass: HomeAssistant, entry: GoveeBLEConfigEn
     )
 
 
+
+def _routing_register(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> None:
+    """Register this entry with the unified routing registry.
+
+    Cloud entries register their coordinator (merged-device routing
+    targets); local entries register their identity + preference so
+    their entities can dispatch through the router and the cloud
+    coordinator can verify-merge identical devices.  Entity/device
+    unique IDs are never changed by registration.
+    """
+    registry = get_registry(hass)
+    if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
+        registry.register_cloud(entry.runtime_data)
+        entry.async_on_unload(
+            registry.add_listener(entry.runtime_data.repartition)
+        )
+        return
+    identity = local_identity(entry.unique_id, entry.data)
+    if identity is None:
+        return
+    route = Route.LAN if entry.data.get(CONF_LAN_IP) is not None else Route.BLUETOOTH
+
+    def _available() -> bool:
+        coordinator = getattr(entry, "runtime_data", None)
+        available = getattr(coordinator, "available", None)
+        if isinstance(available, bool):
+            return available
+        return bool(getattr(coordinator, "last_update_success", True))
+
+    registry.register_local(
+        entry.entry_id,
+        identity,
+        route,
+        preference=entry.options.get(CONF_CONNECTION_PREFERENCE),
+        available=_available,
+    )
+
+
+def _routing_unregister(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> None:
+    registry = peek_registry(hass)
+    if registry is None:
+        return
+    if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
+        registry.unregister_cloud(getattr(entry, "runtime_data", None))
+    else:
+        registry.unregister_local(entry.entry_id)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> bool:
     assert entry.unique_id is not None
     if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
@@ -280,6 +331,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
         entry.runtime_data = coordinator
         await coordinator.async_config_entry_first_refresh()
         await hass.config_entries.async_forward_entry_setups(entry, CLOUD_PLATFORMS)
+        _routing_register(hass, entry)
         return True
     if (lan_ip := entry.data.get(CONF_LAN_IP)) is not None:
         sku = entry.data.get(CONF_LAN_SKU)
@@ -288,6 +340,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
         entry.runtime_data = await GoveeLANCoordinator.async_create(hass, lan_ip, sku, entry.unique_id)
         await entry.runtime_data.async_setup()
         await hass.config_entries.async_forward_entry_setups(entry, LAN_PLATFORMS)
+        _routing_register(hass, entry)
         return True
     raw_model = entry.data.get(CONF_MODEL)
     if isinstance(raw_model, str) and sensor_model_from_ble_name(raw_model) is not None:
@@ -296,6 +349,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
         await coordinator.async_config_entry_first_refresh()
         entry.runtime_data = coordinator
         await hass.config_entries.async_forward_entry_setups(entry, PASSIVE_SENSOR_PLATFORMS)
+        _routing_register(hass, entry)
         return True
     if isinstance(raw_model, str) and is_appliance_model(raw_model):
         def _store_plug_token(token_b64: str) -> None:
@@ -313,6 +367,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
         await coordinator.async_config_entry_first_refresh()
         entry.runtime_data = coordinator
         await hass.config_entries.async_forward_entry_setups(entry, APPLIANCE_PLATFORMS)
+        _routing_register(hass, entry)
         return True
     if await async_guard_dreamview_entry(hass, entry):
         raise ConfigEntryNotReady("Config entry is claimed by a DreamView sync centre")
@@ -416,6 +471,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
     await _async_cleanup_legacy_entities(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, BLE_PLATFORMS)
     await _async_update_editor_panel(hass)
+    _routing_register(hass, entry)
     return True
 
 
@@ -423,18 +479,22 @@ async def async_unload_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) ->
     if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
         if unload_ok := await hass.config_entries.async_unload_platforms(entry, CLOUD_PLATFORMS):
             await entry.runtime_data.async_shutdown()
+        _routing_unregister(hass, entry)
         return unload_ok
     if entry.data.get(CONF_LAN_IP) is not None:
         if unload_ok := await hass.config_entries.async_unload_platforms(entry, LAN_PLATFORMS):
             entry.runtime_data.cleanup()
+        _routing_unregister(hass, entry)
         return unload_ok
     if isinstance(entry.runtime_data, GoveeApplianceCoordinator):
         if unload_ok := await hass.config_entries.async_unload_platforms(entry, APPLIANCE_PLATFORMS):
             await entry.runtime_data.async_shutdown()
+        _routing_unregister(hass, entry)
         return unload_ok
     if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
         if unload_ok := await hass.config_entries.async_unload_platforms(entry, PASSIVE_SENSOR_PLATFORMS):
             await entry.runtime_data.async_shutdown()
+        _routing_unregister(hass, entry)
         return unload_ok
     effect_backend = get_effect_backend(hass)
     if effect_backend is not None:
@@ -445,10 +505,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) ->
         await _async_update_editor_panel(hass)
     elif effect_backend is not None:
         await effect_backend.preview.async_load_device(entry.entry_id)
+    _routing_unregister(hass, entry)
     return unload_ok
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> None:
+    _routing_unregister(hass, entry)
     if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
         ir.async_delete_issue(hass, DOMAIN, _unsupported_model_issue_id(entry))
         return

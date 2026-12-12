@@ -45,6 +45,10 @@ to ``const.PLUG_MODELS``, discovery token regex learned ``516[01]``,
 manifest matcher ``*H516*`` added; the generic appliance coordinator
 + switch platform therefore create three outlet entities per strip.
 This module remains the strip-specific builders/guards and fixtures.
+It is intentionally not imported by production code: the live
+strip path is the generic plug path above, and this module is the
+evidence record + refusal registry exercised by tests, so a
+future wiring pass cannot invent frames for refused candidates.
 """
 
 from __future__ import annotations
@@ -241,12 +245,20 @@ REFUSALS: dict[str, str] = {
         "unresolved, needs a real advertisement capture"
     ),
     "POOL_GATT_CALLER": (
-        "H5109/H5310 pool, H5107 status/warning and H5127 presence-"
-        "extra frames are parsed (sensor_family_protocol) but no "
-        "evidence supplies the local GATT characteristic + request "
-        "frame that elicits them; APK dispatch traced is IoT "
-        "(IotOpManager / parseIotStatus4Detail). Ingest-only until "
-        "a characteristic+frame is evidenced"
+        "H5109/H5310 pool and H5107 status/warning frames are "
+        "parsed (sensor_family_protocol) and the 7.6.21 gateway "
+        "compose readers were found (H5042 Compose4ReadH5109, "
+        "H5043 Compose4ReadH5107/Compose4ReadH5310, H5044 "
+        "gateway family; read cmd 0x04, warning cmd 0x08, sent "
+        "over BLE to the gateway during sub-device binding), but "
+        "live acquisition is still unwired: no H5042/H5043/H5044 "
+        "gateway entry/discovery/coordinator exists here, no GATT "
+        "UUID literals are in the gateway packages, and a "
+        "binding-flow read is not proven steady-state polling. "
+        "H5127 presence extras remain IoT/source-only. "
+        "Ingest-only until a gateway entry, GATT UUIDs and a "
+        "steady-state capture are evidenced "
+        "(docs/EVIDENCE-LEDGER.md)"
     ),
     "H5054": "leak: cloud/gateway push shape only, no local layout",
     "H5058": "leak: H5151 gateway sub-device, no local layout",

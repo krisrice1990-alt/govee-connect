@@ -2,20 +2,32 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Devices that can work locally use
-local control — Bluetooth or LAN — with no Govee account. Devices
-with no local path can use the cloud lane: an optional Govee
-Developer API key (never your account password). Every device is
-labelled Local or Cloud. If a device can do both, local wins and
-the cloud copy is skipped, unless you turn on cloud fallback in
-the cloud entry's options — then it is labelled Cloud fallback.
-This is checked continuously, not just at setup: if you add a
-local device later, its cloud copy yields; devices newly added to
+**Local first, cloud second.** Version 0.5.0 beta. Devices that
+can work locally use local control — Bluetooth or LAN — with no
+Govee account. Devices with no local path can use the cloud
+lane: an optional Govee Developer API key (never your account
+password). Every device is labelled Local or Cloud.
+
+**One verified device, one entity set.** When a cloud device is
+verified to be the same physical device as a local one (a LAN
+device id match, or a Bluetooth link you confirm in the cloud
+entry's options — look-alikes are never merged on their own), it
+is merged into the single local entity set, and commands route
+locally or via cloud per that device's own connection
+preference: **Automatic** (prefer local; cloud backup only if
+you also turn on cloud fallback), **Local only** (never send
+cloud commands to that device), or **Cloud only** (cloud control
+for that device only; every other device keeps its own setting).
+Set it per device in the cloud entry's options, or on a local
+entry's own options. An unmerged look-alike keeps the older
+behaviour: local wins and the cloud copy is skipped, unless
+cloud fallback is on, in which case it gets a separately
+labelled Cloud fallback entity. Uncertain commands (a timeout
+where the command may already have landed) are never blindly
+resent through another transport. This is reconciled
+continuously, not just at setup, and devices newly added to
 your Govee account are picked up on a periodic refresh. Cloud
-fallback means a separately labelled cloud entity for a device
-that also exists locally — it is not automatic command failover;
-commands go to whichever entity you or an automation targets.
-Cloud is never silent.
+is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 
 > **Beta — incomplete.** This is a work in progress published for
 > testing. Catalog entries and parser tests do not prove a model
@@ -42,8 +54,20 @@ Cloud is never silent.
 - Smart plugs incl. H5160/H5161 three-outlet strips (source-derived);
   plug pairing waits for confirmed authentication, credentials are
   stored only in the config entry and never logged (see
-  [docs/PAIRING.md](docs/PAIRING.md))
-- LAN scenes incl. parameter-less scenes through the real LAN helper
+  [docs/PAIRING.md](docs/PAIRING.md)). Community ports wired in
+  0.5.0, each gated to exactly the evidenced models: H5083
+  encrypted BLE session, H5086 electric notifications (encrypted
+  or plaintext, incl. power factor), plug advertisement on/off
+  state, H7101/H7111 fan speed, and H60B0 native colour
+  temperature / ripple flow speed / music mode (see
+  [docs/SOURCE-INVENTORY.md](docs/SOURCE-INVENTORY.md))
+- LAN scenes incl. parameter-less scenes through the real LAN helper.
+  The scene library is cache-only by default: nothing downloads at
+  startup or during local control. Downloading is explicit and
+  one-shot — check "Download/refresh scene library now" in the LAN
+  device's options and save; scenes are then cached and work
+  offline. Without a cache, basic LAN control still works and
+  scenes are simply unavailable
 - Diagnostics (API key, IPs, device ids and plug credential redacted,
   active route/fallback reason reported) and an effects editor
 
@@ -51,12 +75,18 @@ Cloud is never silent.
 
 - Leak-detector alerts (not in the Govee Developer API — not promised)
 - Cameras (no proven Govee security/IP camera path found)
-- One unified entity with silent automatic failover across transports
-  (routing engine and preferences exist; labelled cloud fallback
-  remains an explicit target — see docs/ROUTING.md)
+- Silent cloud use of any kind: cloud backup for a merged device
+  needs cloud fallback turned on, Local only devices never get
+  cloud commands, and diagnostics report the active route and
+  fallback reason per device
 - Any promise that a specific model is hardware-proven. Support is
   per model and per transport, and the matrix is still being built
-  from real-device reports.
+  from real-device reports. Nothing in 0.5.0 — unified routing,
+  the community ports, the plug strips — has been proven on real
+  hardware by this project yet; it is unit-tested offline with
+  fake transports. Owners with real hardware: please follow
+  [docs/HARDWARE-TEST.md](docs/HARDWARE-TEST.md) and report the
+  exact model, transport, and what worked or failed
 
 ## Install with HACS
 
@@ -89,6 +119,7 @@ and hidden in diagnostics.
 - [Plug pairing lifecycle](docs/PAIRING.md)
 - [Evidence ledger](docs/EVIDENCE-LEDGER.md)
 - [Source/fork inventory](docs/SOURCE-INVENTORY.md)
+- [Hardware test checklist](docs/HARDWARE-TEST.md)
 
 ## Credits
 
