@@ -87,3 +87,28 @@ def partition_cloud_devices(
         item["transport"] = TRANSPORT_CLOUD_FALLBACK if matched else TRANSPORT_CLOUD
         create.append(item)
     return create, skipped
+
+
+def reconcile_cloud_devices(
+    account_devices: Iterable[Mapping[str, Any]],
+    local_ids: set[str],
+    *,
+    cloud_fallback_enabled: bool,
+    current_ids: Iterable[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[str]]:
+    """Re-run the local-wins partition and diff against the current set.
+
+    Returns ``(to_create, skipped, added_ids, removed_ids)``. This is the
+    dynamic form of :func:`partition_cloud_devices`: call it whenever the
+    local entry set changes or discovery refreshes, so a cloud copy yields
+    when a local device appears (unless fallback is enabled) and newly
+    added account devices are picked up without a reload.
+    """
+    create, skipped = partition_cloud_devices(
+        account_devices, local_ids, cloud_fallback_enabled=cloud_fallback_enabled
+    )
+    create_ids = [str(item.get("device")) for item in create]
+    current = {str(device_id) for device_id in current_ids}
+    added = [device_id for device_id in create_ids if device_id not in current]
+    removed = sorted(current - set(create_ids))
+    return create, skipped, added, removed

@@ -17,6 +17,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .cloud_api import (
     Capability,
+    CloudDevice,
     CloudApiError,
     CloudDevice,
     brightness_ha_to_pct,
@@ -227,10 +228,26 @@ def async_setup_cloud_platform(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: GoveeCloudCoordinator = entry.runtime_data
-    entities = [
-        _PLATFORM_CLASSES[spec.platform](coordinator, device, spec)
-        for device in coordinator.devices.values()
-        for spec in entity_specs(device)
-        if spec.platform == platform
-    ]
-    async_add_entities(entities)
+    added_keys: set[tuple[str, str]] = set()
+
+    def _entities_for(devices: list[CloudDevice]) -> list[Any]:
+        entities = []
+        for device in devices:
+            for spec in entity_specs(device):
+                if spec.platform != platform:
+                    continue
+                key = (device.device, spec.instance)
+                if key in added_keys:
+                    continue
+                added_keys.add(key)
+                entities.append(_PLATFORM_CLASSES[spec.platform](coordinator, device, spec))
+        return entities
+
+    async_add_entities(_entities_for(list(coordinator.devices.values())))
+    # Devices appearing later (new account device, local entry removed,
+    # fallback enabled) get entities without a reload. Devices that yield
+    # to a local entry stay registered but become unavailable, because
+    # _CloudEntity.available checks coordinator.devices.
+    coordinator.register_new_device_callback(
+        lambda devices: async_add_entities(_entities_for(devices))
+    )

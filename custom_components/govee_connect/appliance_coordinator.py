@@ -22,7 +22,8 @@ from .appliance_protocol import (
     parse_kettle_temperature_reply,
 )
 from .ble_connection import async_establish_ble_connection
-from .const import DOMAIN, ICE_MAKER_MODELS, KETTLE_TEMPERATURE_MODELS
+from .const import DOMAIN, ICE_MAKER_MODELS, KETTLE_TEMPERATURE_MODELS, PLUG_MODELS
+from .plug_protocol import PlugSessionState, capability_for
 from .transport import READ_UUID, WRITE_UUID
 
 _LOGGER = logging.getLogger(__name__)
@@ -43,6 +44,8 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.is_on: bool | None = None
         self.work_status: str = "unknown"
         self.temperature_c: float | None = None
+        self.plug_session = PlugSessionState(model) if model in PLUG_MODELS else None
+        self._plug_reply = asyncio.Event()
         self._client: BleakClient | None = None
         self._lock = asyncio.Lock()
         self._power_reply = asyncio.Event()
@@ -63,6 +66,20 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             async with self._lock:
                 await self._ensure_connected()
+                if self.plug_session is not None:
+                    await self._plug_authenticate()
+                    self._plug_reply.clear()
+                    await self._write(self.plug_session.switch_read_frame())
+                    if capability_for(self.model).energy:
+                        await self._write(self.plug_session.electric_read_frame())
+                    try:
+                        async with asyncio.timeout(3):
+                            await self._plug_reply.wait()
+                    except TimeoutError:
+                        pass
+                    snapshot = self._snapshot()
+                    self._reset_disconnect_timer()
+                    return snapshot
                 self._power_reply.clear()
                 await self._write(build_h7172_power_query())
                 try:
@@ -86,9 +103,22 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except (BleakError, TimeoutError) as err:
             raise UpdateFailed(f"Unable to read Govee {self.model}: {err}") from err
 
-    async def async_set_power(self, enabled: bool) -> None:
+    async def async_set_power(self, enabled: bool, outlet: int = 0) -> None:
         async with self._lock:
             await self._ensure_connected()
+            if self.plug_session is not None:
+                await self._plug_authenticate()
+                await self._write(self.plug_session.switch_write_frame(enabled, outlet))
+                states = list(self.plug_session.switch_states or ())
+                while len(states) <= outlet:
+                    states.append(False)
+                states[outlet] = enabled
+                self.plug_session.switch_states = tuple(states)
+                self.is_on = states[0] if states else enabled
+                self.async_set_updated_data(self._snapshot())
+                await self._write(self.plug_session.switch_read_frame())
+                self._reset_disconnect_timer()
+                return
             self._power_reply.clear()
             packet = (
                 build_h7172_power_write(enabled)
@@ -101,6 +131,22 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Read back with the exact APK query after an optimistic update.
             await self._write(build_h7172_power_query())
             self._reset_disconnect_timer()
+
+    async def _plug_authenticate(self) -> None:
+        """APK secret-key handshake; token held in memory only, never logged."""
+        assert self.plug_session is not None
+        if self.plug_session.authenticated:
+            return
+        if self.plug_session.secret_token is None:
+            self._plug_reply.clear()
+            await self._write(self.plug_session.read_secret_key_frame())
+            try:
+                async with asyncio.timeout(3):
+                    await self._plug_reply.wait()
+            except TimeoutError:
+                pass
+        if self.plug_session.secret_token is not None:
+            await self._write(self.plug_session.check_secret_key_frame())
 
     async def _ensure_connected(self) -> None:
         if self._client is not None and self._client.is_connected:
@@ -118,6 +164,13 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _notify(self, _sender: int, data: bytearray) -> None:
         frame = bytes(data)
+        if self.plug_session is not None:
+            event = self.plug_session.apply_frame(frame)
+            if self.plug_session.switch_states:
+                self.is_on = self.plug_session.switch_states[0]
+            self._plug_reply.set()
+            self.async_set_updated_data(self._snapshot())
+            return
         _LOGGER.debug("H7172 appliance rx %s: %s", self.address, frame.hex())
         power = parse_h7172_power_reply(frame)
         if power is not None:
@@ -134,10 +187,16 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_set_updated_data(self._snapshot())
 
     def _snapshot(self) -> dict[str, Any]:
+        electric = self.plug_session.electric if self.plug_session else None
         return {
             "is_on": self.is_on,
             "work_status": self.work_status,
             "temperature_c": self.temperature_c,
+            "plug_switch_states": self.plug_session.switch_states if self.plug_session else None,
+            "plug_power_w": electric.power_w if electric else None,
+            "plug_voltage_v": electric.voltage_v if electric else None,
+            "plug_current_a": electric.current_a if electric else None,
+            "plug_energy_kwh": electric.energy_kwh if electric else None,
         }
 
     def _reset_disconnect_timer(self) -> None:
