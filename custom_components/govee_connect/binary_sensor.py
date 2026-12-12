@@ -9,7 +9,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .appliance_entity import GoveePassiveSensorEntity
 from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
-from .sensor_protocol import EncryptedEventAdvertisement, PresenceAdvertisement
+from .sensor_protocol import EncryptedEventAdvertisement, PresenceAdvertisement, pressure_state
 
 
 async def async_setup_entry(
@@ -86,8 +86,20 @@ class GoveeEncryptedPressureSensor(_GoveePassivePresenceSensor):
 
     def __init__(self, coordinator: GoveePassiveSensorCoordinator) -> None:
         super().__init__(coordinator, "presence")
+        self._pressure: bool | None = None
+        self._update_pressure()
+
+    def _update_pressure(self) -> None:
+        data = self.coordinator.data
+        if isinstance(data, EncryptedEventAdvertisement):
+            # Button-only packets (0x10) preserve the previous pressure
+            # state instead of falsely publishing false.
+            self._pressure = pressure_state(self._pressure, data.status)
+
+    def _handle_coordinator_update(self) -> None:
+        self._update_pressure()
+        super()._handle_coordinator_update()
 
     @property
     def is_on(self) -> bool | None:
-        data = self.coordinator.data
-        return bool(data.status & 0x01) if isinstance(data, EncryptedEventAdvertisement) else None
+        return self._pressure if isinstance(self.coordinator.data, EncryptedEventAdvertisement) else None

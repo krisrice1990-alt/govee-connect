@@ -13,7 +13,6 @@ import re
 import struct
 from collections.abc import Mapping
 
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 
 _MODEL_RE = re.compile(r"H[0-9A-F]{4}", re.IGNORECASE)
@@ -25,7 +24,10 @@ _TEMP_HUMID_PACKED = frozenset(
     {"H5100", "H5101", "H5102", "H5103", "H5104", "H5105", "H5108", "H5110", "H5174", "H5177", "H5179"}
 )
 
-PASSIVE_CLIMATE_SENSOR_MODELS = _TEMP_HUMID_6 | _TEMP_HUMID_7 | _TEMP_HUMID_9 | _TEMP_HUMID_PACKED
+# APK-derived additions (sensor_family_protocol): H5053 H50ThBroadParseImp,
+# H5111/H5171/H5220 H51ThBroadParseImp supportSku lists.
+_TEMP_HUMID_FAMILY = frozenset({"H5053", "H5111", "H5171", "H5220"})
+PASSIVE_CLIMATE_SENSOR_MODELS = _TEMP_HUMID_6 | _TEMP_HUMID_7 | _TEMP_HUMID_9 | _TEMP_HUMID_PACKED | _TEMP_HUMID_FAMILY
 PASSIVE_PROBE_SENSOR_MODELS = frozenset({"H5181", "H5182", "H5183", "H5184", "H5185", "H5191", "H5198"})
 PASSIVE_ENVIRONMENT_SENSOR_MODELS = frozenset({"H5106", "H5140"})
 PASSIVE_DUAL_PROBE_SENSOR_MODELS = frozenset({"H5112"})
@@ -34,6 +36,14 @@ PASSIVE_MULTI_SENSOR_MODELS = frozenset({"H5178"})
 PASSIVE_PRESENCE_SENSOR_MODELS = frozenset({"H5127"})
 PASSIVE_ENCRYPTED_EVENT_SENSOR_MODELS = frozenset({"H5121", "H5122", "H5123", "H5124", "H5125", "H5126", "H5130"})
 PASSIVE_SENSOR_MODELS = PASSIVE_CLIMATE_SENSOR_MODELS | PASSIVE_PROBE_SENSOR_MODELS | PASSIVE_ENVIRONMENT_SENSOR_MODELS | PASSIVE_DUAL_PROBE_SENSOR_MODELS | PASSIVE_SIX_PROBE_SENSOR_MODELS | PASSIVE_MULTI_SENSOR_MODELS | PASSIVE_PRESENCE_SENSOR_MODELS | PASSIVE_ENCRYPTED_EVENT_SENSOR_MODELS
+# Models whose useful payload arrives in the BLE scan response; these need
+# ACTIVE scanning or they may produce no readings at all (code review P2).
+ACTIVE_SCAN_MODELS = frozenset({"H5074", "H5075", "H5129", "H5179", "H5130"})
+
+# How long a rotating-probe value is retained while the other probe pair is
+# being broadcast, before it is treated as stale and dropped.
+PROBE_FRESHNESS_SECONDS = 600.0
+
 _PROBE_COUNT = {"H5181": 1, "H5182": 2, "H5183": 1, "H5184": 4, "H5185": 2, "H5191": 1, "H5198": 4}
 _FOUR_PROBE_IDS = {1: (1, 2), 65: (1, 2), 129: (1, 2), 193: (1, 2), 2: (3, 4), 66: (3, 4), 130: (3, 4), 194: (3, 4)}
 
@@ -50,13 +60,21 @@ class ClimateAdvertisement:
 
 @dataclass(frozen=True, slots=True)
 class ProbeAdvertisement:
-    """Temperatures broadcast by a Govee wired-probe sensor."""
+    """Temperatures broadcast by a Govee wired-probe sensor.
+
+    Four-probe models (H5184/H5198) alternate probe pairs between packets;
+    the coordinator merges consecutive packets with
+    :func:`merge_probe_advertisements`. ``disconnected_probes`` names probes
+    the latest packet reported as disconnected/unavailable, so a merge
+    clears them instead of retaining a stale temperature.
+    """
 
     model: str
     probes_c: dict[int, float]
     ambient_c: float | None = None
     high_alarm_c: dict[int, float] | None = None
     low_alarm_c: dict[int, float] | None = None
+    disconnected_probes: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +129,105 @@ class EncryptedEventAdvertisement:
     model: str
     battery_pct: int
     status: int
+    # Raw on-air manufacturer payload. This is the packet identity: a
+    # retransmission repeats it byte-for-byte, while a new button press /
+    # motion / vibration action carries a different encrypted payload even
+    # when the decoded status and battery are unchanged.
+    packet_id: bytes = b""
+
+
+class EventPacketDeduplicator:
+    """Deduplicate encrypted-event retransmissions by packet identity.
+
+    Deduplicating by decoded value (the old behaviour) suppressed every
+    repeated identical action indefinitely: two separate presses of the
+    same button with unchanged battery decoded identically. Identity-based
+    deduplication fires each distinct packet once and drops only exact
+    retransmissions of the immediately preceding packet.
+    """
+
+    def __init__(self) -> None:
+        self._last_packet_id: bytes | None = None
+
+    def is_new(self, reading: EncryptedEventAdvertisement) -> bool:
+        """Return True (once) for each distinct packet."""
+        if not reading.packet_id:
+            # No identity preserved (should not happen from the parser):
+            # treat as a new action rather than suppressing it forever.
+            return True
+        if reading.packet_id == self._last_packet_id:
+            return False
+        self._last_packet_id = reading.packet_id
+        return True
+
+
+def scanning_mode_for_model(model: str) -> str:
+    """Return "active" for scan-response models, else "passive"."""
+    return "active" if model in ACTIVE_SCAN_MODELS else "passive"
+
+
+def pressure_state(previous: bool | None, status: int) -> bool | None:
+    """Next H5130 pressure state for an encrypted status byte.
+
+    Status 0x10 is a button-only packet: it carries no pressure update and
+    must preserve the previous pressure state instead of publishing false.
+    0x11 reports pressure and the button together; 0x01 pressure only;
+    0x00 neither.
+    """
+    if status == 0x10:
+        return previous
+    return bool(status & 0x01)
+
+
+def merge_probe_advertisements(
+    previous: ProbeAdvertisement | None,
+    new: ProbeAdvertisement,
+    *,
+    now: float,
+    previous_seen: Mapping[int, float] | None = None,
+    max_age: float = PROBE_FRESHNESS_SECONDS,
+) -> tuple[ProbeAdvertisement, dict[int, float]]:
+    """Merge a rotating-probe packet into the retained probe state.
+
+    Probes absent from *new* (the other alternating pair) keep their last
+    temperature and alarm values while fresh; probes *new* reports as
+    disconnected, and probes not seen within *max_age* seconds, are
+    dropped. Returns the merged reading and per-probe last-seen times.
+    """
+    seen = dict(previous_seen or {})
+    probes: dict[int, float] = {}
+    high: dict[int, float] = {}
+    low: dict[int, float] = {}
+    if previous is not None and previous.model == new.model:
+        for probe, temperature in previous.probes_c.items():
+            if probe in new.probes_c or probe in new.disconnected_probes:
+                continue
+            if now - seen.get(probe, now) > max_age:
+                seen.pop(probe, None)
+                continue
+            probes[probe] = temperature
+            if previous.high_alarm_c and probe in previous.high_alarm_c:
+                high[probe] = previous.high_alarm_c[probe]
+            if previous.low_alarm_c and probe in previous.low_alarm_c:
+                low[probe] = previous.low_alarm_c[probe]
+    for probe in new.disconnected_probes:
+        seen.pop(probe, None)
+    probes.update(new.probes_c)
+    # Alarm values ride in the same packet as their probe: a probe present
+    # without an alarm value has no alarm set, so do not retain an old one.
+    high.update(new.high_alarm_c or {})
+    low.update(new.low_alarm_c or {})
+    for probe in new.probes_c:
+        seen[probe] = now
+    merged = ProbeAdvertisement(
+        new.model,
+        probes,
+        new.ambient_c if new.ambient_c is not None else (previous.ambient_c if previous else None),
+        high or None,
+        low or None,
+        new.disconnected_probes,
+    )
+    return merged, seen
 
 
 def sensor_model_from_ble_name(name: str | None) -> str | None:
@@ -164,6 +281,15 @@ def parse_climate_advertisement(name: str | None, manufacturer_data: Mapping[int
     model = sensor_model_from_ble_name(name)
     if model is None:
         return None
+    if model in _TEMP_HUMID_FAMILY:
+        from .sensor_family_protocol import parse_new_climate_advertisement
+
+        reading = parse_new_climate_advertisement(name, manufacturer_data)
+        if reading is None:
+            return None
+        return ClimateAdvertisement(
+            reading.model, reading.temperature_c, reading.humidity_pct, reading.battery_pct
+        )
     for payload in manufacturer_data.values():
         if model in _TEMP_HUMID_6 and len(payload) == 6:
             temperature, humidity, battery, error = _decode_packed_temp_humidity(payload[1:5])
@@ -238,11 +364,15 @@ def parse_probe_advertisement(name: str | None, manufacturer_data: Mapping[int, 
         else:
             continue
         valid = {probe: temperature for probe, temperature in probes.items() if temperature is not None}
-        if valid:
+        disconnected = frozenset(probe for probe, temperature in probes.items() if temperature is None)
+        if valid or disconnected:
             return ProbeAdvertisement(
                 model, valid, ambient / 100 if model == "H5191" else None,
-                {probe: alarm for probe, alarm in high.items() if alarm is not None} or None,
-                {probe: alarm for probe, alarm in low.items() if alarm is not None} or None,
+                # No alarm for a disconnected probe, even if the packet
+                # still carries a stale alarm value for it.
+                {probe: alarm for probe, alarm in high.items() if alarm is not None and probe in valid} or None,
+                {probe: alarm for probe, alarm in low.items() if alarm is not None and probe in valid} or None,
+                disconnected,
             )
     return None
 
@@ -341,6 +471,10 @@ def parse_encrypted_event_advertisement(name: str | None, manufacturer_data: Map
     model = sensor_model_from_ble_name(name)
     if model not in PASSIVE_ENCRYPTED_EVENT_SENSOR_MODELS:
         return None
+    # Imported lazily so the pure parsers/helpers stay importable (and
+    # unit-testable) without the cryptography package installed.
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     for payload in manufacturer_data.values():
         if len(payload) != 24 or _crc16(payload[6:22]) != int.from_bytes(payload[22:24], "big"):
             continue
@@ -349,7 +483,7 @@ def parse_encrypted_event_advertisement(name: str | None, manufacturer_data: Map
         decoded = (decryptor.update(payload[6:22][::-1]) + decryptor.finalize())[::-1]
         decoded_model = {3: "H5121", 8: "H5122", 2: "H5123", 9: "H5124", 10: "H5125", 11: "H5126", 13: "H5130"}.get(decoded[2])
         if decoded_model == model:
-            return EncryptedEventAdvertisement(model, decoded[4], decoded[5])
+            return EncryptedEventAdvertisement(model, decoded[4], decoded[5], packet_id=bytes(payload))
     return None
 
 

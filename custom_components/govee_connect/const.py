@@ -105,7 +105,11 @@ SIMPLE_POWER_APPLIANCE_MODELS = frozenset(
         "H714E",
     }
 )
-APPLIANCE_MODELS = ICE_MAKER_MODELS | SIMPLE_POWER_APPLIANCE_MODELS
+# BLE smart plugs with exact APK layouts in plug_protocol.py (h5080/h5086
+# packages). H5085 excluded: app Matter-intercept is version-gated.
+# H5081 excluded: no BLE evidence in APK, cloud-only listing.
+PLUG_MODELS = frozenset({"H5080", "H5082", "H5083", "H5086", "H5089"})
+APPLIANCE_MODELS = ICE_MAKER_MODELS | SIMPLE_POWER_APPLIANCE_MODELS | PLUG_MODELS
 CONF_LAN_IP = "lan_ip"
 CONF_LAN_DEVICE_ID = "lan_device_id"
 CONF_LAN_SKU = "lan_sku"

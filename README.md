@@ -9,6 +9,12 @@ Developer API key (never your account password). Every device is
 labelled Local or Cloud. If a device can do both, local wins and
 the cloud copy is skipped, unless you turn on cloud fallback in
 the cloud entry's options — then it is labelled Cloud fallback.
+This is checked continuously, not just at setup: if you add a
+local device later, its cloud copy yields; devices newly added to
+your Govee account are picked up on a periodic refresh. Cloud
+fallback means a separately labelled cloud entity for a device
+that also exists locally — it is not automatic command failover;
+commands go to whichever entity you or an automation targets.
 Cloud is never silent.
 
 > **Beta — incomplete.** This is a work in progress published for
@@ -27,7 +33,7 @@ Cloud is never silent.
 - Sensors, binary sensors, switches, numbers, selects and events
   where the model reports them
 - Appliance entities where a local path is known
-- Cloud lane (0.2.0): capability-based devices from the Govee
+- Cloud lane: capability-based devices from the Govee
   Developer API — lights (on/off, brightness, colour, colour
   temperature, scenes/work modes where reported) and generic
   switch/number/select/sensor entities from reported capabilities,
