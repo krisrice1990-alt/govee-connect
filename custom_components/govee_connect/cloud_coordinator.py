@@ -99,7 +99,10 @@ from .transport_label import (
 from .unified_routing import (
     COLOR_DOMAIN_BY_INSTANCE,
     COLOR_DOMAIN_INSTANCE,
+    SCENE_INSTANCES,
     active_color_domain,
+    active_light_mode,
+    note_light_mode,
     peek_registry,
 )
 
@@ -747,40 +750,96 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             command_generation=command_generation,
         )
 
+    @staticmethod
+    def _scene_instances_for(device) -> tuple[str, ...]:
+        """Scene capability instances for this device (V1).
+
+        ``workMode`` is a scene only on a light (the cloud light
+        entity's scene fallback); on an appliance it is an
+        operating mode and must not move scene/static intent.
+        """
+        instances = [i for i in SCENE_INSTANCES if i != "effect"]
+        if getattr(device, "is_light", False):
+            instances.append("workMode")
+        return tuple(instances)
+
+    def _note_light_mode(
+        self, router, mode, *, observed_at, expectation,
+        command_generation=None,
+    ) -> None:
+        """Note explicit active scene/static mode intent (V1).
+
+        ``expectation=True`` is a command target the cloud
+        accepted/sent but the device has not confirmed; ``False``
+        is poll report evidence.  The historical scene value is
+        retained untouched and no undocumented scene-off value is
+        sent -- only which mode is active changes.
+        """
+        note_light_mode(
+            router,
+            mode,
+            observed_at=observed_at,
+            source=Route.CLOUD,
+            expectation=expectation,
+            command_generation=command_generation,
+        )
+
     def _note_polled_state(
         self, device, router, values, *, requested_at, causal_generation,
     ) -> None:
-        """Merge one cloud state poll, with colour-domain care (U2).
+        """Merge one cloud state poll, with colour-domain (U2) and
+        scene/static mode (V1) care.
 
-        A poll re-reports both colour fields; the inactive one
-        retains its last value.  Re-noting an unchanged colour field
-        would refresh its freshness and flip the active mode to a
-        stale/inactive domain, so an unchanged colour field is only
-        noted when it reconciles a pending expectation for that
-        field.  Domain intent then follows the change evidence:
+        A poll re-reports retained fields: both colour fields (the
+        inactive one keeps its last value) and the historical
+        scene.  Re-noting an unchanged colour/scene field would
+        refresh its freshness and flip the active domain/mode to a
+        stale retained value, so an unchanged field is only noted
+        when it reconciles a pending expectation for that field.
+        Intent then follows the change evidence:
 
         * exactly one colour field changed (and the merge accepted
-          it): that domain is active -- this is also how an external
-          app change is recognised;
-        * both changed in one poll interval: their order is
-          unknowable from the poll, so prior intent is retained
+          it): that colour domain is active -- this is also how an
+          external app change is recognised;
+        * both colour fields changed in one poll interval: their
+          order is unknowable, so prior domain intent is retained
           (re-noted as report evidence) instead of flipping on a
           freshness tie; with no prior intent nothing is noted and
           the deterministic freshness tie-break applies;
-        * neither changed but the poll confirms the expected active
-          value: the expectation reconciles to a report;
+        * scene/static mode likewise follows one-sided evidence
+          only: a changed scene with no colour change is scene
+          mode, a changed colour with no scene change is static
+          mode, a confirming poll reconciles the pending mode
+          expectation to a report, and evidence for both sides in
+          one poll (or a first poll reporting both retained fields
+          at once) leaves the prior mode -- or honest unknown --
+          in place rather than guessing an order;
+        * a field surfacing for the first time while the other
+          side is already known is retained-value evidence, not
+          proof it just became active;
         * a delayed/stale poll the merge rejects changes neither
-          state nor domain.
+          state, domain, nor mode: mode notes carry the poll's
+          causal generation, so a pre-command poll cannot undo a
+          newer command's mode expectation.
         """
         previous = dict(device.state)
         prior_domain, _obs, _basis = active_color_domain(router.state)
+        prior_mode, _mobs, _mbasis = active_light_mode(router.state)
+        scene_instances = self._scene_instances_for(device)
         colour_known_before = any(
             instance in previous for instance in COLOR_DOMAIN_BY_INSTANCE
         )
+        scene_known_before = any(
+            instance in previous for instance in scene_instances
+        )
         changed: list[str] = []
         reconciled: list[str] = []
+        changed_sides: set[str] = set()
+        reconciled_sides: set[str] = set()
+        first_sides: set[str] = set()
         for instance, value in values.items():
             is_colour = instance in COLOR_DOMAIN_BY_INSTANCE
+            is_scene = instance in scene_instances
             current = router.state.get(instance)
             unchanged = (
                 instance in previous
@@ -788,27 +847,47 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 and previous[instance] == value
             )
             if (
-                is_colour
+                (is_colour or is_scene)
                 and unchanged
                 and current is not None
                 and current.value == value
-                and not current.expectation
+                and (
+                    not current.expectation
+                    or (
+                        prior_mode is not None
+                        and prior_mode != ("scene" if is_scene else "static")
+                    )
+                )
             ):
-                # Mere re-report of a known colour value: no
-                # freshness refresh, no mode flip (U2).
+                # Mere re-report of a known retained value: no
+                # freshness refresh, no domain/mode flip (U2/V1).
+                # This includes re-reporting a field whose command
+                # expectation a newer opposite-mode command already
+                # superseded (scene expectation after a static
+                # command): reconciling it would refresh opposing
+                # freshness and resurrect the historical mode.
                 continue
             if (
-                is_colour
+                (is_colour or is_scene)
                 and instance not in previous
-                and colour_known_before
                 and current is None
+                and (
+                    (is_colour and (colour_known_before or scene_known_before))
+                    or (is_scene and (scene_known_before or colour_known_before))
+                )
             ):
-                # A colour field surfacing for the first time while
-                # the other domain is already known is retained-value
-                # evidence, not proof it just became active: record
-                # the historical value without refreshing freshness
-                # or flipping the domain.  A later change to it is
-                # change evidence and does flip (U2).
+                # A field surfacing for the first time while the
+                # other domain/mode side is already known is
+                # retained-value evidence, not proof it just became
+                # active: record the historical value without
+                # refreshing freshness or flipping intent.  A later
+                # change to it is change evidence and does flip.
+                # (Both sides surfacing together in a first poll
+                # fall through and are noted at the same timestamp,
+                # which resolves to honest unknown mode.)
+                # No translated projection either: noting the
+                # historical effect name now would refresh scene
+                # freshness and could flip the resolved mode.
                 device.state[instance] = value
                 continue
             result = router.note_state(
@@ -821,16 +900,31 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             )
             if result.accepted_incoming:
                 device.state[instance] = value
-                if is_colour:
+                if is_colour or is_scene:
+                    side = "scene" if is_scene else "static"
                     if instance in previous and not unchanged:
-                        changed.append(instance)
-                    elif current is not None and current.expectation:
-                        reconciled.append(instance)
-            self._note_translated_projection(
-                device, router, instance, value,
-                observed_at=requested_at,
-                command_generation=causal_generation,
-            )
+                        changed_sides.add(side)
+                        if is_colour:
+                            changed.append(instance)
+                    elif (
+                        current is not None
+                        and current.expectation
+                        and current.value == value
+                    ):
+                        reconciled_sides.add(side)
+                        if is_colour:
+                            reconciled.append(instance)
+                    elif instance not in previous:
+                        # First appearance with the other side not
+                        # previously known (handled above otherwise):
+                        # sole-side evidence, or both sides at once
+                        # in a first poll, which cancels to unknown.
+                        first_sides.add(side)
+                self._note_translated_projection(
+                    device, router, instance, value,
+                    observed_at=requested_at,
+                    command_generation=causal_generation,
+                )
         if len(changed) == 1:
             self._note_color_domain(
                 router,
@@ -866,6 +960,41 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                     expectation=False,
                     command_generation=causal_generation,
                 )
+        # Rank scene/static evidence: a changed value is a newer
+        # action than a merely confirming re-report, so one-sided
+        # change wins over opposite-side reconciliation; both
+        # sides changing in one interval keeps the prior mode
+        # (order unknowable); with no change, a confirming poll
+        # reconciles the prior mode expectation to a report; a
+        # sole first appearance resolves unknown, both together
+        # stay unknown.  If the protection window rejects the
+        # mode note (external change inside the window after a
+        # command expectation), the fresher cloud field
+        # observation still resolves the mode by freshness in
+        # active_light_mode.  Brightness/power-only polls never
+        # move the mode, so brightness while a scene is active
+        # keeps the scene active.
+        mode_to_note: str | None = None
+        if len(changed_sides) == 1:
+            mode_to_note = changed_sides.pop()
+        elif not changed_sides and prior_mode in reconciled_sides:
+            mode_to_note = prior_mode
+        elif not changed_sides and len(reconciled_sides) == 1:
+            mode_to_note = reconciled_sides.pop()
+        elif (
+            not changed_sides
+            and not reconciled_sides
+            and len(first_sides) == 1
+        ):
+            mode_to_note = first_sides.pop()
+        if mode_to_note is not None:
+            self._note_light_mode(
+                router,
+                mode_to_note,
+                observed_at=requested_at,
+                expectation=False,
+                command_generation=causal_generation,
+            )
 
     def _note_translated_projection(
         self, device, router, instance, value, *, observed_at,
@@ -974,6 +1103,32 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 expectation=True,
                 command_generation=command_generation,
             )
+        if result.accepted_incoming:
+            # V1: an accepted scene write makes scene the active
+            # mode expectation; an accepted static RGB/CT write
+            # supersedes a prior scene's active expectation
+            # without sending any undocumented scene-off value --
+            # the historical lightScene value stays retained.
+            # Brightness/power writes move neither.  A failed
+            # write raises above and never reaches here, so it
+            # cannot clear a genuinely active scene; in a partial
+            # multi-write command each accepted write notes its
+            # mode in send order, so the last accepted mode write
+            # is the honest expectation.
+            if capability.instance in self._scene_instances_for(device):
+                mode = "scene"
+            elif domain is not None:
+                mode = "static"
+            else:
+                mode = None
+            if mode is not None:
+                self._note_light_mode(
+                    router,
+                    mode,
+                    observed_at=time.time(),
+                    expectation=True,
+                    command_generation=command_generation,
+                )
         self._note_translated_projection(
             device, router, capability.instance, value,
             observed_at=time.time(),
@@ -1410,7 +1565,18 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 "Cloud device does not report a capability for this operation",
             )
         router = self.router_for(device)
-        generation = router.command_generation or None
+        # Reuse the routed command's generation (M1: one generation
+        # for a multi-write command), but never reuse a generation
+        # a previous cloud command already used: direct executes
+        # bypass async_execute's increment, and a reused generation
+        # makes new expectations merge-reject as same-command
+        # reports.
+        if router.command_generation <= router.cloud_command_generation_used:
+            router.command_generation = (
+                router.cloud_command_generation_used + 1
+            )
+        generation = router.command_generation
+        router.cloud_command_generation_used = generation
         sent_any = False
         for capability, value in writes:
             try:

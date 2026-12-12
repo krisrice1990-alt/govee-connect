@@ -35,7 +35,12 @@ from .routing import (
     RouteCommandError,
     RoutedCommand,
 )
-from .unified_routing import active_color_domain, cloud_adapter
+from .unified_routing import (
+    LIGHT_MODE_INSTANCE,
+    active_color_domain,
+    active_light_mode,
+    cloud_adapter,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -182,7 +187,9 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
       requested still sends power rather than faking success.
     * Writes are sequential cloud requests, not atomic: if a later
       write fails after earlier ones were accepted, the error says
-      exactly what was applied and what failed.
+      exactly what was accepted/sent and what failed -- HTTP
+      acceptance is not device confirmation, so it never claims
+      an earlier step was applied.
     """
 
     def __init__(self, coordinator: GoveeCloudCoordinator, device: CloudDevice) -> None:
@@ -268,6 +275,26 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
         router = self.coordinator.router_for(device)
         return active_color_domain(router.state)
 
+    def _light_mode(self) -> tuple[str | None, Any, str]:
+        """(mode, provenance observation, basis) for V1."""
+        device = self.device
+        if device is None:
+            return None, None, "unknown"
+        router = self.coordinator.router_for(device)
+        return active_light_mode(router.state)
+
+    def _historical_scene(self) -> str | None:
+        """Last known scene name, whether or not it is active."""
+        device = self.device
+        if device is None:
+            return None
+        scene = self._live_scene_capability(device)
+        if scene is None:
+            return None
+        return scene.option_name_for_value(
+            state_scalar(device.state.get(scene.instance))
+        )
+
     @property
     def color_mode(self) -> ColorMode | None:
         """Active colour domain, not whichever field is retained.
@@ -316,7 +343,8 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
             return False
         router = self.coordinator.router_for(device)
         instances = ["powerSwitch", "brightness", "colorRgb",
-                     "colorTemperatureK", "colorDomain"]
+                     "colorTemperatureK", "colorDomain",
+                     LIGHT_MODE_INSTANCE]
         if self._scene_capability is not None:
             instances.append(self._scene_capability.instance)
         return any(
@@ -338,6 +366,15 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
             provenance = "freshness"
         else:
             provenance = "unknown"
+        mode, mode_obs, mode_basis = self._light_mode()
+        if mode_obs is not None and mode_obs.expectation:
+            mode_provenance = "command_expectation_unconfirmed"
+        elif mode_basis == "intent":
+            mode_provenance = "report"
+        elif mode_basis == "freshness":
+            mode_provenance = "freshness"
+        else:
+            mode_provenance = "unknown"
         attrs.update(
             {
                 "govee_color_domain": domain,
@@ -345,21 +382,36 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
                 "govee_color_domain_confirmed": bool(
                     obs is not None and obs.confirmed
                 ),
+                # V1: active scene/static mode is explicit
+                # provenance, separate from the historical scene.
+                "govee_light_mode": mode,
+                "govee_light_mode_provenance": mode_provenance,
+                "govee_light_mode_confirmed": bool(
+                    mode_obs is not None and mode_obs.confirmed
+                ),
+                "govee_last_scene": self._historical_scene(),
             }
         )
         return attrs
 
     @property
     def effect(self) -> str | None:
-        device = self.device
-        if device is None:
+        """Active scene name, or None (V1).
+
+        The retained ``lightScene`` value is historical: after an
+        accepted static RGB/CT command the scene is no longer
+        active even though its value is kept (no undocumented
+        scene-off value is sent), and with no mode evidence at
+        all the honest presentation is unknown (None), not the
+        historical scene confidently advertised as active.  The
+        historical name stays available as ``govee_last_scene``.
+        Brightness-only writes do not move the mode, so a scene
+        stays active through them.
+        """
+        mode, _obs, _basis = self._light_mode()
+        if mode != "scene":
             return None
-        scene = self._live_scene_capability(device)
-        if scene is None:
-            return None
-        return scene.option_name_for_value(
-            state_scalar(device.state.get(scene.instance))
-        )
+        return self._historical_scene()
 
     # -- control -------------------------------------------------------
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -488,20 +540,23 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
                 )
             validated.append((cap, write_value))
 
-        applied: list[str] = []
+        accepted: list[str] = []
         for cap, value in validated:
             try:
                 await self._control(cap, value)
             except HomeAssistantError as err:
-                if applied:
+                if accepted:
+                    # HTTP acceptance proves the earlier writes were
+                    # accepted/sent, not that the device applied
+                    # them (SENT_UNCONFIRMED provenance).
                     raise HomeAssistantError(
-                        "Partially applied: "
-                        + ", ".join(applied)
-                        + f" applied, then {cap.instance} failed "
+                        "Partially accepted: "
+                        + ", ".join(accepted)
+                        + f" accepted/sent, then {cap.instance} failed "
                         f"({err}); remaining writes were not attempted"
                     ) from err
                 raise
-            applied.append(cap.instance)
+            accepted.append(cap.instance)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         device = self.device

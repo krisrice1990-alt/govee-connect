@@ -44,7 +44,7 @@ import asyncio
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
@@ -1321,6 +1321,12 @@ class UnifiedDeviceRouter:
     # expectation, so reports can be ordered causally against the
     # command they would confirm or contradict.
     command_generation: int = 0
+    # Last generation a cloud command actually used.  Routed
+    # commands arrive with a fresh generation from async_execute;
+    # a direct cloud execute reusing the previous command's
+    # generation would make its expectations look like reports
+    # from that earlier command and be merge-rejected (V1).
+    cloud_command_generation_used: int = 0
     # Highest report generation seen per (route, instance, stream):
     # re-presenting the same generation is a cached coordinator
     # re-emission, not a fresh observation (S3).  The stream id
@@ -1495,6 +1501,26 @@ class UnifiedDeviceRouter:
             source,
         )
         if current is not None and self.on_state_change is not None:
+            self.on_state_change(self)
+        return True
+
+    def supersede_expectation(self, instance: str) -> bool:
+        """Retire a pending expectation a newer command superseded.
+
+        The value, timestamp and source are retained as history,
+        but it is no longer a pending target: a later report
+        changing that field is external-change evidence and must
+        not be rejected by the protection window as if it were a
+        stale poll contradicting a still-pending command (V1:
+        scene expectation after a static command, and vice versa).
+        It is not promoted to confirmed -- only the expectation
+        flag is retired.
+        """
+        current = self.state.get(instance)
+        if current is None or not current.expectation:
+            return False
+        self.state[instance] = replace(current, expectation=False)
+        if self.on_state_change is not None:
             self.on_state_change(self)
         return True
 

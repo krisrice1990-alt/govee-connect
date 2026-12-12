@@ -147,6 +147,17 @@ result. After the window a newer poll wins again, so genuine external
 changes are not masked forever. Equal-age data does not flap, and
 confirmed beats unconfirmed at equal age.
 
+Active colour domain (RGB vs colour temperature) and active
+scene/static mode are tracked as explicit provenance, separate
+from the retained historical values. An accepted static colour
+command supersedes a prior scene's active presentation without
+sending any scene-off value; the last scene stays recorded as
+history. Brightness-only changes do not end a scene. A command
+expectation is shown as assumed/unconfirmed until a report
+reconciles it, and a first report that only shows retained scene
+and colour values together leaves the active mode unknown rather
+than guessing.
+
 ## What is implemented vs labelled remainder
 
 Implemented and tested (`tests/test_routing.py`,

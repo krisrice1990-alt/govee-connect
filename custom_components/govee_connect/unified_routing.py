@@ -98,6 +98,26 @@ COLOR_DOMAIN_BY_INSTANCE = {
     "colorTemperatureK": "color_temp",
 }
 
+# Synthetic router-state instance carrying the explicit active
+# scene/static mode intent (V1): "scene" or "static".  Mirrors the
+# colour-domain pattern: the historical ``lightScene`` value is
+# retained after a static colour command (no undocumented cloud
+# scene-off value is invented or sent), so the retained field alone
+# cannot say whether that scene is still active.  Command sites
+# note this as an unconfirmed expectation when a scene or static
+# colour write is accepted; poll/report reconciliation notes it as
+# report evidence only on change/reconcile evidence, never on a
+# mere re-report of a retained value.  Brightness/power writes do
+# not move it: brightness-only while a scene is active keeps the
+# scene active.
+LIGHT_MODE_INSTANCE = "lightMode"
+SCENE_INSTANCES = ("lightScene", "diyScene", "effect")
+STATIC_INSTANCES = ("colorRgb", "colorTemperatureK")
+LIGHT_MODE_BY_INSTANCE = {
+    **{instance: "scene" for instance in SCENE_INSTANCES},
+    **{instance: "static" for instance in STATIC_INSTANCES},
+}
+
 
 def active_color_domain(
     state: Mapping[str, StateObservation],
@@ -139,6 +159,132 @@ def active_color_domain(
     if domain_obs is not None and domain_obs.value in ("rgb", "color_temp"):
         return domain_obs.value, domain_obs, "intent"
     return None, None, "unknown"
+
+
+def _newest_observation(
+    state: Mapping[str, StateObservation], instances: Any
+) -> StateObservation | None:
+    observations = [
+        state[instance] for instance in instances if instance in state
+    ]
+    if not observations:
+        return None
+    return max(observations, key=lambda obs: obs.observed_at)
+
+
+def active_light_mode(
+    state: Mapping[str, StateObservation],
+) -> tuple[str | None, StateObservation | None, str]:
+    """Resolve active scene/static mode from router provenance (V1).
+
+    Returns ``(mode, observation, basis)`` where mode is
+    ``"scene"``/``"static"``/None and basis is ``"intent"`` (the
+    explicit mode intent noted by a command site or by poll/report
+    change evidence), ``"freshness"`` or ``"unknown"``.
+
+    Explicit intent wins over retained historical fields.  It is
+    superseded by freshness only by a strictly fresher opposing
+    observation that is itself command intent (an expectation), a
+    confirmed observation, or a cloud observation -- cloud polls
+    only note a scene/colour field on change/reconcile evidence
+    (unchanged retained values are skipped), so a fresher cloud
+    field is external-change evidence even when the protection
+    window rejected re-noting the mode itself.  The opposing
+    observation must also be at least as fresh as the newest
+    same-side observation (strictly fresher once the intent is
+    report-reconciled, so both sides changing in one poll keeps
+    the prior mode).  A fresher local re-report of an unchanged
+    colour is *not* superseding evidence: local reports
+    re-present the retained colour while a scene runs, and
+    genuine local changes update the intent through
+    ``note_local_state`` change detection instead.
+
+    With no intent, the strictly fresher side wins by freshness;
+    an exact tie (e.g. a first poll reporting both the retained
+    scene and the retained colour at once) is honestly unknown,
+    never a confident historical scene.
+    """
+    scene_obs = _newest_observation(state, SCENE_INSTANCES)
+    static_obs = _newest_observation(state, STATIC_INSTANCES)
+    mode_obs = state.get(LIGHT_MODE_INSTANCE)
+    if mode_obs is not None and mode_obs.value in ("scene", "static"):
+        opposing = static_obs if mode_obs.value == "scene" else scene_obs
+        same_side = scene_obs if mode_obs.value == "scene" else static_obs
+        if (
+            opposing is not None
+            and opposing.observed_at > mode_obs.observed_at
+            and (
+                same_side is None
+                or opposing.observed_at > same_side.observed_at
+                or (
+                    mode_obs.expectation
+                    and opposing.observed_at >= same_side.observed_at
+                )
+            )
+            and (
+                opposing.expectation
+                or opposing.confirmed
+                or opposing.source is Route.CLOUD
+            )
+        ):
+            return (
+                "static" if mode_obs.value == "scene" else "scene",
+                opposing,
+                "freshness",
+            )
+        return mode_obs.value, mode_obs, "intent"
+    if scene_obs is not None and static_obs is not None:
+        if scene_obs.observed_at > static_obs.observed_at:
+            return "scene", scene_obs, "freshness"
+        if static_obs.observed_at > scene_obs.observed_at:
+            return "static", static_obs, "freshness"
+        return None, None, "unknown"
+    if scene_obs is not None:
+        return "scene", scene_obs, "freshness"
+    if static_obs is not None:
+        return "static", static_obs, "freshness"
+    return None, None, "unknown"
+
+
+def note_light_mode(
+    router: UnifiedDeviceRouter,
+    mode: str,
+    *,
+    observed_at: float,
+    source: Route,
+    expectation: bool,
+    confirmed: bool = False,
+    command_generation: int | None = None,
+) -> Any:
+    """Note explicit active scene/static mode intent (V1).
+
+    ``expectation=True`` is a command target that was accepted/sent
+    but not device-confirmed; ``False`` is report evidence.  The
+    historical scene/colour values are retained untouched -- only
+    which mode is active changes.  Returns the merge result so
+    callers can see a stale/protected note being rejected.
+    """
+    result = router.note_state(
+        LIGHT_MODE_INSTANCE,
+        mode,
+        observed_at=observed_at,
+        source=source,
+        confirmed=confirmed,
+        expectation=expectation,
+        command_generation=command_generation,
+    )
+    if expectation and result.accepted_incoming:
+        # The opposite mode's pending field expectations are
+        # superseded history now; retiring them lets a later
+        # external change to that field be recognised instead of
+        # rejected as a stale poll contradicting a dead target.
+        opposite = STATIC_INSTANCES if mode == "scene" else SCENE_INSTANCES
+        for instance in opposite:
+            router.supersede_expectation(instance)
+        if mode == "static":
+            router.supersede_expectation("workMode")
+    return result
+
 
 def classify_local_exception(err: BaseException) -> CommandOutcome:
     """Classify a local transport failure for safe-fallback decisions.
@@ -625,9 +771,20 @@ class RoutingRegistry:
             )
         elif isinstance(rgb, (list, tuple)) and len(rgb) == 3:
             projection["rgb"] = tuple(int(channel) for channel in rgb)
+        # Active scene/static mode (V1): the historical effect name
+        # is only presented as active when scene mode is the
+        # resolved active mode.  Static mode presents effect=None
+        # (known off, historical scene retained in instances);
+        # unknown mode presents no effect rather than confidently
+        # calling the historical scene active.
+        light_mode, _mode_obs, _mode_basis = active_light_mode(router.state)
+        if light_mode is not None:
+            projection["light_mode"] = light_mode
         effect = instances.get("effect")
-        if isinstance(effect, str) and effect:
+        if light_mode == "scene" and isinstance(effect, str) and effect:
             projection["effect"] = effect
+        elif light_mode == "static":
+            projection["effect"] = None
         kelvin = instances.get("colorTemperatureK")
         if isinstance(kelvin, (int, float)) and not isinstance(kelvin, bool):
             projection["kelvin"] = int(kelvin)
@@ -718,6 +875,15 @@ class RoutingRegistry:
             causal = report_token.command_generation
         results: dict[str, Any] = {}
         verification_failed = False
+        # Scene/static mode evidence (V1) is decided against the
+        # state before this report: a changed scene/colour value,
+        # a value reconciling a pending expectation, or a first
+        # appearance while the other side is unknown.  A mere
+        # re-report of the retained colour while a scene runs (or
+        # of the historical scene while static) is not evidence
+        # and must not flip the active mode.
+        prior_state = dict(router.state)
+        mode_evidence: set[str] = set()
         for instance, value in values.items():
             if value is None:
                 continue
@@ -739,6 +905,21 @@ class RoutingRegistry:
                 command_generation=causal,
             )
             results[instance] = result
+            mode = LIGHT_MODE_BY_INSTANCE.get(instance)
+            if mode is not None and result.accepted_incoming:
+                prior = prior_state.get(instance)
+                other_instances = (
+                    STATIC_INSTANCES if mode == "scene" else SCENE_INSTANCES
+                )
+                if prior is not None and (
+                    prior.value != value
+                    or (prior.expectation and prior.value == value)
+                ):
+                    mode_evidence.add(mode)
+                elif prior is None and not any(
+                    other in prior_state for other in other_instances
+                ):
+                    mode_evidence.add(mode)
             if (
                 result.accepted_incoming
                 and current is not None
@@ -748,6 +929,18 @@ class RoutingRegistry:
                 and stamp - current.observed_at >= _VERIFICATION_SETTLE_SECONDS
             ):
                 verification_failed = True
+        if len(mode_evidence) == 1:
+            note_light_mode(
+                router,
+                mode_evidence.pop(),
+                observed_at=stamp,
+                source=route,
+                expectation=False,
+                confirmed=confirmed,
+                command_generation=causal,
+            )
+        # Both sides evidencing in one report: order is unknowable,
+        # prior mode intent is retained rather than flipped.
         if verification_failed:
             router.note_verification_failure(route, now=time.monotonic())
         return results
@@ -1126,18 +1319,91 @@ async def async_dispatch_local(
             return False
         router = registry._router_for_identity(identity, create=True)
         assert router is not None
-        await router.async_execute(command, adapters)
+        try:
+            result = await router.async_execute(command, adapters)
+        except RouteCommandError as err:
+            _note_uncertain_light_mode(router, command, err)
+            raise
+        _note_command_light_mode(router, command, result)
         return True
     coordinator, device, router = merged
     adapters.append(cloud_adapter(coordinator, device))
-    await router.async_execute(command, adapters)
+    try:
+        result = await router.async_execute(command, adapters)
+    except RouteCommandError as err:
+        _note_uncertain_light_mode(router, command, err)
+        raise
+    _note_command_light_mode(router, command, result)
     return True
+
+
+def _note_uncertain_light_mode(
+    router: Any, command: RoutedCommand, err: RouteCommandError
+) -> None:
+    """Uncertain outcome: the command may have landed, so its
+    scene/static target is an unconfirmed expectation (mirroring
+    the router's expected-state noting), never a confirmed mode
+    and never silently the prior mode.  Definitely-not-sent and
+    rejected outcomes note nothing."""
+    if err.outcome is not CommandOutcome.UNCERTAIN:
+        return
+    _note_command_light_mode(
+        router,
+        command,
+        type("Result", (), {
+            "outcome": CommandOutcome.SENT_UNCONFIRMED,
+            "decision": router.last_decision,
+        })(),
+    )
+
+
+def _note_command_light_mode(router: Any, command: RoutedCommand, result: Any) -> None:
+    """Note scene/static mode intent for an accepted routed command.
+
+    Only a command that actually selected a scene or a static
+    colour moves the mode; brightness/power-only commands keep
+    whatever mode was active.  A failed command never reaches
+    here, so it cannot clear a genuinely active scene.  Cloud
+    writes already note the mode per accepted write in the cloud
+    coordinator; re-noting the same intent here keeps local-route
+    commands (whose expected state carries no effect field)
+    consistent with cloud-route ones.
+    """
+    if getattr(command, "effect", None) is not None:
+        mode = "scene"
+    elif (
+        getattr(command, "rgb", None) is not None
+        or getattr(command, "kelvin", None) is not None
+    ):
+        mode = "static"
+    else:
+        mode = LIGHT_MODE_BY_INSTANCE.get(getattr(command, "instance", None))
+    if mode is None:
+        return
+    outcome = getattr(result, "outcome", None)
+    decision = getattr(result, "decision", None)
+    note_light_mode(
+        router,
+        mode,
+        observed_at=time.time(),
+        source=getattr(decision, "route", Route.CLOUD),
+        expectation=outcome is CommandOutcome.SENT_UNCONFIRMED,
+        confirmed=outcome is CommandOutcome.CONFIRMED_APPLIED,
+        command_generation=router.command_generation or None,
+    )
 
 
 # Re-exported for callers that need the protection window value.
 __all__ = [
+    "COLOR_DOMAIN_BY_INSTANCE",
+    "COLOR_DOMAIN_INSTANCE",
     "CONFIRMED_STATE_PROTECTION_SECONDS",
+    "LIGHT_MODE_BY_INSTANCE",
+    "LIGHT_MODE_INSTANCE",
     "LocalRegistration",
+    "active_color_domain",
+    "active_light_mode",
+    "note_light_mode",
     "ReportToken",
     "RoutingRegistry",
     "async_dispatch_local",

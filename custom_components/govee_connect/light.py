@@ -102,6 +102,7 @@ from .routing import (
     routed_commands_match,
 )
 from .unified_routing import (
+    LIGHT_MODE_INSTANCE,
     async_dispatch_local,
     get_registry,
     local_adapter,
@@ -471,6 +472,32 @@ def _projection_color_mode(
     return None
 
 
+def _merged_light_mode(
+    hass: Any, identity: DeviceIdentity, projection: Mapping[str, Any] | None
+) -> str | None:
+    """Projected scene/static mode, only for a verified merge (V1).
+
+    Without a merged cloud device the retained local entity is
+    the sole truth and a stale projection must not suppress its
+    effect; with one, an accepted static command (either route)
+    supersedes the historical scene presentation.
+    """
+    if not projection:
+        return None
+    registry = peek_registry(hass)
+    if registry is None or registry.merged_cloud_for_local(identity) is None:
+        return None
+    mode = projection.get("light_mode")
+    return mode if mode in ("scene", "static") else None
+
+
+def _projection_mode_expectation(projection: Mapping[str, Any] | None) -> bool:
+    if not projection:
+        return False
+    entry = (projection.get("provenance") or {}).get(LIGHT_MODE_INSTANCE) or {}
+    return bool(entry.get("expectation"))
+
+
 def _subscribe_projection(entity: Any, identity: DeviceIdentity) -> None:
     """Subscribe a retained entity to projection changes (R2)."""
     hass = getattr(entity, "hass", None)
@@ -581,12 +608,33 @@ def _routed_lan_light_class() -> type:
         @property
         def assumed_state(self) -> bool:
             projection = self._projection()
+            if _projection_mode_expectation(projection):
+                return True
             if projection is not None and "power" in projection:
                 entry = (projection.get("provenance") or {}).get(
                     "powerSwitch"
                 ) or {}
                 return bool(entry.get("expectation"))
             return False
+
+        @property
+        def effect(self) -> str | None:
+            # V1: a merged static-mode expectation/report means
+            # the historical scene is no longer active, whatever
+            # the LAN coordinator last inferred; a merged scene
+            # mode presents the projected scene only when this
+            # entity actually offers that effect name.
+            projection = self._projection()
+            mode = _merged_light_mode(
+                getattr(self, "hass", None), self._identity, projection
+            )
+            if mode == "static":
+                return EFFECT_OFF if self._attr_effect_list else None
+            if mode == "scene" and projection is not None:
+                projected = projection.get("effect")
+                if projected and projected in (self._attr_effect_list or []):
+                    return projected
+            return self._attr_effect
 
         async def async_added_to_hass(self) -> None:
             await super().async_added_to_hass()
@@ -944,6 +992,8 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
     @property
     def assumed_state(self) -> bool:
         projection = self._projection()
+        if _projection_mode_expectation(projection):
+            return True
         if projection is not None and "power" in projection:
             entry = (projection.get("provenance") or {}).get(
                 "powerSwitch"
@@ -1023,6 +1073,15 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
                 ),
                 EFFECT_OFF,
             )
+        # V1: merged static mode supersedes the historical scene
+        # presentation (local workspace/saved effects above are
+        # separate local applications and keep priority); merged
+        # scene mode presents the projected scene only when this
+        # entity offers that exact effect name.
+        projection = self._projection()
+        mode = _merged_light_mode(self._hass(), self._identity, projection)
+        if mode == "static":
+            return EFFECT_OFF if self.effect_list else None
         active = next(
             (
                 entry
@@ -1035,6 +1094,10 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
         )
         if active is not None:
             return active.display_label
+        if mode == "scene" and projection is not None:
+            projected = projection.get("effect")
+            if projected and projected in self.effect_list:
+                return projected
         return EFFECT_OFF if self.effect_list else None
 
     @property
@@ -1125,6 +1188,13 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
         is_on = report_values.get("is_on", coordinator.is_on)
         if isinstance(is_on, bool):
             _note("powerSwitch", "is_on", 1 if is_on else 0)
+        # V1: a genuinely reported scene name is scene-mode
+        # evidence for the merged projection (change detection in
+        # note_local_state decides; a re-report does not flip).
+        reported_effect = report_values.get(
+            "effect", getattr(coordinator, "effect", None))
+        if isinstance(reported_effect, str) and reported_effect:
+            _note("effect", "effect", reported_effect)
         brightness = report_values.get(
             "brightness_pct", getattr(coordinator, "brightness_pct", None)
         )

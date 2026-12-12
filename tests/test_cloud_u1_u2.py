@@ -157,14 +157,16 @@ class U1SceneBrightnessTests(CloudU1U2Base):
         with self.assertRaises(Exception) as ctx:
             run(light.async_turn_on(effect="Scene A", brightness=128))
         message = str(ctx.exception)
-        self.assertIn("Partially applied", message)
+        self.assertIn("Partially accepted", message)
+        self.assertIn("accepted/sent", message)
+        self.assertNotIn("applied", message)
         self.assertIn("powerSwitch", message)
         self.assertIn("lightScene", message)
         self.assertIn("brightness failed", message)
         self.assertEqual(writes(session), [
             ("powerSwitch", 1), ("lightScene", 1), ("brightness", 50),
         ])
-        # Applied writes are reflected; the failed one is not faked.
+        # Accepted writes are reflected; the failed one is not faked.
         self.assertEqual(dev.state.get("lightScene"), 1)
         self.assertNotEqual(dev.state.get("brightness"), 50)
 
@@ -474,7 +476,7 @@ class U2ColourDomainTests(CloudU1U2Base):
             "colorRgb": RED, "colorTemperatureK": 4000})
         self.assertIs(light.color_mode, ColorMode.COLOR_TEMP)
 
-    def test_partial_failure_after_ct_keeps_applied_domain(self):
+    def test_partial_failure_after_ct_keeps_accepted_domain(self):
         _h, session, _c, _d, light = self._seeded()
         run(light.async_turn_on(rgb_color=(255, 0, 0)))
         orig_request = session.request
@@ -491,9 +493,9 @@ class U2ColourDomainTests(CloudU1U2Base):
         with self.assertRaises(Exception) as ctx:
             run(light.async_turn_on(
                 color_temp_kelvin=4000, brightness=128))
-        self.assertIn("Partially applied", str(ctx.exception))
+        self.assertIn("Partially accepted", str(ctx.exception))
         self.assertIn("colorTemperatureK", str(ctx.exception))
-        # The CT write was applied, so the domain honestly moved.
+        # The CT write was accepted, so the domain honestly moved.
         self.assertIs(light.color_mode, ColorMode.COLOR_TEMP)
 
     def test_first_write_failure_is_not_partial(self):
@@ -501,7 +503,7 @@ class U2ColourDomainTests(CloudU1U2Base):
         session.control_error = 500
         with self.assertRaises(Exception) as ctx:
             run(light.async_turn_on(effect="Scene A", brightness=128))
-        self.assertNotIn("Partially applied", str(ctx.exception))
+        self.assertNotIn("Partially accepted", str(ctx.exception))
         self.assertEqual(writes(session), [("powerSwitch", 1)])
 
     def test_no_colour_state_deterministic_default(self):

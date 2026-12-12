@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.6.1 beta. Devices that
+**Local first, cloud second.** Version 0.6.2 beta. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -53,7 +53,11 @@ see [docs/SUPPORT.md](docs/SUPPORT.md).
   temperature, scenes/work modes where reported) and generic
   switch/number/select/sensor entities from reported capabilities,
   with rate-limit-aware polling and re-authentication if the key
-  is rejected
+  is rejected. Setting a static colour after a scene stops
+  showing that scene as active (the last scene is kept as
+  history); brightness-only changes keep a scene active, and
+  cloud-accepted state is shown as assumed until a report
+  confirms it
 - Smart plugs incl. H5160/H5161 three-outlet strips (source-derived);
   plug pairing waits for confirmed authentication, credentials are
   stored only in the config entry and never logged (see
