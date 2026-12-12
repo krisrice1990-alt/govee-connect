@@ -58,8 +58,29 @@ _REGISTRY_KEY = "unified_routing"
 
 # A local report contradicting a same-route command expectation only
 # counts as delayed-verification failure once the device had time to
-# settle (the LAN verifier waits ~1s before its status query).
+# settle (the LAN verifier waits ~1s before its status query).  The
+# same window is the legacy fallback for report callers that supply
+# no freshness evidence (S3): an unchanged value contradicting an
+# unconfirmed expectation is only believed once settled, while
+# callers with report-generation/receipt evidence reconcile at once.
 _VERIFICATION_SETTLE_SECONDS = 1.0
+
+
+@dataclass(frozen=True)
+class ReportToken:
+    """Causality token captured when a report is requested (S3).
+
+    A coordinator that issues a status query captures a token first;
+    the reply is then presented with it.  If a command was routed
+    after the token was issued, the reply is causally pre-command
+    and cannot undo that command's expectation, however late it
+    arrives.  Unsolicited reports need no token: their receipt is
+    their evidence.
+    """
+
+    route: Route
+    command_generation: int
+    issued_at: float
 
 
 def classify_local_exception(err: BaseException) -> CommandOutcome:
@@ -86,7 +107,10 @@ def local_adapter(
     execute: Callable[[RoutedCommand], Any],
     *,
     available: Callable[[], bool] | bool = True,
-    supports: Callable[[RoutedCommand], bool] | bool = True,
+    # Required in practice: the default claims nothing, so a
+    # caller must state the exact capability grammar its
+    # executor implements (S1 adapter contract).
+    supports: Callable[[RoutedCommand], bool] | bool = False,
     source_id: Any = None,
 ) -> TransportAdapter:
     """Wrap a local entity/coordinator command callable as an adapter.
@@ -458,6 +482,8 @@ class RoutingRegistry:
                     "confirmed": observation.confirmed,
                     "expectation": observation.expectation,
                     "observed_at": observation.observed_at,
+                    "report_generation": observation.report_generation,
+                    "command_generation": observation.command_generation,
                 }
                 for instance, observation in router.state.items()
             },
@@ -512,6 +538,21 @@ class RoutingRegistry:
                         "State projection subscriber failed", exc_info=True
                     )
 
+    def command_generation(self, identity: DeviceIdentity) -> int:
+        """Current command generation for a device (0 if unknown)."""
+        router = self._router_for_identity(identity)
+        return router.command_generation if router is not None else 0
+
+    def report_token(
+        self, identity: DeviceIdentity, route: Route
+    ) -> ReportToken:
+        """Capture causality evidence before issuing a status query."""
+        return ReportToken(
+            route=route,
+            command_generation=self.command_generation(identity),
+            issued_at=time.time(),
+        )
+
     def note_local_state(
         self,
         identity: DeviceIdentity,
@@ -520,17 +561,33 @@ class RoutingRegistry:
         route: Route,
         confirmed: bool = False,
         observed_at: float | None = None,
+        report_generation: int | None = None,
+        report_stream: Any = None,
+        causal_command_generation: int | None = None,
+        report_token: ReportToken | None = None,
     ) -> dict[str, Any]:
-        """Feed a local device report into the projection.
+        """Feed a genuine local device report into the projection.
 
-        A report contradicting a settled same-route command
-        expectation is delayed-verification failure: it reconciles
-        the projection to the reported truth and feeds route health
-        (R3).  Returns the per-instance merge results.
+        This is the explicit fresh-report path: the caller asserts
+        these values came from a device report (decoded notification,
+        readback, advertisement), so unchanged values still refresh
+        evidence and reconcile cross-route expectations (S3).
+        ``report_generation``/``report_stream`` identify the report
+        in its coordinator's stream -- re-presenting an ingested
+        generation is a cache re-emission and is ignored.
+        ``causal_command_generation``/``report_token`` order the
+        report against routed commands so a delayed pre-command
+        reply stays rejectable.  A report contradicting a settled
+        same-route command expectation is delayed-verification
+        failure and feeds route health (R3).  Returns the
+        per-instance merge results.
         """
         router = self._router_for_identity(identity, create=True)
         assert router is not None
         stamp = time.time() if observed_at is None else observed_at
+        causal = causal_command_generation
+        if causal is None and report_token is not None:
+            causal = report_token.command_generation
         results: dict[str, Any] = {}
         verification_failed = False
         for instance, value in values.items():
@@ -543,6 +600,9 @@ class RoutingRegistry:
                 observed_at=stamp,
                 source=route,
                 confirmed=confirmed,
+                report_generation=report_generation,
+                report_stream=report_stream,
+                command_generation=causal,
             )
             results[instance] = result
             if (
@@ -566,40 +626,117 @@ class RoutingRegistry:
         route: Route,
         last_noted: dict[str, Any],
         confirmed: bool = False,
+        fresh: bool | None = None,
+        report_generation: int | None = None,
+        report_stream: Any = None,
+        received_at: float | None = None,
+        causal_command_generation: int | None = None,
+        report_token: ReportToken | None = None,
     ) -> dict[str, Any]:
-        """Note a coordinator report, de-duplicated against ``last_noted``.
+        """Note a coordinator report with freshness evidence (S3).
 
-        Coordinators re-emit unchanged (possibly stale) state; noting
-        it with a fresh timestamp would overwrite a cloud command
-        expectation and snap the entity back.  A value is noted when
-        it changed since the last report, or when it contradicts a
-        settled same-route expectation (delayed verification).  The
+        Value equality alone no longer decides staleness.  A report
+        is fresh evidence -- noted even when unchanged, refreshing
+        provenance, clearing a matching expectation, or reconciling
+        a contradicting cross-route expectation (BLE after cloud,
+        BLE after LAN) -- when the caller supplies any of: a newer
+        ``report_generation`` in its stream, ``fresh=True``, or
+        ``confirmed=True`` (an ack/readback assertion).  Cached
+        re-emissions do not reconcile: ``fresh=False``, or a report
+        generation already ingested for that instance/stream, is
+        ignored.  A changed value is always new information.
+
+        Legacy callers that supply no evidence keep a conservative
+        fallback: unchanged values are de-duplicated against
+        ``last_noted``, except that an unchanged value contradicting
+        an unconfirmed command expectation (any route) is believed
+        once the expectation has settled -- an unconfirmed target
+        must not stay stuck against repeated local truth, while a
+        cache re-emission inside the settle window cannot snap the
+        entity back.  ``received_at`` is the report receipt time;
+        ``causal_command_generation``/``report_token`` mark a report
+        captured before a command so it remains rejectable.  The
         caller keeps the returned dict for the next report.
         """
-        projection = self.projected_state(identity)
-        instances = projection["instances"] if projection else {}
-        provenance = projection["provenance"] if projection else {}
+        if fresh is False:
+            return last_noted
+        router = self._router_for_identity(identity, create=True)
+        assert router is not None
+        stamp = time.time() if received_at is None else received_at
+        fresh_evidence = (
+            fresh is True or confirmed or report_generation is not None
+        )
         to_note: dict[str, Any] = {}
         for instance, value in values.items():
             if value is None:
                 continue
-            if instance not in last_noted or last_noted[instance] != value:
+            if report_generation is not None and router.report_generation_seen(
+                route, instance, report_generation, report_stream
+            ):
+                continue  # cached re-emission of an ingested report
+            changed = (
+                instance not in last_noted or last_noted[instance] != value
+            )
+            if changed or fresh_evidence:
                 to_note[instance] = value
-            elif instances.get(instance) != value:
-                entry = provenance.get(instance) or {}
-                if (
-                    entry.get("expectation")
-                    and entry.get("source") == route.value
-                    and time.time() - float(entry.get("observed_at") or 0)
-                    >= _VERIFICATION_SETTLE_SECONDS
-                ):
-                    to_note[instance] = value
+                continue
+            current = router.state.get(instance)
+            if (
+                current is not None
+                and current.expectation
+                and current.value != value
+                and stamp - current.observed_at
+                >= _VERIFICATION_SETTLE_SECONDS
+            ):
+                to_note[instance] = value
         if to_note:
             self.note_local_state(
-                identity, to_note, route=route, confirmed=confirmed
+                identity,
+                to_note,
+                route=route,
+                confirmed=confirmed,
+                observed_at=stamp,
+                report_generation=report_generation,
+                report_stream=report_stream,
+                causal_command_generation=causal_command_generation,
+                report_token=report_token,
             )
             last_noted.update(to_note)
         return last_noted
+
+    def note_local_unknown(
+        self,
+        identity: DeviceIdentity,
+        instances: Any,
+        *,
+        route: Route,
+        report_generation: int | None = None,
+        report_stream: Any = None,
+        received_at: float | None = None,
+        causal_command_generation: int | None = None,
+    ) -> list[str]:
+        """Mark instances unknown on fresh uncertain-outcome evidence.
+
+        Clears stuck expectations (S2) so entities show unknown
+        rather than an old target; duplicate-generation or
+        pre-command evidence cannot clear newer state.  Returns the
+        instances actually cleared.
+        """
+        router = self._router_for_identity(identity, create=True)
+        assert router is not None
+        stamp = time.time() if received_at is None else received_at
+        cleared = []
+        for instance in instances:
+            if router.clear_state(
+                instance,
+                observed_at=stamp,
+                source=route,
+                report_generation=report_generation,
+                report_stream=report_stream,
+                command_generation=causal_command_generation,
+            ):
+                cleared.append(instance)
+        return cleared
 
     # -- Cloud only enforcement for secondary controls (R4 boundary) ----------
     def enforce_not_cloud_only(
@@ -700,14 +837,89 @@ def note_local_state(
     route: Route,
     confirmed: bool = False,
     observed_at: float | None = None,
+    report_generation: int | None = None,
+    report_stream: Any = None,
+    causal_command_generation: int | None = None,
+    report_token: ReportToken | None = None,
 ) -> None:
-    """Feed a local report into the projection (no-op without hass)."""
+    """Feed a genuine local report into the projection.
+
+    No-op without hass.  See RoutingRegistry.note_local_state for
+    the generation/causality evidence contract (S3).
+    """
     if hass is None or not isinstance(getattr(hass, "data", None), dict):
         return
     get_registry(hass).note_local_state(
         identity, values, route=route, confirmed=confirmed,
-        observed_at=observed_at,
+        observed_at=observed_at, report_generation=report_generation,
+        report_stream=report_stream,
+        causal_command_generation=causal_command_generation,
+        report_token=report_token,
     )
+
+
+def note_local_report(
+    hass: Any,
+    identity: DeviceIdentity,
+    values: Mapping[str, Any],
+    *,
+    route: Route,
+    last_noted: dict[str, Any],
+    confirmed: bool = False,
+    fresh: bool | None = None,
+    report_generation: int | None = None,
+    report_stream: Any = None,
+    received_at: float | None = None,
+    causal_command_generation: int | None = None,
+    report_token: ReportToken | None = None,
+) -> dict[str, Any]:
+    """Note a coordinator report with freshness evidence (S3).
+
+    See RoutingRegistry.note_local_report.  Without hass the
+    caller's ``last_noted`` is returned unchanged.
+    """
+    if hass is None or not isinstance(getattr(hass, "data", None), dict):
+        return last_noted
+    return get_registry(hass).note_local_report(
+        identity, values, route=route, last_noted=last_noted,
+        confirmed=confirmed, fresh=fresh,
+        report_generation=report_generation,
+        report_stream=report_stream, received_at=received_at,
+        causal_command_generation=causal_command_generation,
+        report_token=report_token,
+    )
+
+
+def note_local_unknown(
+    hass: Any,
+    identity: DeviceIdentity,
+    instances: Any,
+    *,
+    route: Route,
+    report_generation: int | None = None,
+    report_stream: Any = None,
+    received_at: float | None = None,
+    causal_command_generation: int | None = None,
+) -> None:
+    """Mark instances unknown on uncertain-outcome evidence (S2)."""
+    if hass is None or not isinstance(getattr(hass, "data", None), dict):
+        return
+    get_registry(hass).note_local_unknown(
+        identity, instances, route=route,
+        report_generation=report_generation,
+        report_stream=report_stream, received_at=received_at,
+        causal_command_generation=causal_command_generation,
+    )
+
+
+def report_token(
+    hass: Any, identity: DeviceIdentity, route: Route
+) -> ReportToken | None:
+    """Capture a causality token before a status query (S3)."""
+    registry = peek_registry(hass)
+    if registry is None:
+        return None
+    return registry.report_token(identity, route)
 
 
 def cloud_adapter(coordinator: Any, device: Any) -> TransportAdapter:
@@ -721,6 +933,7 @@ def cloud_adapter(coordinator: Any, device: Any) -> TransportAdapter:
         execute=_execute,
         available=lambda: getattr(device, "online", None) is not False,
         supports=lambda command: coordinator.cloud_supports(device, command),
+        source_id=("cloud", str(getattr(device, "device", ""))),
     )
 
 
@@ -789,6 +1002,7 @@ async def async_dispatch_local(
 __all__ = [
     "CONFIRMED_STATE_PROTECTION_SECONDS",
     "LocalRegistration",
+    "ReportToken",
     "RoutingRegistry",
     "async_dispatch_local",
     "classify_local_exception",
@@ -796,8 +1010,11 @@ __all__ = [
     "enforce_not_cloud_only",
     "get_registry",
     "local_adapter",
+    "note_local_report",
     "note_local_state",
+    "note_local_unknown",
     "peek_registry",
     "projected_state",
+    "report_token",
     "subscribe_state",
 ]

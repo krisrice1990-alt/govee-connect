@@ -12,6 +12,7 @@ Nothing here is hardware-proven: frames are APK serializer layouts.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from bleak.exc import BleakError
@@ -27,6 +28,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from .appliance_coordinator import (
+    FAN_SPEED_MODELS,
     GoveeApplianceCoordinator,
     appliance_features,
     controllable_modes,
@@ -36,11 +38,13 @@ from .appliance_family_protocol import InsufficientEvidenceError
 from .const import DOMAIN
 from .routing import (
     CommandKind,
+    CommandOutcome,
     DeviceIdentity,
     Operation,
     Route,
     RouteCommandError,
     RoutedCommand,
+    routed_commands_match,
 )
 from .unified_routing import (
     async_dispatch_local,
@@ -61,13 +65,38 @@ async def _dispatch(entity: Any, command: RoutedCommand, local_fn: Any) -> bool:
 
     Returns False when the caller should run its direct local path.
     Unsafe kinds (appliance start, heating, timer) are never resent
-    via cloud after an uncertain local outcome.
+    via cloud after an uncertain local outcome.  The caller adapter
+    claims only the exact captured command -- same operation, kind,
+    instance and value, validated against the entity's own
+    capability grammar -- and its executor re-validates before
+    ``local_fn`` so a mismatched command fails definitely-not-sent
+    with zero writes instead of sending the captured closure's
+    action under another command's expectation.
     """
     coordinator = entity.coordinator
+    captured = command
+    entity_supports = getattr(entity, "_routed_command_supported", None)
+
+    def _supports(candidate: RoutedCommand) -> bool:
+        if not routed_commands_match(candidate, captured):
+            return False
+        return entity_supports is None or bool(entity_supports(candidate))
+
+    async def _execute(candidate: RoutedCommand) -> Any:
+        if not _supports(candidate):
+            raise RouteCommandError(
+                CommandOutcome.DEFINITELY_NOT_SENT,
+                "Appliance control adapter does not implement "
+                f"operation {getattr(candidate.operation, 'name', None)!r} "
+                f"for instance {candidate.instance!r}",
+            )
+        return await local_fn()
+
     adapter = local_adapter(
         Route.BLUETOOTH,
-        lambda _command: local_fn(),
+        _execute,
         available=lambda: bool(getattr(coordinator, "last_update_success", True)),
+        supports=_supports,
         source_id=getattr(entity, "_adapter_source_id", None),
     )
     try:
@@ -97,10 +126,14 @@ class _ProjectionMixin:
     The retained local entity shows cloud-command expectations and
     later cloud polls from the projection, not only its coordinator's
     local state.  Coordinator reports are fed back into the
-    projection (de-duplicated, so stale re-emissions cannot snap the
-    entity back), and an executable capability-qualified adapter for
-    this feature is registered under the device identity (R5).
-    Entity IDs are untouched.
+    projection with the family-report generation/receipt/causality
+    the coordinator stamped when it decoded the frame (S3): a fresh
+    unchanged setting reconciles a cross-route expectation, while a
+    cached snapshot re-emission (same generation, or a frame that
+    never carried this instance) cannot snap the entity back.  An
+    executable capability-qualified adapter for this feature is
+    registered under the device identity (R5).  Entity IDs are
+    untouched.
     """
 
     _projection_instance: str = ""
@@ -135,11 +168,69 @@ class _ProjectionMixin:
     async def _execute_routed(self, command: RoutedCommand) -> None:
         raise NotImplementedError
 
+    def _value_supported(self, value: Any) -> bool:
+        """Whether this feature's executor can send ``value`` exactly."""
+        raise NotImplementedError
+
+    def _expected_kind(self, value: Any) -> CommandKind:
+        """Safety kind this feature's command must carry for ``value``."""
+        raise NotImplementedError
+
+    def _routed_command_supported(self, command: RoutedCommand) -> bool:
+        """Exact capability contract for this feature's adapter.
+
+        Operation, safety kind and instance must be this feature's
+        own, the value must be one the executor can send exactly
+        (select option / number range+step / switch 0-1), and no
+        semantic or confirmed-state field the executor would ignore
+        may ride along -- otherwise the router could record an
+        expectation for an action nobody performed.
+        """
+        if getattr(command.operation, "name", None) != self._projection_operation:
+            return False
+        if command.instance != self._projection_instance:
+            return False
+        if any(
+            field is not None
+            for field in (
+                command.power,
+                command.brightness_pct,
+                command.rgb,
+                command.kelvin,
+                command.effect,
+            )
+        ):
+            return False
+        if not self._value_supported(command.value):
+            return False
+        if getattr(command.operation, "kind", None) is not self._expected_kind(
+            command.value
+        ):
+            return False
+        try:
+            confirmed = dict(command.confirmed_state or {})
+        except (TypeError, ValueError):
+            return False
+        return all(
+            instance == self._projection_instance
+            and type(value) is type(command.value)
+            and value == command.value
+            for instance, value in confirmed.items()
+        )
+
+    def _require_routed_command(self, command: RoutedCommand) -> None:
+        """Executor guard: refuse unsupported commands, zero writes."""
+        if not self._routed_command_supported(command):
+            raise RouteCommandError(
+                CommandOutcome.DEFINITELY_NOT_SENT,
+                "Appliance control adapter does not implement "
+                f"operation {getattr(command.operation, 'name', None)!r} "
+                f"for instance {command.instance!r}",
+            )
+
     def _note_local_report(self) -> None:
         hass = self._hass()
-        if hass is None or not getattr(
-            self.coordinator, "last_update_success", True
-        ):
+        if hass is None:
             return
         registry = peek_registry(hass)
         if registry is None:
@@ -149,11 +240,40 @@ class _ProjectionMixin:
             return
         if not hasattr(self, "_last_noted_local"):
             self._last_noted_local = {}
+        coordinator = self.coordinator
+        snapshot = getattr(coordinator, "data", None)
+        if not isinstance(snapshot, dict):
+            snapshot = {}
+
+        def _field(name: str, default: Any = None) -> Any:
+            if name in snapshot:
+                return snapshot[name]
+            return getattr(coordinator, name, default)
+
+        generation = _field("family_report_generation", 0) or 0
+        instances = _field("family_report_instances", ()) or ()
+        # Fresh evidence only when the latest decoded family frame
+        # actually carried this instance.  Otherwise this is a
+        # snapshot publication (optimistic write, unrelated frame,
+        # poll timeout): a changed value is still noted, an
+        # unchanged cached value is not refreshed as fresh.
+        fresh = bool(
+            generation and self._projection_instance in instances
+        )
         registry.note_local_report(
-            _identity(self.coordinator),
+            _identity(coordinator),
             {self._projection_instance: value},
             route=Route.BLUETOOTH,
             last_noted=self._last_noted_local,
+            report_generation=generation if fresh else None,
+            report_stream=getattr(
+                coordinator, "report_stream_id",
+                ("appliance", getattr(coordinator, "address", "")),
+            ),
+            received_at=_field("family_report_received_at") if fresh else None,
+            causal_command_generation=(
+                _field("family_report_causal_generation") if fresh else None
+            ),
         )
 
     def _handle_coordinator_update(self) -> None:
@@ -189,9 +309,7 @@ class _ProjectionMixin:
             available=lambda: bool(
                 getattr(self.coordinator, "last_update_success", True)
             ),
-            supports=lambda command: (
-                command.operation.name == self._projection_operation
-            ),
+            supports=self._routed_command_supported,
             source_id=self._adapter_source_id,
         )
         registry = get_registry(hass)
@@ -241,7 +359,14 @@ class GoveeApplianceModeSelect(
             return state.mode
         return None
 
+    def _value_supported(self, value: Any) -> bool:
+        return isinstance(value, str) and value in self._attr_options
+
+    def _expected_kind(self, value: Any) -> CommandKind:
+        return CommandKind.APPLIANCE_START
+
     async def _execute_routed(self, command: RoutedCommand) -> None:
+        self._require_routed_command(command)
         await self.coordinator.async_set_mode(str(command.value))
 
     @property
@@ -322,7 +447,40 @@ class GoveeApplianceNumber(
         )
         self._projection_operation = f"appliance_number_{key}"
 
+    def _value_supported(self, value: Any) -> bool:
+        if type(value) not in (int, float) or not math.isfinite(value):
+            return False
+        if not self._attr_native_min_value <= value <= self._attr_native_max_value:
+            return False
+        # The local executor truncates to int for step-1 keys, so a
+        # fractional value would send a different number than the
+        # expectation records; only on-step values are supported.
+        steps = (value - self._attr_native_min_value) / self._attr_native_step
+        if not math.isclose(steps, round(steps), rel_tol=0.0, abs_tol=1e-9):
+            return False
+        if self._key == "gear" and getattr(
+            self.coordinator, "model", None
+        ) in FAN_SPEED_MODELS:
+            # The fan-speed executor clamps gear to 1..12; claiming
+            # a value outside that would record an expectation for
+            # a different gear than the one sent.
+            return 1 <= value <= 12
+        return True
+
+    def _expected_kind(self, value: Any) -> CommandKind:
+        if self._key in {
+            "timer_hour",
+            "timer_minute",
+            "delay_minutes",
+            "keep_warm_minutes",
+        }:
+            return CommandKind.TIMER
+        if self._key in {"constant_temperature", "kettle_temperature"}:
+            return CommandKind.HEATING
+        return CommandKind.ABSOLUTE
+
     async def _execute_routed(self, command: RoutedCommand) -> None:
+        self._require_routed_command(command)
         await self._set_local(float(command.value))
 
     def _local_value(self) -> float | None:
@@ -470,7 +628,18 @@ class GoveeApplianceControlSwitch(
         if key == "child_lock":
             self._attr_entity_category = EntityCategory.CONFIG
 
+    def _value_supported(self, value: Any) -> bool:
+        return type(value) is int and value in (0, 1)
+
+    def _expected_kind(self, value: Any) -> CommandKind:
+        if value == 1 and self._key in {"timer", "delay_start", "keep_warm"}:
+            return CommandKind.TIMER
+        if value == 1 and self._key == "constant_temperature":
+            return CommandKind.HEATING
+        return CommandKind.ABSOLUTE
+
     async def _execute_routed(self, command: RoutedCommand) -> None:
+        self._require_routed_command(command)
         await self._set_local(bool(command.value))
 
     def _local_value(self) -> int | None:

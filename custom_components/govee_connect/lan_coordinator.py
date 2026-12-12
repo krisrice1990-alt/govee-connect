@@ -12,6 +12,7 @@ import base64
 from datetime import UTC, datetime, timedelta
 import logging
 import time
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from govee_local_api import GoveeController, GoveeDevice
@@ -198,6 +199,30 @@ class GoveeLANCoordinator(GoveeCoordinator):
         # "brightness" (device percent), "rgb", "kelvin" - until a settled
         # devStatus confirms it (see _on_device_update).
         self._expected: dict[str, Any] = {}
+        # Report freshness evidence (S3): generation increments
+        # only when a devStatus report is actually applied, never
+        # on a cached snapshot re-emission (liveness, segment
+        # write), so the light entity can present it to
+        # note_local_report and an unchanged fresh report
+        # reconciles a cross-route expectation while a cache
+        # re-emission does not.
+        self.report_generation = 0
+        self.report_received_at: float | None = None
+        self.report_stream_id = f"lan:{unique_id}:{uuid.uuid4().hex}"
+        # Values exactly as the last applied devStatus reported
+        # them, frozen at decode time so a later optimistic write
+        # mutating is_on/brightness/colour cannot be re-presented
+        # under this report's generation as fresh evidence.
+        self.report_values: dict[str, Any] = {}
+        # Causality token captured before an explicit status query
+        # (S3): the reply is stamped with it, so a reply to a query
+        # issued before a routed command stays rejectable as
+        # pre-command however late it arrives.  Consumed by the
+        # first applied report; expires so a much later unsolicited
+        # report is not stamped with stale causality.
+        self.report_token: Any = None
+        self._pending_report_token: Any = None
+        self._pending_report_token_expires = 0.0
         self._settled_at = 0.0
         self._verify_retries = 0
         self._cancel_verify: CALLBACK_TYPE | None = None
@@ -510,9 +535,37 @@ class GoveeLANCoordinator(GoveeCoordinator):
                 await result
             self._last_send = time.monotonic()
 
+    def _capture_report_token(self) -> None:
+        """Capture command causality before issuing a status query."""
+        from .routing import DeviceIdentity, Route
+        from .unified_routing import peek_registry
+
+        registry = peek_registry(getattr(self, "hass", None))
+        self._pending_report_token = (
+            registry.report_token(
+                DeviceIdentity(
+                    source="lan",
+                    identifier=self._unique_id,
+                    verified_id=self._unique_id,
+                    sku=self.sku,
+                ),
+                Route.LAN,
+            )
+            if registry is not None
+            else None
+        )
+        # The shared controller also polls on its interval; a reply
+        # solicited after this capture is causally at/after it
+        # either way, but an unsolicited report long afterwards is
+        # not, so the pending token expires.
+        self._pending_report_token_expires = (
+            time.monotonic() + LAN_LIVENESS_CHECK_INTERVAL + LAN_VERIFY_EXPIRY
+        )
+
     def _send_status_query(self) -> None:
         """Ask the bound device for a devStatus now (answer: _on_device_update)."""
         if self.device is not None:
+            self._capture_report_token()
             self._send_raw(DevStatusMessage())
 
     @callback
@@ -611,6 +664,13 @@ class GoveeLANCoordinator(GoveeCoordinator):
             if became_available:
                 self.async_set_updated_data(self._state_snapshot())
             return
+        self.report_generation += 1
+        self.report_received_at = time.time()
+        if time.monotonic() <= self._pending_report_token_expires:
+            self.report_token = self._pending_report_token
+        else:
+            self.report_token = None
+        self._pending_report_token = None
         self.is_on = device.on
         self.brightness_raw = device.brightness
         # devStatus has no per-segment state, and after a segment write it
@@ -629,6 +689,20 @@ class GoveeLANCoordinator(GoveeCoordinator):
                 self.segment_colors = [device.rgb_color] * self._segment_count
             self.rgb_color = device.rgb_color
             self.color_temp_kelvin = None
+        # Freeze the reported values under this generation (see
+        # __init__): the light entity presents exactly these, with
+        # the generation/stream/receipt/token stamps, so an
+        # unchanged fresh report reconciles a cross-route
+        # expectation immediately and a cache re-emission does not.
+        values: dict[str, Any] = {"powerSwitch": 1 if self.is_on else 0}
+        if self.brightness_raw:
+            values["brightness"] = int(self.brightness_raw)
+        if self.color_temp_kelvin:
+            values["colorTemperatureK"] = int(self.color_temp_kelvin)
+        elif self.rgb_color is not None:
+            red, green, blue = self.rgb_color
+            values["colorRgb"] = (red << 16) | (green << 8) | blue
+        self.report_values = values
         self.async_set_updated_data(self._state_snapshot())
 
     @callback
@@ -663,6 +737,15 @@ class GoveeLANCoordinator(GoveeCoordinator):
 
     def _state_snapshot(self) -> dict[str, Any]:
         return {
+            "report_generation": self.report_generation,
+            "report_received_at": self.report_received_at,
+            "report_stream_id": self.report_stream_id,
+            "report_values": dict(self.report_values),
+            "report_causal_generation": (
+                self.report_token.command_generation
+                if self.report_token is not None
+                else None
+            ),
             "is_on": self.is_on,
             "brightness_raw": self.brightness_raw,
             "rgb_color": self.rgb_color,

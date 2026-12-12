@@ -395,13 +395,17 @@ class R2ProjectedSwitchTests(unittest.TestCase):
         self.assertIs(entity.is_on, False)  # power unknown -> fallback
 
     def test_plug_outlet0_projection_outlet1_local_total_off(self):
+        # S2 per-outlet identity: whole-device projected power must
+        # not invent an individual outlet's state (outlet 0
+        # included); per-outlet local state decides each outlet,
+        # and aggregate off derives only the total.
         coord = FakeCoordinator(FakeHass(), model="H5089")
         coord.data = {"plug_switch_states": (False, True)}
         coord.is_on = False
         outlet0 = switch_mod.GoveePlugSwitch(coord, 0)
         outlet1 = switch_mod.GoveePlugSwitch(coord, 1)
         total = switch_mod.GoveePlugTotalSwitch(coord)
-        self.assertIs(outlet0.is_on, True)
+        self.assertIs(outlet0.is_on, False)  # local per-outlet state
         self.assertIs(outlet1.is_on, True)  # local per-outlet state
         self.projected = {"power": False}
         self.assertIs(outlet0.is_on, False)

@@ -789,7 +789,7 @@ class OutcomeMatrixTests(unittest.TestCase):
                 raise error
             return outcome
 
-        return R.TransportAdapter(route=route, execute=execute)
+        return R.TransportAdapter(route=route, execute=execute, supports=True)
 
     def test_four_outcomes(self):
         command = R.RoutedCommand(
@@ -1214,7 +1214,7 @@ class HonestOutcomeTests(unittest.TestCase):
         async def no_ack(command):
             pass
 
-        adapter = unified.local_adapter(Route.LAN, no_ack)
+        adapter = unified.local_adapter(Route.LAN, no_ack, supports=True)
         outcome = run(adapter.execute(
             R.RoutedCommand(R.Operation("power"), power=True)
         ))
@@ -1227,7 +1227,7 @@ class HonestOutcomeTests(unittest.TestCase):
         router = R.UnifiedDeviceRouter(key="t")
         result = run(router.async_execute(
             R.RoutedCommand(R.Operation("power"), power=True),
-            [unified.local_adapter(Route.LAN, acked)],
+            [unified.local_adapter(Route.LAN, acked, supports=True)],
         ))
         self.assertIs(result.outcome, Outcome.CONFIRMED_APPLIED)
         provenance = router.diagnostics()["state_provenance"]["powerSwitch"]
@@ -1243,7 +1243,7 @@ class HonestOutcomeTests(unittest.TestCase):
         router = R.UnifiedDeviceRouter(key="t")
         result = run(router.async_execute(
             R.RoutedCommand(R.Operation("power"), power=True),
-            [unified.local_adapter(Route.LAN, no_ack)],
+            [unified.local_adapter(Route.LAN, no_ack, supports=True)],
         ))
         self.assertIs(result.outcome, Outcome.SENT_UNCONFIRMED)
         provenance = router.diagnostics()["state_provenance"]["powerSwitch"]
@@ -1330,12 +1330,12 @@ class MultipleLocalPathTests(unittest.TestCase):
 
         registry.register_local_adapter(
             ble_identity,
-            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1"),
+            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1", supports=True),
         )
         routed = run(unified.async_dispatch_local(
             hass, lan_identity,
             R.RoutedCommand(R.Operation("power"), power=True),
-            unified.local_adapter(Route.LAN, lan_fail, source_id="lan-1"),
+            unified.local_adapter(Route.LAN, lan_fail, source_id="lan-1", supports=True),
         ))
         self.assertTrue(routed)
         self.assertEqual(calls, ["lan", "ble"])
@@ -1406,12 +1406,12 @@ class MultipleLocalPathTests(unittest.TestCase):
 
         registry.register_local_adapter(
             ble_identity,
-            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1"),
+            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1", supports=True),
         )
         routed = run(unified.async_dispatch_local(
             hass, lan_identity,
             R.RoutedCommand(R.Operation("power"), power=True),
-            unified.local_adapter(Route.LAN, lan_fail, source_id="lan-1"),
+            unified.local_adapter(Route.LAN, lan_fail, source_id="lan-1", supports=True),
         ))
         self.assertTrue(routed)
         self.assertEqual(calls, ["lan", "ble"])
@@ -1436,7 +1436,7 @@ class MultipleLocalPathTests(unittest.TestCase):
 
         registry.register_local_adapter(
             ble_identity,
-            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1"),
+            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1", supports=True),
         )
 
         async def lan_ok(command):
@@ -1445,7 +1445,7 @@ class MultipleLocalPathTests(unittest.TestCase):
         routed = run(unified.async_dispatch_local(
             hass, lan_identity,
             R.RoutedCommand(R.Operation("power"), power=True),
-            unified.local_adapter(Route.LAN, lan_ok, source_id="lan-1"),
+            unified.local_adapter(Route.LAN, lan_ok, source_id="lan-1", supports=True),
         ))
         self.assertFalse(routed)  # caller runs its direct local path
         self.assertEqual(calls, [])
@@ -1466,7 +1466,7 @@ class MultipleLocalPathTests(unittest.TestCase):
 
         registry.register_local_adapter(
             ble_identity,
-            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1"),
+            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1", supports=True),
         )
         with self.assertRaises(R.RouteCommandError) as ctx:
             run(unified.async_dispatch_local(
@@ -1476,7 +1476,7 @@ class MultipleLocalPathTests(unittest.TestCase):
                     power=True,
                 ),
                 unified.local_adapter(
-                    Route.LAN, lan_uncertain, source_id="lan-1"
+                    Route.LAN, lan_uncertain, source_id="lan-1", supports=True
                 ),
             ))
         self.assertIs(ctx.exception.outcome, Outcome.UNCERTAIN)
@@ -1499,12 +1499,12 @@ class MultipleLocalPathTests(unittest.TestCase):
 
         registry.register_local_adapter(
             ble_identity,
-            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1"),
+            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1", supports=True),
         )
         routed = run(unified.async_dispatch_local(
             hass, lan_identity,
             R.RoutedCommand(R.Operation("power"), power=False),
-            unified.local_adapter(Route.LAN, lan_uncertain, source_id="lan-1"),
+            unified.local_adapter(Route.LAN, lan_uncertain, source_id="lan-1", supports=True),
         ))
         self.assertTrue(routed)
         self.assertEqual(calls, ["lan", "ble"])
@@ -1588,10 +1588,10 @@ class PreSendClassificationTests(unittest.TestCase):
                         ),
                         [
                             unified.local_adapter(
-                                Route.BLUETOOTH, write_then_raise
+                                Route.BLUETOOTH, write_then_raise, supports=True
                             ),
                             R.TransportAdapter(
-                                route=Route.CLOUD, execute=cloud_ok
+                                route=Route.CLOUD, execute=cloud_ok, supports=True
                             ),
                         ],
                     ))
@@ -1618,8 +1618,8 @@ class PreSendClassificationTests(unittest.TestCase):
                 power=True,
             ),
             [
-                unified.local_adapter(Route.BLUETOOTH, refused),
-                R.TransportAdapter(route=Route.CLOUD, execute=cloud_ok),
+                unified.local_adapter(Route.BLUETOOTH, refused, supports=True),
+                R.TransportAdapter(route=Route.CLOUD, execute=cloud_ok, supports=True),
             ],
         ))
         self.assertIs(result.decision.route, Route.CLOUD)

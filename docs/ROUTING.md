@@ -202,3 +202,15 @@ Labelled remainder — **not** implemented yet, and not claimed:
 - Exception type or message text never proves a command was not
   sent; only typed pre-send failures allow fallback of unsafe
   commands.
+
+## 0.5.2 correctness fixes
+
+- Every transport adapter states exactly which commands it can
+  send. A command outside that grammar is rejected before any
+  write; it is never turned into a different action.
+- Appliance and plug power reports feed the common state
+  projection, per outlet where outlets exist. A cloud target no
+  longer stays stuck after local state recovers.
+- Fresh local reports count even when the value is unchanged.
+  Cached re-emissions and replies to queries sent before a
+  command do not overwrite newer state.

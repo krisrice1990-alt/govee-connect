@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.5.1 beta. Devices that
+**Local first, cloud second.** Version 0.5.2 beta. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -85,7 +85,7 @@ see [docs/SUPPORT.md](docs/SUPPORT.md).
   fallback reason per device
 - Any promise that a specific model is hardware-proven. Support is
   per model and per transport, and the matrix is still being built
-  from real-device reports. Nothing in 0.5.1 — unified routing,
+  from real-device reports. Nothing in 0.5.2 — unified routing,
   the community ports, the plug strips — has been proven on real
   hardware by this project yet; it is unit-tested offline with
   fake transports. Owners with real hardware: please follow

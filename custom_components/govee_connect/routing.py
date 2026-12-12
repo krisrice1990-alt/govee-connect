@@ -66,6 +66,7 @@ __all__ = [
     "RouteCommandError",
     "RouteSelector",
     "RoutedCommand",
+    "routed_commands_match",
     "StateObservation",
     "TransportAdapter",
     "UnifiedDeviceRouter",
@@ -327,14 +328,35 @@ class RouteSelector:
         now: float = 0.0,
     ) -> RouteDecision:
         pref = parse_preference(preference)
-        by_route: dict[Route, RouteCandidate] = {}
+        # Several capability-qualified adapters may share one route
+        # (LAN light + Bluetooth sub-light/number/select, R5): the
+        # route is eligible when *any* same-route candidate supports
+        # the operation and is available, regardless of candidate
+        # order.  Collapsing by overwriting would let a correctly
+        # non-supporting adapter (e.g. the generic BLE light) hide a
+        # supporting one (the sub-light caller) on the same route.
+        grouped: dict[Route, list[RouteCandidate]] = {}
         for candidate in candidates:
-            # Selector-owned backoff overrides a stale caller snapshot.
-            backoff = max(candidate.backoff_until, self.backoff_until(candidate.route))
-            by_route[candidate.route] = RouteCandidate(
-                route=candidate.route,
-                available=candidate.available,
-                supports_operation=candidate.supports_operation,
+            grouped.setdefault(candidate.route, []).append(candidate)
+        by_route: dict[Route, RouteCandidate] = {}
+        for route, group in grouped.items():
+            supporting = [c for c in group if c.supports_operation]
+            available_supporting = [c for c in supporting if c.available]
+            selector_backoff = self.backoff_until(route)
+            if available_supporting:
+                # Earliest usable candidate wins; selector-owned
+                # backoff overrides a stale caller snapshot for
+                # every candidate on the route.
+                backoff = min(
+                    max(c.backoff_until, selector_backoff)
+                    for c in available_supporting
+                )
+            else:
+                backoff = selector_backoff
+            by_route[route] = RouteCandidate(
+                route=route,
+                available=bool(available_supporting),
+                supports_operation=bool(supporting),
                 backoff_until=backoff,
             )
 
@@ -603,6 +625,21 @@ class StateObservation:
     # of what the device reported.  Expectations are shown in the
     # state projection labelled as such (R2/R3).
     expectation: bool = False
+    # Generation of the report stream that produced this observation
+    # (S3): a coordinator increments it only when a genuine device
+    # report is decoded, never when cached state is re-emitted, so an
+    # unchanged value with a newer generation is fresh evidence and
+    # the same generation re-presented is a cache re-emission.
+    # ``None`` means the caller supplied no generation evidence.
+    report_generation: int | None = None
+    # Command causality (S3): for an expectation/confirmed command
+    # result, the generation of that command; for a report, the
+    # command generation that was current when the report was
+    # captured/requested.  A report whose causal generation predates
+    # an expectation's command generation is a delayed pre-command
+    # reply and must not undo the expectation, however late it
+    # arrives.  ``None`` means causality was not supplied.
+    command_generation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -632,10 +669,44 @@ def merge_state(
     replaces older state (labelled unconfirmed) but never newer
     state.  A local report contradicting an expectation is device
     truth (delayed verification) and wins by timestamp.
+
+    Command generations (S3) decide causality when wall-clock
+    timestamps cannot: a report captured before a command (its
+    causal generation predates the expectation's) is rejectable as a
+    delayed pre-command reply even if it arrives afterwards, while a
+    fresh report captured at/after the command reconciles the
+    expectation -- matching it (clearing the expectation) or
+    contradicting it (device truth) -- even at an equal timestamp.
     """
     if current is None:
         return MergeResult(incoming, True, "No prior state")
     if incoming.expectation:
+        if (
+            not current.expectation
+            and incoming.command_generation is not None
+            and current.command_generation == incoming.command_generation
+            and current.source is incoming.source
+        ):
+            # A report received during this very command (readback
+            # disagreement, ack) is verification evidence; the
+            # expectation recorded when the command returns must
+            # not overwrite it with the unconfirmed target.
+            return MergeResult(
+                current, False,
+                "Report received during the command already "
+                "reconciled this state",
+            )
+        if (
+            incoming.command_generation is not None
+            and current.command_generation is not None
+            and incoming.command_generation < current.command_generation
+            and (current.expectation or current.confirmed)
+        ):
+            return MergeResult(
+                current, False,
+                "Stale command expectation from an earlier command "
+                "generation ignored",
+            )
         if incoming.observed_at >= current.observed_at:
             return MergeResult(
                 incoming, True,
@@ -644,6 +715,27 @@ def merge_state(
         return MergeResult(
             current, False, "Stale command expectation ignored"
         )
+    if current.expectation and incoming.command_generation is not None \
+            and current.command_generation is not None:
+        if incoming.command_generation < current.command_generation:
+            return MergeResult(
+                current, False,
+                "Delayed pre-command report ignored; it was captured "
+                "before the command it would contradict",
+            )
+        if (incoming.source.is_local or incoming.confirmed) \
+                and incoming.observed_at >= current.observed_at:
+            # Fresh evidence captured at/after the command: device
+            # truth reconciles the unconfirmed expectation in either
+            # direction, without waiting for a settling delay and
+            # regardless of which route sent the command (S3).  An
+            # older receipt timestamp still loses: it may predate
+            # the device applying the command.
+            return MergeResult(
+                incoming, True,
+                "Fresh report at/after the command generation "
+                "reconciles the expectation",
+            )
     if (
         confirmed_protection_seconds > 0
         and incoming.source is Route.CLOUD
@@ -672,7 +764,20 @@ def merge_state(
             f"{current.source.label} state kept",
         )
     # Same timestamp: confirmed beats unconfirmed, local confirmed beats
-    # cloud; otherwise keep current so equal data cannot flap.
+    # cloud; otherwise keep current so equal data cannot flap.  A fresh
+    # local report (new report generation) still beats an unconfirmed
+    # cloud observation at equal time: it is newer evidence, not a
+    # cache re-emission (S3).
+    if (
+        incoming.report_generation is not None
+        and incoming.source.is_local
+        and current.source is Route.CLOUD
+        and not current.confirmed
+        and not current.expectation
+    ):
+        return MergeResult(
+            incoming, True, "Fresh local report replaces cloud observation"
+        )
     if incoming.confirmed and not current.confirmed:
         return MergeResult(incoming, True, "Confirmed state replaces unconfirmed")
     if (
@@ -1030,6 +1135,60 @@ class RoutedCommand:
         return state
 
 
+def _exact_value_equal(a: Any, b: Any) -> bool:
+    """Type-sensitive equality (``True`` is not ``1``, ``1.0`` is not ``1``)."""
+    if type(a) is not type(b):
+        # Tuples/lists of channels compare element-wise across the
+        # two sequence spellings a caller may use.
+        if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+            return len(a) == len(b) and all(
+                _exact_value_equal(x, y) for x, y in zip(a, b, strict=True)
+            )
+        return False
+    if isinstance(a, Mapping):
+        return a.keys() == b.keys() and all(
+            _exact_value_equal(a[key], b[key]) for key in a
+        )
+    if isinstance(a, (list, tuple)):
+        return len(a) == len(b) and all(
+            _exact_value_equal(x, y) for x, y in zip(a, b, strict=True)
+        )
+    return bool(a == b)
+
+
+def _confirmed_dict(command: RoutedCommand) -> dict[str, Any] | None:
+    try:
+        return dict(command.confirmed_state or {})
+    except (TypeError, ValueError):
+        return None
+
+
+def routed_commands_match(a: RoutedCommand, b: RoutedCommand) -> bool:
+    """True when two routed commands are semantically identical.
+
+    Caller-created adapters capture one concrete command and a
+    closure that sends exactly that command; their supports
+    predicate and executor guard use this to claim *only* the
+    captured operation/instance/value/kind (and payload fields),
+    never a neighbouring command the closure would not send.
+    """
+    return (
+        getattr(a.operation, "name", None) == getattr(b.operation, "name", None)
+        and getattr(a.operation, "kind", None)
+        is getattr(b.operation, "kind", None)
+        and _exact_value_equal(a.power, b.power)
+        and _exact_value_equal(a.brightness_pct, b.brightness_pct)
+        and _exact_value_equal(a.rgb, b.rgb)
+        and _exact_value_equal(a.kelvin, b.kelvin)
+        and _exact_value_equal(a.effect, b.effect)
+        and _exact_value_equal(a.instance, b.instance)
+        and _exact_value_equal(a.value, b.value)
+        and _exact_value_equal(
+            _confirmed_dict(a), _confirmed_dict(b)
+        )
+    )
+
+
 @dataclass
 class TransportAdapter:
     """One real transport's side of a routed command.
@@ -1051,7 +1210,11 @@ class TransportAdapter:
     route: Route
     execute: Callable[[RoutedCommand], Awaitable[CommandOutcome]]
     available: Callable[[], bool] | bool = True
-    supports: Callable[[RoutedCommand], bool] | bool = True
+    # No adapter claims support by default: a caller that does
+    # not state its capability grammar supports nothing, so an
+    # unqualified adapter can never swallow a command another
+    # adapter really implements (S1 adapter contract).
+    supports: Callable[[RoutedCommand], bool] | bool = False
     source_id: Any = None
 
     def is_available(self) -> bool:
@@ -1099,8 +1262,56 @@ class UnifiedDeviceRouter:
     on_state_change: Callable[["UnifiedDeviceRouter"], None] | None = field(
         default=None, repr=False, compare=False
     )
+    # Monotonic per-device command generation (S3): incremented for
+    # every routed command attempt and every directly noted command
+    # expectation, so reports can be ordered causally against the
+    # command they would confirm or contradict.
+    command_generation: int = 0
+    # Highest report generation seen per (route, instance, stream):
+    # re-presenting the same generation is a cached coordinator
+    # re-emission, not a fresh observation (S3).  The stream id
+    # distinguishes coordinator instances (a reload starts a new
+    # stream, so its restarted counter is not suppressed).
+    _report_generations: dict[tuple[Route, str, Any], int] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+    # Instances cleared as unknown, with the command generation at
+    # clear time: the expectation recorded when that same command
+    # returns must not resurrect the target over the unknown
+    # evidence.  A later command (higher generation) may set state
+    # again normally.
+    _unknown_markers: dict[str, tuple[int, Route]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     # -- state provenance ---------------------------------------------------
+    def report_generation_seen(
+        self,
+        source: Route,
+        instance: str,
+        report_generation: int,
+        report_stream: Any = None,
+    ) -> bool:
+        """True if this generation was already ingested (cache replay)."""
+        seen = self._report_generations.get(
+            (source, instance, report_stream)
+        )
+        return seen is not None and report_generation <= seen
+
+    def _record_report_generation(
+        self,
+        source: Route,
+        instance: str,
+        report_generation: int | None,
+        report_stream: Any,
+    ) -> None:
+        if report_generation is None:
+            return
+        key = (source, instance, report_stream)
+        seen = self._report_generations.get(key)
+        if seen is None or report_generation > seen:
+            self._report_generations[key] = report_generation
+
     def note_state(
         self,
         instance: str,
@@ -1110,19 +1321,128 @@ class UnifiedDeviceRouter:
         source: Route,
         confirmed: bool = False,
         expectation: bool = False,
+        report_generation: int | None = None,
+        report_stream: Any = None,
+        command_generation: int | None = None,
     ) -> MergeResult:
+        if expectation and command_generation is None:
+            # A directly noted expectation (e.g. a cloud control that
+            # bypassed async_execute) is still a new command for
+            # causality ordering.
+            self.command_generation += 1
+            command_generation = self.command_generation
+        elif command_generation is not None:
+            self.command_generation = max(
+                self.command_generation, command_generation
+            )
+        elif not expectation:
+            # Causal horizon at ingest: this report was captured no
+            # earlier than the latest command known right now, unless
+            # the caller supplied an earlier capture generation.
+            command_generation = self.command_generation
+        current = self.state.get(instance)
+        if expectation and command_generation is not None:
+            marker = self._unknown_markers.get(instance)
+            if (
+                marker is not None
+                and marker[1] is source
+                and command_generation <= marker[0]
+            ):
+                return MergeResult(
+                    current
+                    if current is not None
+                    else StateObservation(
+                        value, observed_at, source,
+                        confirmed=confirmed, expectation=expectation,
+                        report_generation=report_generation,
+                        command_generation=command_generation,
+                    ),
+                    False,
+                    "Unknown-outcome evidence during the command "
+                    "already cleared this state",
+                )
+        if report_generation is not None and self.report_generation_seen(
+            source, instance, report_generation, report_stream
+        ):
+            return MergeResult(
+                current
+                if current is not None
+                else StateObservation(
+                    value, observed_at, source,
+                    confirmed=confirmed, expectation=expectation,
+                    report_generation=report_generation,
+                    command_generation=command_generation,
+                ),
+                False,
+                "Cached report re-emission ignored (report generation "
+                "already ingested)",
+            )
+        self._record_report_generation(
+            source, instance, report_generation, report_stream
+        )
         result = merge_state(
-            self.state.get(instance),
+            current,
             StateObservation(
                 value, observed_at, source,
                 confirmed=confirmed, expectation=expectation,
+                report_generation=report_generation,
+                command_generation=command_generation,
             ),
             confirmed_protection_seconds=CONFIRMED_STATE_PROTECTION_SECONDS,
         )
-        self.state[instance] = result.observation
+        if result.accepted_incoming or current is not None:
+            self.state[instance] = result.observation
+        if result.accepted_incoming and not expectation:
+            self._unknown_markers.pop(instance, None)
         if result.accepted_incoming and self.on_state_change is not None:
             self.on_state_change(self)
         return result
+
+    def clear_state(
+        self,
+        instance: str,
+        *,
+        observed_at: float,
+        source: Route,
+        report_generation: int | None = None,
+        report_stream: Any = None,
+        command_generation: int | None = None,
+    ) -> bool:
+        """Drop a projection entry on fresh evidence it is unknown.
+
+        Used when a device operation ends genuinely uncertain (no
+        ack/readback): showing the old target indefinitely would be
+        a stuck expectation, so the honest state is unknown until
+        the next report.  Pre-command or duplicate-generation
+        evidence cannot clear a newer command's state.
+        """
+        if report_generation is not None and self.report_generation_seen(
+            source, instance, report_generation, report_stream
+        ):
+            return False
+        self._record_report_generation(
+            source, instance, report_generation, report_stream
+        )
+        current = self.state.get(instance)
+        if current is not None:
+            if (
+                command_generation is not None
+                and current.command_generation is not None
+                and command_generation < current.command_generation
+            ):
+                return False
+            if observed_at < current.observed_at:
+                return False
+            del self.state[instance]
+        self._unknown_markers[instance] = (
+            self.command_generation
+            if command_generation is None
+            else max(command_generation, self.command_generation),
+            source,
+        )
+        if current is not None and self.on_state_change is not None:
+            self.on_state_change(self)
+        return True
 
     def state_value(self, instance: str) -> Any:
         observation = self.state.get(instance)
@@ -1163,6 +1483,13 @@ class UnifiedDeviceRouter:
         accepted the command, so no backup send happens, but the
         outcome, health and state provenance all stay unconfirmed.
         """
+        # One command generation for the whole execution (all
+        # fallback attempts are the same user command), assigned
+        # before any adapter runs so a report captured during the
+        # attempt is causally at/after this command and a report
+        # captured before it stays rejectable (S3).
+        self.command_generation += 1
+        command_generation = self.command_generation
         adapter_list = (
             list(adapters.values())
             if isinstance(adapters, Mapping)
@@ -1260,6 +1587,7 @@ class UnifiedDeviceRouter:
                         source=decision.route,
                         confirmed=outcome is CommandOutcome.CONFIRMED_APPLIED,
                         expectation=outcome is CommandOutcome.SENT_UNCONFIRMED,
+                        command_generation=command_generation,
                     )
                 return ExecutionResult(
                     decision=decision,
@@ -1280,6 +1608,7 @@ class UnifiedDeviceRouter:
                         source=decision.route,
                         confirmed=False,
                         expectation=True,
+                        command_generation=command_generation,
                     )
             if last_error is None:
                 last_error = RouteCommandError(
@@ -1315,12 +1644,15 @@ class UnifiedDeviceRouter:
                 for route, outcome in self.last_attempts
             ],
             "route_availability": dict(self.last_availability),
+            "command_generation": self.command_generation,
             "state_provenance": {
                 instance: {
                     "source": observation.source.value,
                     "confirmed": observation.confirmed,
                     "expectation": observation.expectation,
                     "observed_at": observation.observed_at,
+                    "report_generation": observation.report_generation,
+                    "command_generation": observation.command_generation,
                 }
                 for instance, observation in sorted(self.state.items())
             },

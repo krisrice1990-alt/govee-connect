@@ -116,6 +116,10 @@ class _CoordinatorBase(DataUpdateCoordinator[dict[str, Any]]):
     _expected_state: dict[str, tuple[Any, float]]
     _field_revisions: dict[str, int]
     _field_received_at: dict[str, float]
+    report_stream_id: str
+    _field_received_wall_at: dict[str, float]
+    _field_report_values: dict[str, Any]
+    _field_report_tokens: dict[str, Any]
     _observed_physical_ic_count: int | None
     _bulk_collector: BulkStatusCollector | None
     _bulk_query_deadline: float | None
@@ -165,6 +169,10 @@ class _CoordinatorBase(DataUpdateCoordinator[dict[str, Any]]):
         ) -> dict[str, Any]: ...
 
         def _mark_received(self, domain: StatusDomain, *fields: str) -> None: ...
+
+        def _capture_report_token(
+            self, *, expires_at: float | None = None, keep_existing: bool = False
+        ) -> None: ...
 
         def _observe_identity_field(self, field: str, value: str | None) -> bool: ...
 

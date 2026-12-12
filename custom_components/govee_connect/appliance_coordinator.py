@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
@@ -122,7 +123,7 @@ from .plug_protocol import (
     secret_token_from_base64,
     secret_token_to_base64,
 )
-from .routing import DeviceIdentity, PreSendError
+from .routing import DeviceIdentity, PreSendError, Route
 from .transport import READ_UUID, WRITE_UUID
 
 _LOGGER = logging.getLogger(__name__)
@@ -362,6 +363,42 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # confirmed_ack / confirmed_readback / readback_mismatch /
         # rejected / uncertain / None (no write yet).
         self.plug_switch_outcome: str | None = None
+        # Report freshness evidence (S2/S3): generations increment
+        # only when a genuine device report is decoded (power reply,
+        # plug switch readback/ack, family reply, seeded
+        # advertisement), never when a cached snapshot is
+        # re-published after an optimistic write or a poll timeout.
+        # Entities and the projection feeder present these
+        # generations so an unchanged fresh report reconciles a
+        # cross-route expectation while a cache re-emission (same
+        # generation) does not.  The stream id is per coordinator
+        # instance, so a reload's restarted counter is a new stream
+        # and is not suppressed by the old one's generations.
+        self.report_stream_id = f"appliance:{address}:{uuid.uuid4().hex}"
+        self.power_report_generation = 0
+        self.power_report_received_at: float | None = None
+        self.power_report_causal_generation: int | None = None
+        self.power_report_confirmed = False
+        # Exact instances/values the latest power report carried,
+        # so an entity re-presenting its generation cannot refresh
+        # cached sibling outlets the frame never mentioned.
+        self.power_report_values: dict[str, Any] = {}
+        self.family_report_generation = 0
+        self.family_report_received_at: float | None = None
+        self.family_report_causal_generation: int | None = None
+        # Projection instances the latest family frame actually
+        # carried; other setting entities must not present that
+        # generation as fresh evidence for their cached value.
+        self.family_report_instances: tuple[str, ...] = ()
+        # Fresh evidence that power/outlet state is unknown (plug
+        # write with neither ack nor readback): clears stuck
+        # expectations instead of showing an old target (S2).
+        self.power_unknown_generation = 0
+        self.power_unknown_received_at: float | None = None
+        self.power_unknown_outlet: int | None = None
+        self._last_noted_power: dict[str, Any] = {}
+        self._pending_power_token: Any = None
+        self._pending_family_token: Any = None
         if not hasattr(self, "_plug_credential_unreadable"):
             self._plug_credential_unreadable = False
         if self.plug_session is not None and self.plug_session.secret_token is None:
@@ -388,6 +425,140 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name=f"Govee {self.model}",
             manufacturer="Govee",
             model=f"{self.model} — Local — Bluetooth",
+        )
+
+    # -- report evidence / projection feeder (S2/S3) ---------------------
+
+    def _routing_identity(self) -> DeviceIdentity:
+        return DeviceIdentity(source="bluetooth", identifier=self.address)
+
+    def _capture_report_token(self, kind: str) -> None:
+        """Capture command causality before issuing a status query.
+
+        The reply is presented with this token, so a reply to a
+        query issued before a routed command stays rejectable as
+        pre-command even if it arrives after the command (S3).
+        """
+        from .unified_routing import peek_registry
+
+        registry = peek_registry(getattr(self, "hass", None))
+        token = (
+            registry.report_token(self._routing_identity(), Route.BLUETOOTH)
+            if registry is not None
+            else None
+        )
+        if kind == "power":
+            self._pending_power_token = token
+        else:
+            self._pending_family_token = token
+
+    def _power_projection_values(self) -> dict[str, Any]:
+        """Per-outlet power instances from the latest decoded report.
+
+        Multi-outlet plugs feed only ``outlet_<i>`` instances: the
+        whole-device ``powerSwitch`` aggregate must not be invented
+        from one outlet, and (in switch.py) a cloud aggregate must
+        not invent individual outlets.  A single-outlet plug's
+        outlet *is* the whole device, so both spellings are fed.
+        """
+        if self.plug_session is not None:
+            states = self.plug_session.switch_states
+            if not states:
+                return {}
+            values = {
+                f"outlet_{index}": 1 if state else 0
+                for index, state in enumerate(states)
+            }
+            if (capability_for(self.model).outlets or 1) == 1:
+                values["powerSwitch"] = values["outlet_0"]
+            return values
+        if self.is_on is None:
+            return {}
+        return {"powerSwitch": 1 if self.is_on else 0}
+
+    def _note_power_report(
+        self,
+        *,
+        confirmed: bool,
+        values: dict[str, Any] | None = None,
+        use_pending_token: bool = True,
+    ) -> None:
+        """Stamp and feed one decoded power/outlet report (S2).
+
+        This is the coordinator/report boundary: every genuine
+        local power observation enters the common projection here,
+        with provenance and generation evidence, whether or not a
+        switch entity is currently added.  The entity callback
+        re-presents the same generation from the snapshot, which
+        the registry de-duplicates, and seeds the projection after
+        a reload/restart when this feed had no registry yet.
+        """
+        self.power_report_generation += 1
+        self.power_report_received_at = time.time()
+        self.power_report_confirmed = confirmed
+        token = self._pending_power_token if use_pending_token else None
+        if use_pending_token:
+            self._pending_power_token = None
+        self.power_report_causal_generation = (
+            token.command_generation if token is not None else None
+        )
+        if values is None:
+            values = self._power_projection_values()
+        self.power_report_values = dict(values)
+        if not values:
+            return
+        from .unified_routing import peek_registry
+
+        registry = peek_registry(getattr(self, "hass", None))
+        if registry is None:
+            return
+        registry.note_local_report(
+            self._routing_identity(),
+            values,
+            route=Route.BLUETOOTH,
+            last_noted=self._last_noted_power,
+            confirmed=confirmed,
+            report_generation=self.power_report_generation,
+            report_stream=self.report_stream_id,
+            received_at=self.power_report_received_at,
+            causal_command_generation=self.power_report_causal_generation,
+        )
+
+    def _note_family_report(self) -> None:
+        """Stamp one decoded family-control reply (mode/setting)."""
+        self.family_report_generation += 1
+        self.family_report_received_at = time.time()
+        token = self._pending_family_token
+        self._pending_family_token = None
+        self.family_report_causal_generation = (
+            token.command_generation if token is not None else None
+        )
+
+    def _note_power_unknown(self, outlet: int) -> None:
+        """Record fresh evidence that an outlet's state is unknown."""
+        self.power_report_generation += 1
+        self.power_unknown_generation = self.power_report_generation
+        self.power_unknown_received_at = time.time()
+        self.power_unknown_outlet = outlet
+        self.power_report_received_at = self.power_unknown_received_at
+        self.power_report_confirmed = False
+        self.power_report_values = {}
+        self._pending_power_token = None
+        instances = [f"outlet_{outlet}", "plug_total", "powerSwitch"]
+        for instance in instances:
+            self._last_noted_power.pop(instance, None)
+        from .unified_routing import peek_registry
+
+        registry = peek_registry(getattr(self, "hass", None))
+        if registry is None:
+            return
+        registry.note_local_unknown(
+            self._routing_identity(),
+            instances,
+            route=Route.BLUETOOTH,
+            report_generation=self.power_unknown_generation,
+            report_stream=self.report_stream_id,
+            received_at=self.power_unknown_received_at,
         )
 
     # -- polling ---------------------------------------------------------
@@ -435,6 +606,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if self.plug_session is not None:
                     await self._plug_authenticate()
                     self._plug_reply.clear()
+                    self._capture_report_token("power")
                     await self._write(self.plug_session.switch_read_frame())
                     if capability_for(self.model).energy:
                         await self._write(self.plug_session.electric_read_frame())
@@ -447,6 +619,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._reset_disconnect_timer()
                     return snapshot
                 self._power_reply.clear()
+                self._capture_report_token("power")
                 await self._write(build_h7172_power_query())
                 try:
                     async with asyncio.timeout(3):
@@ -466,6 +639,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 queries = self.family_query_frames()
                 if queries:
                     self._family_reply.clear()
+                    self._capture_report_token("family")
                     for frame in queries:
                         await self._write(frame)
                     try:
@@ -488,6 +662,8 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._enforce_not_cloud_only("local appliance command")
         async with self._lock:
             await self._ensure_connected()
+            if readback is not None:
+                self._capture_report_token("family")
             await self._write(frame)
             if optimistic is not None:
                 optimistic()
@@ -530,6 +706,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._reset_disconnect_timer()
                 return
             self._power_reply.clear()
+            self._capture_report_token("power")
             packet = (
                 build_h7172_power_write(enabled)
                 if self.model in ICE_MAKER_MODELS
@@ -569,6 +746,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._plug_switch_waiter = waiter
         readback_states: tuple[bool, ...] | None = None
+        self._capture_report_token("power")
         try:
             await self._write(
                 self.plug_session.switch_write_frame(enabled, outlet)
@@ -612,6 +790,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.plug_switch_outcome = "uncertain"
                 self.plug_session.switch_states = None
                 self.is_on = None
+                self._note_power_unknown(outlet)
                 self.async_set_updated_data(self._snapshot())
             raise
         except TimeoutError:
@@ -631,6 +810,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.plug_switch_outcome = "uncertain"
             self.plug_session.switch_states = None
             self.is_on = None
+            self._note_power_unknown(outlet)
             self.async_set_updated_data(self._snapshot())
             raise PlugSwitchError(
                 f"Govee {self.model}: switch command outcome is "
@@ -1389,6 +1569,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self.async_set_updated_data(self._snapshot())
                     return
             prior_token = self.plug_session.secret_token
+            pending_switch = self.plug_session._pending_switch
             event = self.plug_session.apply_frame(frame)
             # Command-specific correlation: only the matching reply
             # resolves an auth waiter.  Heartbeats, switch/electric
@@ -1425,6 +1606,31 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if event.kind in ("switch_state", "electric",
                               "notify_electric", "switch_write_result"):
                 self._plug_reply.set()
+            if event.kind == "switch_state":
+                # Readback/heartbeat frame: every outlet in it is a
+                # genuine observation (S2 feeder).
+                self._note_power_report(confirmed=True)
+            elif (
+                event.kind == "switch_write_result"
+                and event.write_success
+                and pending_switch is not None
+            ):
+                # Write ack proves only the pending outlet (or all
+                # outlets for a mask-all write); other outlets in
+                # switch_states are last-known cache and must not be
+                # refreshed as fresh evidence.
+                on, outlet = pending_switch
+                outlets = capability_for(self.model).outlets or 1
+                if outlet is None:
+                    values = {
+                        f"outlet_{index}": 1 if on else 0
+                        for index in range(outlets)
+                    }
+                else:
+                    values = {f"outlet_{outlet}": 1 if on else 0}
+                if outlets == 1:
+                    values["powerSwitch"] = 1 if on else 0
+                self._note_power_report(confirmed=True, values=values)
             self.async_set_updated_data(self._snapshot())
             return
         _LOGGER.debug("Appliance rx %s: %s", self.address,
@@ -1434,6 +1640,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if power is not None:
             self.is_on = power
             self._power_reply.set()
+            self._note_power_report(confirmed=True)
             changed = True
         if self.model in ICE_MAKER_MODELS:
             status = parse_h7172_work_status(frame)
@@ -1448,6 +1655,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 changed = True
         if self._apply_family_reply(frame):
             self._family_reply.set()
+            self._note_family_report()
             changed = True
         if changed:
             self.async_set_updated_data(self._snapshot())
@@ -1462,11 +1670,13 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ice = parse_ice_size_reply(frame)
             if ice is not None:
                 self.ice_size = ice
+                self.family_report_instances = ("ice_size",)
                 return True
         elif fam.family in _GEAR_ONLY_FAMILIES:
             gear = parse_gear_reply(frame, self.model)
             if gear is not None:
                 self.gear = gear
+                self.family_report_instances = ("gear",)
                 return True
         elif "gear" in self.features or "mode" in self.features:
             auto = parse_auto_humidity_reply(frame, self.model) \
@@ -1487,18 +1697,31 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     # Selector-0 reply: value is pct | auto_close<<7.
                     self.auto_humidity = AutoHumidityState(
                         mode.value & 0x7F, bool(mode.value & 0x80))
+                instances = ["mode"]
+                if mode.mode == "gear":
+                    instances.append("gear")
+                if auto is not None or (
+                    mode.mode == "auto" and self.auto_humidity is not None
+                ):
+                    instances.append("auto_humidity")
+                self.family_report_instances = tuple(instances)
                 return True
             if auto is not None:
+                self.family_report_instances = ("auto_humidity",)
                 return True
         if "constant_temp" in self.features or "constant_temp_read" in self.features:
             constant = parse_constant_temp_reply(frame)
             if constant is not None:
                 self.constant_temp = constant
+                self.family_report_instances = (
+                    "target_temperature", "constant_temperature",
+                )
                 return True
         if "child_lock" in self.features:
             lock = parse_child_lock_reply(frame, self.model)
             if lock is not None:
                 self.child_lock = lock
+                self.family_report_instances = ("child_lock",)
                 return True
         if "shake" in self.features:
             if fam.family == "fan_h7105":
@@ -1506,48 +1729,65 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if shake is not None:
                     self.shake_state = shake
                     self.shake_on = shake.is_switch
+                    self.family_report_instances = (
+                        "shake", "shake_speed", "shake_angle",
+                    )
                     return True
             else:
                 shake_on = parse_shake_reply(frame, self.model)
                 if shake_on is not None:
                     self.shake_on = shake_on
+                    self.family_report_instances = ("shake",)
                     return True
         if fam.family == "purifier_h7122":
             value = parse_air_quality_value_reply(frame)
             if value is not None:
                 self.air_quality_value = value
+                self.family_report_instances = ()
                 return True
         if fam.family in _AIR_STATE_FAMILIES:
             air = parse_air_quality_reply(frame)
             if air is not None:
                 self.air_quality = air
+                self.family_report_instances = ()
                 return True
         if "filter" in self.features:
             filt = parse_filter_reply(frame, self.model)
             if filt is not None:
                 self.filter_state = filt
+                self.family_report_instances = ()
                 return True
         if "timer" in self.features:
             timer = parse_timer_group_reply(frame)
             if timer is not None:
                 self.timer_group = timer
+                self.family_report_instances = (
+                    "timer", "timer_hour", "timer_minute",
+                )
                 return True
         if "keep_warm" in self.features:
             keep = parse_keep_warm_reply(frame)
             if keep is not None:
                 self.keep_warm = keep
                 self.pending_keep_warm_minutes = keep.set_minutes
+                self.family_report_instances = (
+                    "keep_warm", "keep_warm_minutes",
+                )
                 return True
         if "delay_start" in self.features:
             delay = parse_delay_start_reply(frame)
             if delay is not None:
                 self.delay_start = delay
                 self.pending_delay_minutes = delay.set_minutes
+                self.family_report_instances = (
+                    "delay_start", "delay_minutes",
+                )
                 return True
         if "equipment_status" in self.features:
             equipment = parse_equipment_status_reply(frame)
             if equipment is not None:
                 self.equipment_status = equipment
+                self.family_report_instances = ()
                 return True
         return False
 
@@ -1615,6 +1855,24 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "plug_power_factor_pct": (
                 electric.power_factor_pct if electric else None),
             "plug_advertised_switch_states": self.advertised_switch_states,
+            # Report freshness evidence for the projection feeder
+            # (S2/S3); generations only move on decoded reports.
+            "power_report_generation": self.power_report_generation,
+            "power_report_received_at": self.power_report_received_at,
+            "power_report_causal_generation": (
+                self.power_report_causal_generation
+            ),
+            "power_report_confirmed": self.power_report_confirmed,
+            "power_report_values": dict(self.power_report_values),
+            "power_unknown_generation": self.power_unknown_generation,
+            "power_unknown_received_at": self.power_unknown_received_at,
+            "power_unknown_outlet": self.power_unknown_outlet,
+            "family_report_generation": self.family_report_generation,
+            "family_report_received_at": self.family_report_received_at,
+            "family_report_causal_generation": (
+                self.family_report_causal_generation
+            ),
+            "family_report_instances": self.family_report_instances,
         }
 
     # -- passive advertisement state ------------------------------------
@@ -1650,6 +1908,15 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ):
             self.plug_session.switch_states = states
             self.is_on = states[0]
+            # A received advertisement is a genuine (unconfirmed)
+            # observation of the single outlet; feed it with its
+            # own generation so it can reconcile a stuck cloud
+            # expectation while disconnected (S2).  Multi-outlet
+            # advertisements are never fed: their tuple order does
+            # not map to outlet identity.
+            self._note_power_report(
+                confirmed=False, use_pending_token=False
+            )
         self.async_set_updated_data(self._snapshot())
         return True
 

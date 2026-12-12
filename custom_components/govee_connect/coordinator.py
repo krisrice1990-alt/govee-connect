@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
@@ -382,6 +383,19 @@ class GoveeBLECoordinator(
         self._domain_revisions: dict[StatusDomain, int] = {}
         self._field_revisions: dict[str, int] = {}
         self._field_received_at: dict[str, float] = {}
+        # Report freshness evidence for the state projection (S3):
+        # per-field wall-clock receipt, the value exactly as
+        # reported (frozen at decode, so a later optimistic write
+        # cannot be re-presented under the report's revision), and
+        # the causality token captured before the status query that
+        # solicited the report.  The stream id distinguishes this
+        # coordinator instance's revision counter across reloads.
+        self.report_stream_id = f"ble:{address}:{uuid.uuid4().hex}"
+        self._field_received_wall_at: dict[str, float] = {}
+        self._field_report_values: dict[str, Any] = {}
+        self._field_report_tokens: dict[str, Any] = {}
+        self._pending_report_token: Any = None
+        self._pending_report_token_expires = 0.0
         self._domain_received_at: dict[StatusDomain, float] = {}
         self._revision_event = asyncio.Event()
         # Successful polling survives intentional release independently of advertisement presence.
@@ -1057,13 +1071,64 @@ class GoveeBLECoordinator(
             baseline = self._notify_started_monotonic
         return baseline is not None and time.monotonic() - baseline >= RX_STALE_TIMEOUT
 
+    def _capture_report_token(
+        self, *, expires_at: float | None = None, keep_existing: bool = False
+    ) -> None:
+        """Capture command causality before issuing a status query.
+
+        The reply fields are stamped with this token in
+        ``_mark_received``, so a reply to a query issued before a
+        routed command stays rejectable as pre-command however late
+        it arrives, while a verification query issued after the
+        command reconciles its expectation immediately (S3).  The
+        pending token expires at the query deadline so a later
+        unsolicited report is not stamped with stale causality.
+        """
+        if (
+            keep_existing
+            and self._pending_report_token is not None
+            and time.monotonic() <= self._pending_report_token_expires
+        ):
+            # A bulk query inside a state-query batch shares the
+            # batch's earlier causality; overwriting it would lose
+            # pre-command rejectability for the rest of the batch.
+            if expires_at is not None:
+                self._pending_report_token_expires = max(
+                    self._pending_report_token_expires, expires_at
+                )
+            return
+        from .routing import DeviceIdentity, Route
+        from .unified_routing import peek_registry
+
+        registry = peek_registry(getattr(self, "hass", None))
+        self._pending_report_token = (
+            registry.report_token(
+                DeviceIdentity(source="bluetooth", identifier=self.address),
+                Route.BLUETOOTH,
+            )
+            if registry is not None
+            else None
+        )
+        self._pending_report_token_expires = (
+            expires_at if expires_at is not None else time.monotonic() + 5.0
+        )
+
     def _mark_received(self, domain: StatusDomain, *fields: str) -> None:
         received_at = time.monotonic()
+        received_wall_at = time.time()
+        token = (
+            self._pending_report_token
+            if received_at <= self._pending_report_token_expires
+            else None
+        )
         self._domain_revisions[domain] = self._domain_revisions.get(domain, 0) + 1
         self._domain_received_at[domain] = received_at
         for field in fields:
             self._field_revisions[field] = self._field_revisions.get(field, 0) + 1
             self._field_received_at[field] = received_at
+            self._field_received_wall_at[field] = received_wall_at
+            self._field_report_values[field] = getattr(self, field, None)
+            self._field_report_tokens[field] = token
         self._revision_event.set()
 
     @callback
@@ -1259,6 +1324,9 @@ class GoveeBLECoordinator(
         token = self._notification_token
         if deadline is None:
             deadline = time.monotonic() + 2.0
+        # Causality for every reply this batch solicits (S3),
+        # captured before the first status query is written.
+        self._capture_report_token(expires_at=deadline)
         full_query = query_power and query_brightness and query_color_mode
         if self.profile.configured_string_counts and (full_query or query_segments is True):
             if not self._has_mask_transaction():

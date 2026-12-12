@@ -90,12 +90,14 @@ from .native_profile_controls import apply_active_video_mode as apply_active_vid
 from .native_scenes import build_native_scene_packets
 from .routing import (
     CommandKind,
+    CommandOutcome,
     DeviceIdentity,
     Operation,
     local_identity,
     Route,
     RouteCommandError,
     RoutedCommand,
+    routed_commands_match,
 )
 from .unified_routing import (
     async_dispatch_local,
@@ -251,6 +253,148 @@ def _light_command(power: bool, kwargs: Mapping[str, Any]) -> RoutedCommand:
         effect=effect if power else None,
         confirmed_state=confirmed,
     )
+
+
+def _whole_light_command_supported(
+    command: RoutedCommand,
+    *,
+    modes: Any,
+    effect_supported: Callable[[str], bool],
+    kelvin_range: tuple[Any, Any] = (None, None),
+) -> bool:
+    """Whitelist contract for the generic whole-light adapters (S1).
+
+    The LAN and Bluetooth light executors implement exactly one
+    grammar: ``light_turn_on`` / ``light_turn_off`` (absolute) with
+    whole-device power and, on turn-on only, brightness, RGB *or*
+    Kelvin, and/or an effect this transport actually offers.  Every
+    other semantic operation, every capability-instance command
+    (sub-light, boolean control, appliance/plug/number/select/cloud
+    instance, unknown instance), and every payload field the
+    executor would silently ignore is rejected here, before any
+    write, so the router can offer the command to the adapter that
+    really implements it -- or fail with zero writes -- instead of
+    sending a whole-light power-on and recording the requested
+    instance as sent.  ``confirmed_state`` is likewise limited to
+    entries that exactly restate a payload field being sent; an
+    extra entry would otherwise become a state expectation for an
+    operation nobody performed.
+    """
+    operation = command.operation
+    if operation.kind is not CommandKind.ABSOLUTE:
+        return False
+    if operation.name == "light_turn_on":
+        if command.power is not True:
+            return False
+    elif operation.name == "light_turn_off":
+        if command.power is not False:
+            return False
+        if (
+            command.brightness_pct is not None
+            or command.rgb is not None
+            or command.kelvin is not None
+            or command.effect is not None
+        ):
+            # The turn-off executors send power-off only; extra
+            # fields would be ignored, not applied.
+            return False
+    else:
+        return False
+    if command.instance is not None or command.value is not None:
+        return False
+    if command.rgb is not None and command.kelvin is not None:
+        # Both executors apply RGB *elif* Kelvin.
+        return False
+    supported_modes = set(modes or ())
+    if command.brightness_pct is not None:
+        if (
+            type(command.brightness_pct) is not int
+            or not 1 <= command.brightness_pct <= 100
+            or not supported_modes.intersection(
+                {ColorMode.BRIGHTNESS, ColorMode.RGB, ColorMode.COLOR_TEMP}
+            )
+        ):
+            return False
+    if command.rgb is not None:
+        if ColorMode.RGB not in supported_modes:
+            return False
+        if (
+            not isinstance(command.rgb, tuple | list)
+            or len(command.rgb) != 3
+            or any(
+                type(channel) is not int or not 0 <= channel <= 255
+                for channel in command.rgb
+            )
+        ):
+            return False
+    if command.kelvin is not None:
+        if ColorMode.COLOR_TEMP not in supported_modes:
+            return False
+        if type(command.kelvin) is not int or command.kelvin <= 0:
+            return False
+        minimum, maximum = kelvin_range
+        if type(minimum) is int and command.kelvin < minimum:
+            return False
+        if type(maximum) is int and command.kelvin > maximum:
+            return False
+    if command.effect is not None:
+        if (
+            not isinstance(command.effect, str)
+            or not command.effect.strip()
+            or not effect_supported(command.effect)
+        ):
+            return False
+    expected: dict[str, Any] = {
+        "powerSwitch": 1 if command.power else 0,
+    }
+    if command.brightness_pct is not None:
+        expected["brightness"] = command.brightness_pct
+    if command.rgb is not None:
+        red, green, blue = command.rgb
+        expected["colorRgb"] = (red << 16) | (green << 8) | blue
+    if command.kelvin is not None:
+        expected["colorTemperatureK"] = command.kelvin
+    confirmed = command.confirmed_state or {}
+    if not isinstance(confirmed, Mapping):
+        return False
+    return all(
+        instance in expected and expected[instance] == value
+        for instance, value in confirmed.items()
+    )
+
+
+def _require_whole_light_command(
+    command: RoutedCommand, supports: Callable[[RoutedCommand], bool]
+) -> None:
+    """Refuse an unsupported routed command before any write (S1).
+
+    Defence in depth behind the supports predicate: a caller-created
+    or registry-stored adapter whose executor is invoked directly,
+    or whose capability changed between selection and execution,
+    must fail as definitely-not-sent (zero writes, no expectation
+    recorded, another adapter may still serve the command) rather
+    than fall through to a generic whole-light turn-on.
+    """
+    try:
+        supported = bool(supports(command))
+    except Exception:  # noqa: BLE001 - a broken probe means unsupported
+        _LOGGER.debug(
+            "Whole-light supports probe failed for %r",
+            getattr(command.operation, "name", command.operation),
+            exc_info=True,
+        )
+        supported = False
+    if not supported:
+        raise RouteCommandError(
+            CommandOutcome.DEFINITELY_NOT_SENT,
+            "Whole-light adapter does not implement operation "
+            f"{getattr(command.operation, 'name', command.operation)!r}"
+            + (
+                f" for instance {command.instance!r}"
+                if command.instance is not None
+                else ""
+            ),
+        )
 
 
 def _projection_color_mode(
@@ -417,44 +561,68 @@ def _routed_lan_light_class() -> type:
 
         def _note_local_report(self) -> None:
             hub = self._coordinator
-            if not getattr(hub, "available", False):
-                return
             registry = peek_registry(getattr(self, "hass", None))
             if registry is None:
                 return
-            values: dict[str, Any] = {
-                "powerSwitch": 1 if hub.is_on else 0,
-            }
-            if getattr(hub, "brightness_raw", None):
-                values["brightness"] = int(hub.brightness_raw)
-            if getattr(hub, "color_temp_kelvin", None):
-                values["colorTemperatureK"] = int(hub.color_temp_kelvin)
-            elif getattr(hub, "rgb_color", None) is not None:
-                red, green, blue = hub.rgb_color
-                values["colorRgb"] = (red << 16) | (green << 8) | blue
+            # Freshness evidence stamped by the LAN coordinator at
+            # devStatus decode (S3): generation/stream/receipt and
+            # the causality token captured before the status query.
+            # No generation means no genuine report yet -- cached or
+            # optimistic coordinator state is never fed as fresh.
+            # An unchanged fresh report therefore reconciles a
+            # cross-route expectation immediately, while a cached
+            # snapshot re-emission (same generation) does not.
+            generation = getattr(hub, "report_generation", 0) or 0
+            if not generation:
+                return
+            values = getattr(hub, "report_values", None)
+            if not values:
+                values = {"powerSwitch": 1 if hub.is_on else 0}
+                if getattr(hub, "brightness_raw", None):
+                    values["brightness"] = int(hub.brightness_raw)
+                if getattr(hub, "color_temp_kelvin", None):
+                    values["colorTemperatureK"] = int(hub.color_temp_kelvin)
+                elif getattr(hub, "rgb_color", None) is not None:
+                    red, green, blue = hub.rgb_color
+                    values["colorRgb"] = (red << 16) | (green << 8) | blue
             registry.note_local_report(
                 self._identity,
-                values,
+                dict(values),
                 route=Route.LAN,
                 last_noted=self._last_noted_local,
+                report_generation=generation,
+                report_stream=getattr(
+                    hub, "report_stream_id", ("lan", self._identity.identifier)
+                ),
+                received_at=getattr(hub, "report_received_at", None),
+                report_token=getattr(hub, "report_token", None),
             )
 
         def _lan_supports(self, command: RoutedCommand) -> bool:
-            """Capability-qualify the LAN path per operation (R5)."""
-            modes = self._attr_supported_color_modes or set()
-            if command.brightness_pct is not None and modes == {ColorMode.ONOFF}:
-                return False
-            if command.rgb is not None and ColorMode.RGB not in modes:
-                return False
-            if command.kelvin is not None and ColorMode.COLOR_TEMP not in modes:
-                return False
-            if command.effect is not None:
+            """Capability-qualify the LAN path per operation (R5/S1).
+
+            Whole-light grammar only: instance commands (sub-light,
+            boolean/appliance/plug/number/select, unknown) and
+            effects the LAN hub does not offer are rejected, never
+            turned into a whole-light power-on.
+            """
+
+            def _effect_supported(effect: str) -> bool:
                 effects = getattr(self._coordinator, "effect_list", None)
-                if not effects or command.effect not in effects:
-                    return False
-            return True
+                return bool(effects) and effect in effects
+
+            return _whole_light_command_supported(
+                command,
+                modes=self._attr_supported_color_modes or set(),
+                effect_supported=_effect_supported,
+                kelvin_range=(
+                    getattr(self, "_attr_min_color_temp_kelvin", None),
+                    getattr(self, "_attr_max_color_temp_kelvin", None),
+                ),
+            )
 
         async def _local_execute(self, command: RoutedCommand) -> None:
+            _require_whole_light_command(command, self._lan_supports)
             hub = self._coordinator
             if command.power is False:
                 await hub.async_turn_off()
@@ -827,29 +995,69 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
 
     def _note_local_report(self) -> None:
         coordinator = self.coordinator
-        if not getattr(coordinator, "available", False):
-            return
         registry = peek_registry(self._hass())
         if registry is None:
             return
-        values: dict[str, Any] = {
-            "powerSwitch": 1 if coordinator.is_on else 0,
-            "brightness": int(coordinator.brightness_pct),
-        }
+        # Per-field freshness evidence from the BLE coordinator
+        # (S3): each instance is noted under its own field revision
+        # as report generation, with the coordinator's stream id,
+        # the field's wall-clock receipt, the value exactly as
+        # reported, and the causality token captured before the
+        # status query that solicited it.  A field with no revision
+        # was never reported -- initial/optimistic coordinator
+        # state is not fed as fresh.  An unchanged fresh report
+        # reconciles a cross-route expectation immediately; a
+        # cached re-emission (same revision) does not.
+        revisions = getattr(coordinator, "_field_revisions", None) or {}
+        received_wall = getattr(coordinator, "_field_received_wall_at", None) or {}
+        report_values = getattr(coordinator, "_field_report_values", None) or {}
+        report_tokens = getattr(coordinator, "_field_report_tokens", None) or {}
+        stream = getattr(
+            coordinator,
+            "report_stream_id",
+            ("ble", getattr(coordinator, "address", "")),
+        )
+
+        def _note(instance: str, field: str, value: Any) -> None:
+            generation = revisions.get(field, 0) or 0
+            if not generation or value is None:
+                return
+            registry.note_local_report(
+                self._identity,
+                {instance: value},
+                route=Route.BLUETOOTH,
+                last_noted=self._last_noted_local,
+                report_generation=generation,
+                report_stream=stream,
+                received_at=received_wall.get(field),
+                report_token=report_tokens.get(field),
+            )
+
+        is_on = report_values.get("is_on", coordinator.is_on)
+        if isinstance(is_on, bool):
+            _note("powerSwitch", "is_on", 1 if is_on else 0)
+        brightness = report_values.get(
+            "brightness_pct", getattr(coordinator, "brightness_pct", None)
+        )
+        if type(brightness) is int and 0 <= brightness <= 100:
+            _note("brightness", "brightness_pct", brightness)
+        kelvin = report_values.get(
+            "color_temp_kelvin", coordinator.color_temp_kelvin
+        )
         if (
-            coordinator.color_temp_kelvin is not None
+            kelvin is not None
             and coordinator.color_temp_kelvin_source != "initial"
         ):
-            values["colorTemperatureK"] = int(coordinator.color_temp_kelvin)
+            _note("colorTemperatureK", "color_temp_kelvin", int(kelvin))
         elif coordinator.rgb_color_source != "initial":
-            red, green, blue = coordinator.rgb_color
-            values["colorRgb"] = (red << 16) | (green << 8) | blue
-        registry.note_local_report(
-            self._identity,
-            values,
-            route=Route.BLUETOOTH,
-            last_noted=self._last_noted_local,
-        )
+            rgb = report_values.get("rgb_color", coordinator.rgb_color)
+            if rgb is not None:
+                red, green, blue = rgb
+                _note(
+                    "colorRgb",
+                    "rgb_color",
+                    (int(red) << 16) | (int(green) << 8) | int(blue),
+                )
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -1373,19 +1581,52 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
         else:
             await self._async_prepare_turn_on(**kwargs)
 
+    def _ble_effect_supported(self, effect: str) -> bool:
+        """True only for effects the BLE turn-on path can apply.
+
+        Mirrors ``_async_prepare_turn_on`` resolution: effect-off
+        (clear), the active Custom workspace, and selector entries
+        (scene/video/music/saved, including their aliases).  An
+        unknown or ambiguous effect name is unsupported here, so it
+        is rejected before any write instead of being claimed and
+        then failing -- or being ignored -- inside turn-on.
+        """
+        if normalise_effect_name(effect) == EFFECT_OFF:
+            return True
+        if (
+            normalise_effect_name(effect) == normalise_effect_name("Custom")
+            and self._matching_active_workspace() is not None
+        ):
+            return True
+        try:
+            selected = resolve_effect_selector(
+                self._selector_entries(), effect
+            )
+        except EffectValidationError:
+            return False
+        return selected is not None
+
     def _ble_supports(self, command: RoutedCommand) -> bool:
-        """Capability-qualify the Bluetooth path per operation (R5)."""
-        modes = self.supported_color_modes
-        if command.brightness_pct is not None and modes == {ColorMode.ONOFF}:
-            return False
-        if command.rgb is not None and ColorMode.RGB not in modes:
-            return False
-        if command.kelvin is not None and ColorMode.COLOR_TEMP not in modes:
-            return False
-        return True
+        """Capability-qualify the Bluetooth path per operation (R5/S1).
+
+        Whole-light grammar only: instance commands (sub-light,
+        boolean/appliance/plug/number/select, unknown) and
+        unsupported effects are rejected, never turned into a
+        generic whole-light turn-on.
+        """
+        return _whole_light_command_supported(
+            command,
+            modes=self.supported_color_modes,
+            effect_supported=self._ble_effect_supported,
+            kelvin_range=(
+                self.min_color_temp_kelvin,
+                self.max_color_temp_kelvin,
+            ),
+        )
 
     async def _execute_routed_command(self, command: RoutedCommand) -> None:
         """Execute a routed command arriving via another entity/path."""
+        _require_whole_light_command(command, self._ble_supports)
         if command.power is False:
             await self._async_turn_off_local()
             return
@@ -1402,15 +1643,33 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
 
     async def _dispatch_light(self, power: bool, kwargs: dict[str, Any]) -> bool:
         command = _light_command(power, kwargs)
+        captured = command
+
+        def _supports(candidate: RoutedCommand) -> bool:
+            # The executor closure sends the captured kwargs, so
+            # claim only that exact command (grammar + identity),
+            # never a neighbouring valid light command.
+            return self._ble_supports(candidate) and routed_commands_match(
+                candidate, captured
+            )
+
+        async def _execute(candidate: RoutedCommand) -> None:
+            if not _supports(candidate):
+                raise RouteCommandError(
+                    CommandOutcome.DEFINITELY_NOT_SENT,
+                    "Bluetooth light adapter does not implement "
+                    f"operation {getattr(candidate.operation, 'name', None)!r}",
+                )
+            if power:
+                await self._async_turn_on_local(**kwargs)
+            else:
+                await self._async_turn_off_local(**kwargs)
+
         adapter = local_adapter(
             Route.BLUETOOTH,
-            lambda _command: (
-                self._async_turn_on_local(**kwargs)
-                if power
-                else self._async_turn_off_local(**kwargs)
-            ),
+            _execute,
             available=lambda: bool(self.coordinator.available),
-            supports=self._ble_supports,
+            supports=_supports,
             source_id=self._adapter_source_id,
         )
         try:

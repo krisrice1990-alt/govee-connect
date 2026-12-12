@@ -18,11 +18,13 @@ from .const import DOMAIN
 from .entity import GoveeBLEEntity
 from .routing import (
     CommandKind,
+    CommandOutcome,
     DeviceIdentity,
     Operation,
     Route,
     RouteCommandError,
     RoutedCommand,
+    routed_commands_match,
 )
 from .unified_routing import async_dispatch_local, local_adapter, peek_registry
 
@@ -45,17 +47,47 @@ def _entity_hass(entity: Any) -> Any:
     return getattr(entity, "hass", None) or getattr(entity.coordinator, "hass", None)
 
 
-def _projected_power(entity: Any) -> bool | None:
-    """Reconciled per-device power from unified routing (R2), if known."""
+def _projection(entity: Any) -> Any:
     from . import unified_routing
 
     projected_state = getattr(unified_routing, "projected_state", None)
     if projected_state is None:
         return None
-    state = projected_state(_entity_hass(entity), _identity(entity.coordinator))
+    return projected_state(
+        _entity_hass(entity), _identity(entity.coordinator)
+    )
+
+
+def _projected_power(entity: Any) -> bool | None:
+    """Reconciled whole-device power from unified routing, if known."""
+    state = _projection(entity)
     if state is not None and isinstance(state.get("power"), bool):
         return state["power"]
     return None
+
+
+def _projected_instance(
+    entity: Any, instance: str
+) -> tuple[bool | None, dict[str, Any]]:
+    """(value, provenance) for one projected instance, if known."""
+    state = _projection(entity)
+    if not state:
+        return None, {}
+    value = state.get("instances", {}).get(instance)
+    provenance = state.get("provenance", {}).get(instance) or {}
+    if isinstance(value, bool):
+        return value, provenance
+    if isinstance(value, (int, float)):
+        return bool(value), provenance
+    return None, provenance
+
+
+def _plug_outlets(coordinator: Any) -> int | None:
+    """Outlet count for plug models, else None (not a plug)."""
+    try:
+        return capability_for(coordinator.model).outlets or 1
+    except Exception:  # noqa: BLE001 - non-plug appliance model
+        return None
 
 
 def _enforce_local(entity: Any, feature: str) -> None:
@@ -70,19 +102,128 @@ def _enforce_local(entity: Any, feature: str) -> None:
 
 
 class _ProjectedPowerMixin:
-    """Subscribe retained switches to the reconciled state (R2).
+    """Feed local power reports into, and read, the projection.
 
-    Cloud-routed commands and later cloud polls update the common
-    projection; without this subscription the retained local entity
-    kept showing its stale local value.  Entity IDs are unchanged.
+    R2 subscription alone left a stuck-projection hole (S2): a
+    cloud command expectation stayed authoritative because actual
+    local power/outlet reports never entered the common store.
+    The appliance coordinator now stamps every decoded power
+    report with a generation/receipt/causality and feeds it at
+    decode time; this mixin re-presents that stamped report from
+    the coordinator snapshot on entity add and on every
+    coordinator update.  The registry de-duplicates by generation,
+    so the double presentation is harmless, a reload/restart seeds
+    from the last genuine report, and a cached snapshot
+    re-emission (same generation, or no generation at all) can
+    never snap the entity back.  Subscription is removed on
+    entity removal so reloads do not stack callbacks.  Entity IDs
+    are unchanged.
     """
 
     _unsubscribe_projected: Any = None
+    _last_noted_power: dict[str, Any]
+
+    def _feed_local_power_report(self) -> None:
+        coordinator = self.coordinator  # type: ignore[attr-defined]
+        registry = peek_registry(_entity_hass(self))
+        if registry is None:
+            return
+        snapshot = getattr(coordinator, "data", None)
+        if not isinstance(snapshot, dict):
+            snapshot = {}
+
+        def _field(name: str, default: Any = None) -> Any:
+            if name in snapshot:
+                return snapshot[name]
+            return getattr(coordinator, name, default)
+
+        generation = _field("power_report_generation", 0) or 0
+        if not generation:
+            # No decoded report yet: coordinator state is cache,
+            # optimistic, or unknown -- never feed it as fresh.
+            return
+        if not hasattr(self, "_last_noted_power"):
+            self._last_noted_power = {}
+        stream = getattr(
+            coordinator, "report_stream_id",
+            ("appliance", getattr(coordinator, "address", "")),
+        )
+        received_at = _field("power_report_received_at")
+        if _field("power_unknown_generation", 0) == generation:
+            outlet = _field("power_unknown_outlet")
+            instances = (
+                [f"outlet_{outlet}", "plug_total", "powerSwitch"]
+                if outlet is not None
+                else ["plug_total", "powerSwitch"]
+            )
+            registry.note_local_unknown(
+                _identity(coordinator),
+                instances,
+                route=Route.BLUETOOTH,
+                report_generation=generation,
+                report_stream=stream,
+                received_at=received_at,
+            )
+            for instance in instances:
+                self._last_noted_power.pop(instance, None)
+            return
+        values = _field("power_report_values") or {}
+        if not values:
+            # Coordinator without exact report values: derive from
+            # its snapshot, preserving per-outlet identity.
+            states = snapshot.get("plug_switch_states")
+            outlets = _plug_outlets(coordinator)
+            if states:
+                values = {
+                    f"outlet_{index}": 1 if state else 0
+                    for index, state in enumerate(states)
+                }
+                if outlets == 1:
+                    values["powerSwitch"] = values["outlet_0"]
+            elif snapshot.get("is_on") is not None:
+                values = {
+                    "powerSwitch": 1 if snapshot["is_on"] else 0
+                }
+            elif getattr(coordinator, "is_on", None) is not None:
+                values = {
+                    "powerSwitch": 1 if coordinator.is_on else 0
+                }
+        if not values:
+            return
+        registry.note_local_report(
+            _identity(coordinator),
+            dict(values),
+            route=Route.BLUETOOTH,
+            last_noted=self._last_noted_power,
+            confirmed=bool(_field("power_report_confirmed", False)),
+            report_generation=generation,
+            report_stream=stream,
+            received_at=received_at,
+            causal_command_generation=_field(
+                "power_report_causal_generation"
+            ),
+        )
+
+    def _handle_coordinator_update(self) -> None:
+        self._feed_local_power_report()
+        handler = getattr(super(), "_handle_coordinator_update", None)
+        if handler is not None:
+            handler()
+        else:
+            write = getattr(self, "async_write_ha_state", None)
+            if write is not None:
+                write()
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()  # type: ignore[misc]
+        self._last_noted_power = {}
         from . import unified_routing
 
+        # Seed from the last genuine report (restart/reload order:
+        # the coordinator may have decoded it before this entity
+        # or the registry existed) before subscribing, so seeding
+        # does not write state for an entity still being added.
+        self._feed_local_power_report()
         subscribe_state = getattr(unified_routing, "subscribe_state", None)
         if subscribe_state is not None:
             self._unsubscribe_projected = subscribe_state(
@@ -90,28 +231,173 @@ class _ProjectedPowerMixin:
                 _identity(self.coordinator),  # type: ignore[attr-defined]
                 lambda *args: self.async_write_ha_state(),  # type: ignore[attr-defined]
             )
+            on_remove = getattr(self, "async_on_remove", None)
+            if on_remove is not None:
+                on_remove(self._unsubscribe_projection)
 
-    async def async_will_remove_from_hass(self) -> None:
+    def _unsubscribe_projection(self) -> None:
         if self._unsubscribe_projected is not None:
             self._unsubscribe_projected()
             self._unsubscribe_projected = None
+
+    async def async_will_remove_from_hass(self) -> None:
+        self._unsubscribe_projection()
         await super().async_will_remove_from_hass()  # type: ignore[misc]
+
+
+# Boolean controls the BLE switch entities in this module implement
+# (profile boolean_controls plus low_blue_light; see const.py).
+_BOOLEAN_CONTROLS = frozenset(
+    {
+        "gradual",
+        "limit",
+        "power_off_memory",
+        "panel_enabled",
+        "ring_enabled",
+        "left_bar_enabled",
+        "right_bar_enabled",
+        "low_blue_light",
+    }
+)
+
+
+def _switch_command_supported(command: RoutedCommand) -> bool:
+    """Exact grammar for every switch command this module sends.
+
+    The caller adapter's closure sends one captured command; this
+    whitelist plus an exact match against that captured command is
+    its capability contract, so it can never claim a neighbouring
+    instance/value/kind (or a payload field the closure would
+    ignore) and record an expectation for an action not sent.
+    """
+    operation = getattr(command, "operation", None)
+    name = getattr(operation, "name", None)
+    kind = getattr(operation, "kind", None)
+    if not isinstance(name, str) or not isinstance(kind, CommandKind):
+        return False
+    semantic = (
+        command.brightness_pct,
+        command.rgb,
+        command.kelvin,
+        command.effect,
+    )
+    if any(field is not None for field in semantic):
+        return False
+    confirmed = dict(command.confirmed_state or {})
+
+    def _confirmed_ok(expected: dict[str, Any]) -> bool:
+        return all(
+            instance in expected
+            and type(expected[instance]) is type(value)
+            and expected[instance] == value
+            for instance, value in confirmed.items()
+        )
+
+    def _binary_instance(instance: str) -> bool:
+        return (
+            command.power is None
+            and command.instance == instance
+            and type(command.value) is int
+            and command.value in (0, 1)
+            and _confirmed_ok({instance: command.value})
+        )
+
+    if name.startswith("switch_"):
+        control = name.removeprefix("switch_")
+        return (
+            kind is CommandKind.ABSOLUTE
+            and control in _BOOLEAN_CONTROLS
+            and _binary_instance(control)
+        )
+    if name in ("h60b0_top_light", "h60b0_side_light", "h60b0_bottom_light"):
+        return kind is CommandKind.ABSOLUTE and _binary_instance(name)
+    if name == "appliance_power_on":
+        return (
+            kind is CommandKind.APPLIANCE_START
+            and command.power is True
+            and command.instance is None
+            and command.value is None
+            and _confirmed_ok({"powerSwitch": 1})
+        )
+    if name == "appliance_power_off":
+        return (
+            kind is CommandKind.ABSOLUTE
+            and command.power is False
+            and command.instance is None
+            and command.value is None
+            and _confirmed_ok({"powerSwitch": 0})
+        )
+    if name == "plug_power":
+        if kind is not CommandKind.ABSOLUTE:
+            return False
+        if command.instance is None:
+            # Single-outlet plug: whole-device power, value restates it.
+            return (
+                type(command.power) is bool
+                and type(command.value) is int
+                and command.value == (1 if command.power else 0)
+                and _confirmed_ok({"powerSwitch": command.value})
+            )
+        # Multi-outlet: per-outlet identity only, no aggregate power.
+        instance = command.instance
+        outlet = (
+            instance.removeprefix("outlet_")
+            if isinstance(instance, str)
+            else ""
+        )
+        return (
+            command.power is None
+            and outlet.isdigit()
+            and str(int(outlet)) == outlet
+            and _binary_instance(instance)
+        )
+    if name == "plug_total_power":
+        return kind is CommandKind.ABSOLUTE and _binary_instance("plug_total")
+    return False
 
 
 async def _dispatch(entity: Any, command: RoutedCommand, local_fn: Any) -> bool:
     """Route via UnifiedDeviceRouter when merged/Cloud only.
 
     Returns False when the caller should run its direct local path
-    (no merged cloud device, preference not Cloud only).
+    (no merged cloud device, preference not Cloud only).  The
+    caller adapter claims only the exact captured command (same
+    operation/instance/value/kind and payload), and its executor
+    re-validates before ``local_fn`` so a mismatched command fails
+    definitely-not-sent with zero writes instead of sending the
+    captured closure's action under another command's expectation.
     """
     coordinator = entity.coordinator
+    captured = command
+
+    def _supports(candidate: RoutedCommand) -> bool:
+        return _switch_command_supported(candidate) and routed_commands_match(
+            candidate, captured
+        )
+
+    async def _execute(candidate: RoutedCommand) -> Any:
+        if not _supports(candidate):
+            raise RouteCommandError(
+                CommandOutcome.DEFINITELY_NOT_SENT,
+                "Switch adapter does not implement operation "
+                f"{getattr(candidate.operation, 'name', None)!r} for "
+                f"instance {candidate.instance!r}",
+            )
+        return await local_fn()
+
     adapter = local_adapter(
         Route.BLUETOOTH,
-        lambda _command: local_fn(),
+        _execute,
         available=lambda: bool(
             getattr(coordinator, "available", None)
             if isinstance(getattr(coordinator, "available", None), bool)
             else getattr(coordinator, "last_update_success", True)
+        ),
+        supports=_supports,
+        source_id=(
+            "switch",
+            str(getattr(coordinator, "address", "")),
+            str(getattr(entity, "_attr_unique_id", "") or id(entity)),
         ),
     )
     try:
@@ -259,6 +545,13 @@ class GoveeIceMakerSwitch(_ProjectedPowerMixin, GoveeApplianceEntity, SwitchEnti
         projected = _projected_power(self)
         return projected if projected is not None else self.coordinator.is_on
 
+    @property
+    def assumed_state(self) -> bool:
+        # Shown from an unconfirmed command expectation, not from a
+        # device report: say so instead of presenting it as truth.
+        _value, provenance = _projected_instance(self, "powerSwitch")
+        return bool(provenance.get("expectation"))
+
     async def _set_power(self, enabled: bool) -> None:
         # Turning an appliance on is a start: an uncertain outcome
         # must never be resent via cloud.  Turning off is absolute.
@@ -297,29 +590,62 @@ class GoveePlugSwitch(_ProjectedPowerMixin, GoveeApplianceEntity, SwitchEntity):
         self._attr_device_info = coordinator.device_info
 
     @property
+    def _outlets(self) -> int:
+        return capability_for(self.coordinator.model).outlets or 1
+
+    def _projected_outlet(self) -> tuple[bool | None, dict[str, Any]]:
+        value, provenance = _projected_instance(
+            self, f"outlet_{self._outlet}"
+        )
+        if value is not None:
+            return value, provenance
+        if self._outlets == 1:
+            # Single-outlet plug: whole-device power *is* this
+            # outlet, so a cloud aggregate legitimately describes it.
+            return _projected_instance(self, "powerSwitch")
+        # Multi-outlet: whole-device cloud power must not invent
+        # this outlet's individual state (S2).
+        return None, {}
+
+    @property
     def is_on(self) -> bool | None:
-        if self._outlet == 0:
-            projected = _projected_power(self)
-            if projected is not None:
-                return projected
+        projected, _provenance = self._projected_outlet()
+        if projected is not None:
+            return projected
         states = (self.coordinator.data or {}).get("plug_switch_states")
         if states and self._outlet < len(states):
             return states[self._outlet]
-        return self.coordinator.is_on if self._outlet == 0 else None
+        if self._outlets == 1:
+            return self.coordinator.is_on
+        return None
+
+    @property
+    def assumed_state(self) -> bool:
+        _value, provenance = self._projected_outlet()
+        return bool(provenance.get("expectation"))
 
     @property
     def available(self) -> bool:
         return super().available or _cloud_available(self)
 
     async def _set_power(self, enabled: bool) -> None:
+        # Per-outlet identity (S2): only a single-outlet plug maps
+        # to whole-device powerSwitch/cloud power.  On a
+        # multi-outlet plug every outlet, including outlet 0, is
+        # its own instance, so a cloud whole-device write is never
+        # substituted for one outlet and the expectation recorded
+        # is for that outlet alone.
+        single = self._outlets == 1
         command = RoutedCommand(
             operation=Operation("plug_power", CommandKind.ABSOLUTE),
-            power=enabled if self._outlet == 0 else None,
-            instance=None if self._outlet == 0 else f"outlet_{self._outlet}",
+            power=enabled if single else None,
+            instance=None if single else f"outlet_{self._outlet}",
             value=1 if enabled else 0,
-            confirmed_state={"powerSwitch": 1 if enabled else 0}
-            if self._outlet == 0
-            else {},
+            confirmed_state=(
+                {"powerSwitch": 1 if enabled else 0}
+                if single
+                else {f"outlet_{self._outlet}": 1 if enabled else 0}
+            ),
         )
         if not await _dispatch(
             self,
@@ -354,17 +680,58 @@ class GoveePlugTotalSwitch(_ProjectedPowerMixin, GoveeApplianceEntity, SwitchEnt
         self._attr_unique_id = f"{coordinator.address.replace(':', '').lower()}_plug_total"
         self._attr_device_info = coordinator.device_info
 
+    def _derived(self) -> tuple[bool | None, float, bool]:
+        """(value, observed_at, expectation) from outlet reports."""
+        values = []
+        newest = 0.0
+        expectation = False
+        for index in range(self._outlets):
+            value, provenance = _projected_instance(
+                self, f"outlet_{index}"
+            )
+            if value is None:
+                return None, 0.0, False
+            values.append(value)
+            newest = max(
+                newest, float(provenance.get("observed_at") or 0)
+            )
+            expectation = expectation or bool(
+                provenance.get("expectation")
+            )
+        return all(values), newest, expectation
+
     @property
     def is_on(self) -> bool | None:
-        # Whole-device projected power off means every outlet is
-        # off; projected on does not prove each outlet, so the
-        # per-outlet local derivation still decides that case.
+        derived, derived_at, _expectation = self._derived()
+        total, total_provenance = _projected_instance(self, "plug_total")
+        total_at = float(total_provenance.get("observed_at") or 0)
+        if total is not None and (
+            derived is None or total_at >= derived_at
+        ):
+            return total
+        if derived is not None:
+            return derived
+        # Whole-device projected power off means the all-outlets
+        # state is off; projected on does not prove each outlet.
+        # This derives only the aggregate, never individual
+        # outlet states.
         if _projected_power(self) is False:
             return False
         states = (self.coordinator.data or {}).get("plug_switch_states")
         if not states or len(states) < self._outlets:
             return None
         return all(states[: self._outlets])
+
+    @property
+    def assumed_state(self) -> bool:
+        derived, derived_at, derived_expectation = self._derived()
+        total, total_provenance = _projected_instance(self, "plug_total")
+        total_at = float(total_provenance.get("observed_at") or 0)
+        if total is not None and (
+            derived is None or total_at >= derived_at
+        ):
+            return bool(total_provenance.get("expectation"))
+        return derived_expectation
 
     async def _set_all_local(self, enabled: bool) -> None:
         for outlet in range(self._outlets):
@@ -375,6 +742,7 @@ class GoveePlugTotalSwitch(_ProjectedPowerMixin, GoveeApplianceEntity, SwitchEnt
             operation=Operation("plug_total_power", CommandKind.ABSOLUTE),
             instance="plug_total",
             value=1 if enabled else 0,
+            confirmed_state={"plug_total": 1 if enabled else 0},
         )
         if not await _dispatch(
             self, command, lambda: self._set_all_local(enabled)

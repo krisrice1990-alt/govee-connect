@@ -369,6 +369,9 @@ class _NotificationMixin(_CoordinatorBase):
         if self._bulk_query_incomplete:
             return False
         packet = build_bulk_status_query(self._authorization_profile(), domains=domains)
+        # Causality for the bulk reply, captured before the query
+        # is written (S3); see coordinator._capture_report_token.
+        self._capture_report_token(expires_at=deadline, keep_existing=True)
         baseline = {"bulk_status": self._field_revisions.get("bulk_status", 0)}
         generation, token = self._profile_generation, self._notification_token
         attempted = succeeded = False

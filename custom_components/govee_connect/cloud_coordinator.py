@@ -40,6 +40,8 @@ explicit target; automatic failover happens only for merged devices.
 from __future__ import annotations
 
 import logging
+import math
+import re
 import time
 from collections.abc import Callable
 from datetime import timedelta
@@ -67,6 +69,7 @@ from .const import CONF_API_KEY, CONF_CLOUD_FALLBACK, CONF_CONNECTION_PREFERENCE
 from .routing import (
     DEVICE_PREFERENCES_OPTION,
     VERIFIED_LINKS_OPTION,
+    CommandKind,
     CommandOutcome,
     ConnectionPreference,
     DeviceIdentity,
@@ -103,19 +106,80 @@ DISCOVERY_REFRESH_SECONDS = 900.0
 # Local appliance control keys -> candidate cloud capability instances.
 # A command is only supported via cloud when the account device
 # actually reports that capability; nothing is guessed.
+# Only aliases a real local producer emits.  In particular the
+# constant-temperature *switch* instance is not aliased to
+# targetTemperature: writing 0/1 there would set a temperature,
+# not toggle constant-temperature mode.  (The number entity's
+# projection instance is already "target_temperature".)
 _CLOUD_INSTANCE_ALIASES: dict[str, tuple[str, ...]] = {
-    "power": ("powerSwitch",),
     "target_temperature": ("targetTemperature",),
-    "constant_temperature": ("targetTemperature",),
     "kettle_temperature": ("targetTemperature",),
     "auto_humidity": ("targetHumidity",),
-    "target_humidity": ("targetHumidity",),
     "shake": ("oscillationToggle",),
-    "oscillation": ("oscillationToggle",),
     "child_lock": ("childLock",),
     "gear": ("gear",),
     "mode": ("workMode",),
 }
+
+# Exact operation grammar the cloud adapter implements (S1 adapter
+# contract).  Every RoutedCommand producer in the integration is
+# listed; an operation/kind/shape outside this whitelist is not
+# claimed, however plausible its instance looks, because the cloud
+# executor would otherwise send a different action than the
+# expectation it records.  ``cloud_<instance>`` commands come from
+# the cloud entities themselves and are validated against the
+# reported capability of exactly that instance.
+_BOOLEAN_CONTROLS = frozenset(
+    {
+        "gradual",
+        "limit",
+        "power_off_memory",
+        "panel_enabled",
+        "ring_enabled",
+        "left_bar_enabled",
+        "right_bar_enabled",
+        "low_blue_light",
+    }
+)
+# Appliance number key -> (projection instance, kind, min, max, step),
+# mirroring appliance_control_entities._NUMBER_SPECS and its kind
+# rules; the cloud write must additionally satisfy the reported
+# capability's range/options/type.
+_APPLIANCE_NUMBERS: dict[str, tuple[str, CommandKind, float, float, float]] = {
+    "gear": ("gear", CommandKind.ABSOLUTE, 0, 255, 1),
+    "auto_humidity": ("auto_humidity", CommandKind.ABSOLUTE, 0, 100, 1),
+    "constant_temperature": (
+        "target_temperature", CommandKind.HEATING, 0, 300, 0.5,
+    ),
+    "shake_speed": ("shake_speed", CommandKind.ABSOLUTE, 1, 3, 1),
+    "shake_angle": ("shake_angle", CommandKind.ABSOLUTE, 30, 180, 1),
+    "timer_hour": ("timer_hour", CommandKind.TIMER, 0, 23, 1),
+    "timer_minute": ("timer_minute", CommandKind.TIMER, 0, 59, 1),
+    "delay_minutes": ("delay_minutes", CommandKind.TIMER, 0, 1440, 1),
+    "keep_warm_minutes": (
+        "keep_warm_minutes", CommandKind.TIMER, 0, 1440, 1,
+    ),
+    "kettle_temperature": (
+        "kettle_temperature", CommandKind.HEATING, 0, 100, 1,
+    ),
+    "ice_size": ("ice_size", CommandKind.ABSOLUTE, 0, 255, 1),
+}
+_APPLIANCE_SWITCHES = frozenset(
+    {
+        "child_lock",
+        "shake",
+        "constant_temperature",
+        "timer",
+        "delay_start",
+        "keep_warm",
+    }
+)
+# Capability type suffixes that are writable at all.  Property/event
+# capabilities are read-only observations; unknown suffixes are
+# never guessed at.
+_WRITABLE_SUFFIXES = frozenset(
+    {"on_off", "toggle", "range", "mode", "dynamic_scene", "color_setting"}
+)
 
 
 class _PreSendHomeAssistantError(HomeAssistantError, PreSendError):
@@ -555,7 +619,13 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                         source=observation.source,
                         confirmed=observation.confirmed,
                         expectation=observation.expectation,
+                        report_generation=observation.report_generation,
+                        command_generation=observation.command_generation,
                     )
+                merged_router.command_generation = max(
+                    merged_router.command_generation,
+                    local_router.command_generation,
+                )
                 local_router.state.clear()
 
     def repartition(self) -> None:
@@ -600,9 +670,13 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                     # cloud polling; local state is authoritative.
                     continue
                 requested_at = time.time()
+                # Causality (S3): a poll requested before a command
+                # carries pre-command values however late the
+                # response lands; capture the generation now.
+                router = self.router_for(device)
+                causal_generation = router.command_generation
                 values, online = await self.client.async_get_state(device)
                 if values:
-                    router = self.router_for(device)
                     for instance, value in values.items():
                         result = router.note_state(
                             instance,
@@ -610,6 +684,7 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                             observed_at=requested_at,
                             source=Route.CLOUD,
                             confirmed=False,
+                            command_generation=causal_generation,
                         )
                         if result.accepted_incoming:
                             device.state[instance] = value
@@ -668,48 +743,408 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         )
         self.async_set_updated_data(self.devices)
 
+    # -- cloud adapter capability contract ----------------------------------
+    @staticmethod
+    def _capability_write_value(
+        capability: Capability,
+        value: Any,
+        *,
+        allow_option_name: bool = False,
+    ) -> tuple[bool, Any]:
+        """Validate ``value`` against one reported capability.
+
+        Returns ``(True, write_value)`` only when the value can be
+        sent exactly as the command expectation records it: option
+        membership (type-sensitive), range bounds and precision,
+        and the parameter data type are all checked, and nothing is
+        clamped or truncated into range.  ``allow_option_name`` is
+        for the appliance mode select, whose value is a mode name:
+        it maps through the capability's option names to the option
+        value the API expects, exactly as the cloud select does.
+        """
+        if capability.suffix not in _WRITABLE_SUFFIXES:
+            return False, None
+        data_type = str(capability.parameters.get("dataType") or "").upper()
+        options = capability.options
+        if options:
+            for option in options:
+                option_value = option.get("value")
+                if type(option_value) is type(value) and option_value == value:
+                    return True, value
+            if allow_option_name and isinstance(value, str):
+                matches = [
+                    option.get("value")
+                    for option in options
+                    if str(option.get("name", "")).casefold()
+                    == value.casefold()
+                ]
+                if len(matches) == 1:
+                    return True, matches[0]
+            return False, None
+        if data_type == "ENUM":
+            # An enum capability with no reported options cannot be
+            # validated; never guess a value for it.
+            return False, None
+        value_range = capability.range
+        if value_range is not None:
+            if type(value) not in (int, float) or not math.isfinite(value):
+                return False, None
+            if data_type == "INTEGER" and type(value) is not int:
+                return False, None
+            minimum, maximum, step = value_range
+            if not minimum <= value <= maximum:
+                return False, None
+            steps = (value - minimum) / step
+            if not math.isclose(steps, round(steps), rel_tol=0.0, abs_tol=1e-9):
+                return False, None
+            return True, value
+        if capability.suffix in ("on_off", "toggle"):
+            # No options/range reported: the only evidenced grammar
+            # for these suffixes is the 0/1 the entities send.
+            if type(value) is int and value in (0, 1):
+                return True, value
+            return False, None
+        if capability.suffix == "color_setting" and capability.instance == "colorRgb":
+            if type(value) is int and 0 <= value <= 0xFFFFFF:
+                return True, value
+            return False, None
+        # Range/mode/scene/colour-temperature capabilities without
+        # reported bounds or options cannot be validated exactly.
+        return False, None
+
     def _command_capabilities(
         self, device: CloudDevice, command: RoutedCommand
     ) -> list[tuple[Capability, Any]] | None:
-        """Map a routed command to cloud capability writes, or None."""
-        writes: list[tuple[Capability, Any]] = []
+        """Map a routed command to cloud capability writes, or None.
 
-        def need(instance: str, value: Any) -> bool:
-            capability = device.capability(instance)
+        This is both the supports predicate and the executor's
+        pre-send validation (they share it, so they cannot drift):
+        ``None`` means the command is refused before any cloud
+        request, with zero writes.  The operation/kind/shape must
+        match the whitelist of commands the integration actually
+        produces, every value must satisfy the reported capability
+        it would be written to, duplicate instance+semantic fields
+        and power-off-plus-brightness/effect combinations are
+        rejected, and ``confirmed_state`` may only restate fields
+        this command really sends.
+        """
+        operation = getattr(command, "operation", None)
+        name = getattr(operation, "name", None)
+        kind = getattr(operation, "kind", None)
+        if not isinstance(name, str) or not isinstance(kind, CommandKind):
+            return None
+        try:
+            confirmed = dict(command.confirmed_state or {})
+        except (TypeError, ValueError):
+            return None
+
+        writes: list[tuple[Capability, Any]] = []
+        # Instance -> value this command really sends, for the
+        # confirmed_state restatement check.
+        sent: dict[str, Any] = {}
+
+        def capability_for(instance: str) -> Capability | None:
+            matches = [c for c in device.capabilities if c.instance == instance]
+            # A duplicated instance is ambiguous: which capability's
+            # grammar applies cannot be proven, so claim neither.
+            return matches[0] if len(matches) == 1 else None
+
+        def need(
+            instance: str,
+            value: Any,
+            *,
+            sent_instance: str | None = None,
+            sent_value: Any = None,
+            allow_option_name: bool = False,
+        ) -> bool:
+            capability = capability_for(instance)
             if capability is None:
                 return False
-            writes.append((capability, value))
+            ok, write_value = self._capability_write_value(
+                capability, value, allow_option_name=allow_option_name
+            )
+            if not ok:
+                return False
+            if any(existing.instance == instance for existing, _ in writes):
+                return False  # duplicate write to one capability
+            writes.append((capability, write_value))
+            sent[sent_instance or instance] = (
+                value if sent_value is None else sent_value
+            )
             return True
 
-        if command.power is not None and not need("powerSwitch", 1 if command.power else 0):
-            return None
-        if command.brightness_pct is not None and not need(
-            "brightness", max(1, min(100, int(command.brightness_pct)))
-        ):
-            return None
-        if command.rgb is not None and not need("colorRgb", rgb_tuple_to_int(command.rgb)):
-            return None
-        if command.kelvin is not None and not need(
-            "colorTemperatureK", int(command.kelvin)
-        ):
-            return None
-        if command.effect is not None:
-            scene = device.capability("lightScene") or device.capability("workMode")
-            if scene is None or command.effect not in scene.option_names:
-                return None
-            writes.append((scene, scene.option_value(command.effect)))
-        if command.instance is not None:
-            candidates = _CLOUD_INSTANCE_ALIASES.get(
-                command.instance, (command.instance,)
+        def need_instance(
+            instance: str,
+            value: Any,
+            *,
+            allow_option_name: bool = False,
+        ) -> bool:
+            """Write a local instance via its cloud alias, if reported."""
+            candidates = _CLOUD_INSTANCE_ALIASES.get(instance, (instance,))
+            for candidate in candidates:
+                if capability_for(candidate) is not None:
+                    return need(
+                        candidate,
+                        value,
+                        sent_instance=instance,
+                        allow_option_name=allow_option_name,
+                    )
+            return False
+
+        def no_semantic() -> bool:
+            return all(
+                field is None
+                for field in (
+                    command.power,
+                    command.brightness_pct,
+                    command.rgb,
+                    command.kelvin,
+                    command.effect,
+                )
             )
-            capability = next(
-                (device.capability(name) for name in candidates if device.capability(name)),
-                None,
+
+        def binary_instance(instance: str) -> bool:
+            return (
+                no_semantic()
+                and command.instance == instance
+                and type(command.value) is int
+                and command.value in (0, 1)
+                and need_instance(instance, command.value)
             )
-            if capability is None:
+
+        def finish() -> list[tuple[Capability, Any]] | None:
+            if not writes:
                 return None
-            writes.append((capability, command.value))
-        return writes or None
+            # confirmed_state may only restate, exactly, a field
+            # this command sends; an extra or mismatched entry
+            # would become an expectation for an unsent action.
+            for instance, value in confirmed.items():
+                if instance not in sent:
+                    return None
+                if type(sent[instance]) is not type(value) or sent[instance] != value:
+                    return None
+            return writes
+
+        # -- whole-light commands -------------------------------------
+        if name == "light_turn_on":
+            if (
+                kind is not CommandKind.ABSOLUTE
+                or command.power is not True
+                or command.instance is not None
+                or command.value is not None
+            ):
+                return None
+            if command.rgb is not None and command.kelvin is not None:
+                return None  # one would be ignored/last-wins
+            if not need("powerSwitch", 1):
+                return None
+            if command.brightness_pct is not None:
+                if type(command.brightness_pct) is not int or not (
+                    1 <= command.brightness_pct <= 100
+                ):
+                    return None
+                if not need("brightness", command.brightness_pct):
+                    return None
+            if command.rgb is not None:
+                rgb = command.rgb
+                if (
+                    not isinstance(rgb, (list, tuple))
+                    or len(rgb) != 3
+                    or any(
+                        type(channel) is not int or not 0 <= channel <= 255
+                        for channel in rgb
+                    )
+                ):
+                    return None
+                if not need("colorRgb", rgb_tuple_to_int(tuple(rgb))):
+                    return None
+            if command.kelvin is not None:
+                if type(command.kelvin) is not int:
+                    return None
+                if not need("colorTemperatureK", command.kelvin):
+                    return None
+            if command.effect is not None:
+                if not isinstance(command.effect, str) or not command.effect.strip():
+                    return None
+                scene = capability_for("lightScene") or capability_for("workMode")
+                if scene is None or command.effect not in scene.option_names:
+                    return None
+                if not need(
+                    scene.instance,
+                    scene.option_value(command.effect),
+                    sent_instance=scene.instance,
+                ):
+                    return None
+            return finish()
+        if name == "light_turn_off":
+            if (
+                kind is not CommandKind.ABSOLUTE
+                or command.power is not False
+                or command.instance is not None
+                or command.value is not None
+                or command.brightness_pct is not None
+                or command.rgb is not None
+                or command.kelvin is not None
+                or command.effect is not None
+            ):
+                return None
+            return finish() if need("powerSwitch", 0) else None
+
+        # -- appliance / plug power ------------------------------------
+        if name == "appliance_power_on":
+            if (
+                kind is not CommandKind.APPLIANCE_START
+                or command.power is not True
+                or command.instance is not None
+                or command.value is not None
+                or command.brightness_pct is not None
+                or command.rgb is not None
+                or command.kelvin is not None
+                or command.effect is not None
+            ):
+                return None
+            return finish() if need("powerSwitch", 1) else None
+        if name == "appliance_power_off":
+            if (
+                kind is not CommandKind.ABSOLUTE
+                or command.power is not False
+                or command.instance is not None
+                or command.value is not None
+                or command.brightness_pct is not None
+                or command.rgb is not None
+                or command.kelvin is not None
+                or command.effect is not None
+            ):
+                return None
+            return finish() if need("powerSwitch", 0) else None
+        if name == "plug_power":
+            if kind is not CommandKind.ABSOLUTE or any(
+                field is not None
+                for field in (
+                    command.brightness_pct,
+                    command.rgb,
+                    command.kelvin,
+                    command.effect,
+                )
+            ):
+                return None
+            if command.instance is None:
+                # Single-outlet plug: whole-device power; the value
+                # field restates it and must agree.
+                if (
+                    type(command.power) is not bool
+                    or type(command.value) is not int
+                    or command.value != (1 if command.power else 0)
+                ):
+                    return None
+                return finish() if need("powerSwitch", command.value) else None
+            # Multi-outlet: per-outlet identity; a whole-device
+            # power field would duplicate/invent aggregate state.
+            if command.power is not None or not re.fullmatch(
+                r"outlet_(0|[1-9]\d*)", command.instance
+            ):
+                return None
+            return finish() if binary_instance(command.instance) else None
+        if name == "plug_total_power":
+            if kind is not CommandKind.ABSOLUTE:
+                return None
+            return finish() if binary_instance("plug_total") else None
+
+        # -- boolean / sub-light switches ------------------------------
+        if name.startswith("switch_"):
+            control = name.removeprefix("switch_")
+            if kind is not CommandKind.ABSOLUTE or control not in _BOOLEAN_CONTROLS:
+                return None
+            return finish() if binary_instance(control) else None
+        if name in ("h60b0_top_light", "h60b0_side_light", "h60b0_bottom_light"):
+            if kind is not CommandKind.ABSOLUTE:
+                return None
+            return finish() if binary_instance(name) else None
+
+        # -- appliance mode / number / switch --------------------------
+        if name == "appliance_mode":
+            if (
+                kind is not CommandKind.APPLIANCE_START
+                or not no_semantic()
+                or command.instance != "mode"
+                or not isinstance(command.value, str)
+                or not command.value
+            ):
+                return None
+            return (
+                finish()
+                if need_instance("mode", command.value, allow_option_name=True)
+                else None
+            )
+        if name.startswith("appliance_number_"):
+            key = name.removeprefix("appliance_number_")
+            spec = _APPLIANCE_NUMBERS.get(key)
+            if spec is None:
+                return None
+            instance, expected_kind, minimum, maximum, step = spec
+            value = command.value
+            if (
+                kind is not expected_kind
+                or not no_semantic()
+                or command.instance != instance
+                or type(value) not in (int, float)
+                or not math.isfinite(value)
+                or not minimum <= value <= maximum
+            ):
+                return None
+            steps = (value - minimum) / step
+            if not math.isclose(steps, round(steps), rel_tol=0.0, abs_tol=1e-9):
+                return None
+            return finish() if need_instance(instance, value) else None
+        if name.startswith("appliance_switch_"):
+            key = name.removeprefix("appliance_switch_")
+            if key not in _APPLIANCE_SWITCHES:
+                return None
+            if type(command.value) is not int or command.value not in (0, 1):
+                return None
+            if command.value == 1 and key in {"timer", "delay_start", "keep_warm"}:
+                expected_kind = CommandKind.TIMER
+            elif command.value == 1 and key == "constant_temperature":
+                expected_kind = CommandKind.HEATING
+            else:
+                expected_kind = CommandKind.ABSOLUTE
+            if kind is not expected_kind:
+                return None
+            return finish() if binary_instance(key) else None
+
+        # -- cloud entities' own commands ------------------------------
+        if name.startswith("cloud_"):
+            instance = name.removeprefix("cloud_")
+            if (
+                not instance
+                or not no_semantic()
+                or command.instance != instance
+                or command.value is None
+            ):
+                return None
+            # Safety kind must match cloud_entities._control's
+            # inference for this instance/value/device.
+            lowered = instance.lower()
+            if "timer" in lowered or "delay" in lowered:
+                expected_kind = CommandKind.TIMER
+            elif "temperature" in lowered and command.value not in (0, False):
+                expected_kind = CommandKind.HEATING
+            elif (
+                instance == "powerSwitch"
+                and command.value in (1, True)
+                and not device.is_light
+            ):
+                expected_kind = CommandKind.APPLIANCE_START
+            else:
+                expected_kind = CommandKind.ABSOLUTE
+            if kind is not expected_kind:
+                return None
+            # Exact instance only: no alias guessing for a command
+            # that already names a cloud capability.
+            return finish() if need(instance, command.value) else None
+
+        return None
+
 
     def cloud_supports(self, device: CloudDevice, command: RoutedCommand) -> bool:
         return self._command_capabilities(device, command) is not None
