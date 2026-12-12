@@ -124,6 +124,8 @@ _mod(
     ATTR_COLOR_MODE="color_mode",
     ATTR_COLOR_TEMP_KELVIN="color_temp_kelvin",
     ATTR_EFFECT="effect",
+    ATTR_FLASH="flash",
+    ATTR_TRANSITION="transition",
     ATTR_RGB_COLOR="rgb_color",
     EFFECT_OFF="off",
     ColorMode=_ColorMode,

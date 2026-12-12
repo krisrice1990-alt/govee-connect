@@ -1,4 +1,5 @@
 """v0.4.0 integration wiring: H5160/H5161 strip, credential persistence."""
+import json
 import pathlib
 import unittest
 
@@ -11,9 +12,12 @@ class StripWiring(unittest.TestCase):
         const = (CC / "const.py").read_text()
         self.assertIn('"H5160"', const)
         self.assertIn('"H5161"', const)
-        manifest = (CC / "manifest.json").read_text()
-        self.assertIn("*H516*", manifest)
-        self.assertIn('"version": "0.5.1"', manifest)  # bumped in 0.5.1
+        manifest_text = (CC / "manifest.json").read_text()
+        self.assertIn("*H516*", manifest_text)
+        # Version-agnostic: a well-formed manifest version, not a pin
+        # to the release that wired these models.
+        version = json.loads(manifest_text)["version"]
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
 
     def test_discovery_and_entities(self):
         import importlib.util
