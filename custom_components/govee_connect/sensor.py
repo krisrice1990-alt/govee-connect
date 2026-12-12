@@ -9,7 +9,7 @@ from . import GoveeBLEConfigEntry
 from .appliance_coordinator import GoveeApplianceCoordinator
 from .appliance_entity import GoveeApplianceEntity
 from .appliance_entity import GoveePassiveSensorEntity
-from .const import ICE_MAKER_MODELS, KETTLE_TEMPERATURE_MODELS
+from .const import ICE_MAKER_MODELS, KETTLE_TEMPERATURE_MODELS, PLUG_MODELS
 from .coordinator import GoveeBLECoordinator
 from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
 from .sensor_protocol import (
@@ -90,6 +90,13 @@ async def async_setup_entry(
             async_add_entities([GoveeIceMakerWorkStatus(coordinator)])
         elif coordinator.model in KETTLE_TEMPERATURE_MODELS:
             async_add_entities([GoveeKettleTemperatureSensor(coordinator)])
+        elif coordinator.model in PLUG_MODELS and coordinator.model == "H5086":
+            async_add_entities([
+                GoveePlugElectricSensor(coordinator, "plug_power_w", "Power", "W"),
+                GoveePlugElectricSensor(coordinator, "plug_voltage_v", "Voltage", "V"),
+                GoveePlugElectricSensor(coordinator, "plug_current_a", "Current", "A"),
+                GoveePlugElectricSensor(coordinator, "plug_energy_kwh", "Energy", "kWh"),
+            ])
         return
     if coordinator.model != "H6199":
         return
@@ -455,3 +462,19 @@ class GoveeEncryptedEventBatterySensor(_GoveePassiveClimateSensor):
     def native_value(self) -> int | None:
         data = self.coordinator.data
         return data.battery_pct if isinstance(data, EncryptedEventAdvertisement) else None
+
+
+class GoveePlugElectricSensor(GoveeApplianceEntity, SensorEntity):
+    """H5086 electric reading (APK layout, source-derived, unproven)."""
+
+    def __init__(self, coordinator, key: str, name: str, unit: str) -> None:
+        super().__init__(coordinator)
+        self._key = key
+        self._attr_name = name
+        self._attr_native_unit_of_measurement = unit
+        self._attr_unique_id = f"{coordinator.address.replace(':', '').lower()}_{key}"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def native_value(self):
+        return (self.coordinator.data or {}).get(self._key)

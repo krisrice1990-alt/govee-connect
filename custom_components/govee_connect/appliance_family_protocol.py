@@ -1,0 +1,1323 @@
+"""Local BLE frames for Govee appliance families beyond primary power.
+
+Pure module: no Home Assistant imports, no I/O.  Every layout here is taken
+from a named decompiled controller/bean in the Govee Home APK evidence
+(dex5 ``com.govee.h71xx`` packages, dex18 ``com.govee.base_h71xx``, dex16
+``com.govee.base2light.ble.controller``); the inventory in
+``inventory-appliances.md`` cites the exact file/class per family.  Nothing
+here is inferred from a model name: a model only gets a builder when the APK
+package that serves that SKU (its ``Support``/``ApplicationImp`` SKU list)
+contains the controller.  Models without that evidence raise
+:class:`InsufficientEvidenceError` instead of sending an invented frame.
+
+Envelope (dex16 ``AbsSingleController`` + ``BleUtils.generate20Bytes``):
+20 bytes, ``[pro, command, payload..., 0 padding, XOR of bytes 0..18]``.
+Reads use pro ``0xAA``; ordinary writes pro ``0x33``; the
+``AbsSingelMultiSyncController`` families override the write pro to ``0x3A``
+(``BleProtocolConstants.v1()`` in dex18 ``base_h71xx/sku_base``) and their
+write replies carry the full body from byte 2, while ordinary write replies
+carry a success byte at byte 2 (``AbsSingleController.t()``: ``value[2]==0``)
+and any body from byte 3.  Read replies carry the body from byte 2.
+
+This module does not replace ``appliance_protocol.py`` (H7172 ice-maker power
+/ work status and kettle temperature stay there); it adds the mode, gear,
+humidity, temperature, timer and setting frames those families were missing.
+No hardware claim is made: these are APK serializer layouts, unproven on a
+physical device until tested against one.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+FRAME_SIZE = 20
+PRO_READ = 0xAA
+PRO_WRITE = 0x33
+PRO_WRITE_SYNC = 0x3A  # BleProtocolConstants.v1() == DiyConstant.W == 58
+
+CMD_POWER = 0x01
+CMD_MODE = 0x05  # BleProtocolConstants.d0()
+CMD_SETTING = 0x1F  # BleProtocolConstants.D() == 31
+CMD_ABNORMAL = 0x17  # BleProtocolConstants.w() == 23
+CMD_STATE = 0x19  # BleProtocolConstants.X0()/O() == 25
+CMD_TIMER_GROUP = 0x13  # BleProtocolConstants.k1() == 19
+CMD_CONSTANT_TEMP = 0x1A  # BleProtocolConstants.E() == 26
+CMD_KEEP_WARM = 0x22  # BleProtocolConstants.a0() == 34
+CMD_DELAY_START = 0x23  # BleProtocolConstants.I() == 35
+CMD_REAL_TIME_TEMP = 0x10  # BleProtocolConstants.P() == 16
+
+# GATT identifiers evidenced in the APK packages (service/write appear in the
+# dex5/dex18 h71xx sources; read is the coordinator's existing notify char).
+CONTROL_SERVICE_UUID = "00010203-0405-0607-0809-0a0b0c0d1910"
+WRITE_UUID = "00010203-0405-0607-0809-0a0b0c0d2b11"
+READ_UUID = "00010203-0405-0607-0809-0a0b0c0d2b10"
+
+
+class LocalVerdict(StrEnum):
+    IMPLEMENTABLE = "implementable"
+    CLOUD_ONLY = "cloud_only"
+    INSUFFICIENT = "insufficient_evidence"
+
+
+class InsufficientEvidenceError(ValueError):
+    """Raised when no APK-evidenced local layout exists for the request."""
+
+
+def _xor(data: bytes | bytearray) -> int:
+    out = 0
+    for byte in data:
+        out ^= byte
+    return out
+
+
+def build_frame(pro: int, command: int, payload: bytes = b"") -> bytes:
+    """Build one 20-byte XOR-signed frame (``BleUtils.generate20Bytes``)."""
+    if not 0 <= pro <= 0xFF or not 0 <= command <= 0xFF:
+        raise ValueError("pro/command must be single bytes")
+    if len(payload) > FRAME_SIZE - 3:
+        raise ValueError("payload does not fit a 20-byte frame")
+    frame = bytearray((pro, command))
+    frame.extend(payload)
+    frame.extend(bytes(FRAME_SIZE - 1 - len(frame)))
+    frame.append(_xor(frame))
+    return bytes(frame)
+
+
+def parse_frame(frame: bytes) -> tuple[int, int, bytes] | None:
+    """Validate a frame; return ``(pro, command, body-from-byte-2)``."""
+    if len(frame) != FRAME_SIZE or _xor(frame[:19]) != frame[19]:
+        return None
+    return frame[0], frame[1], bytes(frame[2:19])
+
+
+def write_ack_success(frame: bytes, command: int, pro: int = PRO_WRITE) -> bool | None:
+    """Ordinary write reply: pro/command match, byte 2 == 0 means success.
+
+    ``AbsSingleController.t()`` in dex16.  ``None`` when the frame is not a
+    reply to this command at all.
+    """
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != pro or parsed[1] != command:
+        return None
+    return frame[2] == 0
+
+
+def _byte(value: int, name: str) -> int:
+    if type(value) is not int or not 0 <= value <= 0xFF:
+        raise ValueError(f"{name} must be an int in 0..255")
+    return value
+
+
+def _be16(value: int) -> bytes:
+    """``BleUtil.getSignedBytesFor2(value, true)``: big-endian signed 16-bit."""
+    if type(value) is not int or not -0x8000 <= value <= 0xFFFF:
+        raise ValueError("value does not fit 16 bits")
+    return (value & 0xFFFF).to_bytes(2, "big")
+
+
+def _be16_signed(data: bytes) -> int:
+    return int.from_bytes(data[:2], "big", signed=True)
+
+
+# --------------------------------------------------------------------------
+# Capability table.  One row per APK package group; ``models`` are the SKUs
+# that package's Support/ApplicationImp lists, not name-pattern guesses.
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ApplianceFamily:
+    family: str
+    models: tuple[str, ...]
+    apk_package: str
+    verdict: LocalVerdict
+    mode_write_pro: int | None  # pro byte for CMD_MODE writes, None = no mode write
+    modes: dict[str, int] = field(default_factory=dict)
+    capabilities: tuple[str, ...] = ()
+    evidence: tuple[str, ...] = ()
+    gates: str = ""
+
+
+FAMILIES: tuple[ApplianceFamily, ...] = (
+    ApplianceFamily(
+        "fan_h7111", ("H7111", "H7101", "H7102"), "com.govee.h7111",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE,
+        {"gear": 1, "custom": 2, "auto": 3, "sleep": 5, "natural": 6, "storm": 7},
+        ("mode", "gear", "custom", "auto", "shake", "current_mode"),
+        ("dex5 h7111/ble/controller/Mode{,Gear,Auto,Custom,Cur,Shake}Controller.java",
+         "dex5 h7111/adjust/Mode.java", "dex5 h7111/pact/Support.java (H7101/H7102)"),
+    ),
+    ApplianceFamily(
+        "fan_h7105", ("H7105", "H7103", "H7107"), "com.govee.h7105",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"gear": 1, "auto": 2, "sleep": 3, "natural": 4, "custom": 5},
+        ("mode", "gear", "shake_oscillation", "common_switch_read"),
+        ("dex5 h7105/ble/controller/H7105{Mode,Shake}Controller.java",
+         "dex5 h7105/adjust/{Mode,ShakeBean}.java",
+         "dex5 h7105/pact/Support.java (H7103/H7107)"),
+        "Mode byte values differ from h7111 (auto=2, custom=5); do not merge.",
+    ),
+    ApplianceFamily(
+        "fan_h7112", ("H7112",), "com.govee.h7112",
+        LocalVerdict.INSUFFICIENT, None,
+        {"gear": 1, "auto": 2, "sleep": 3, "natural": 4},
+        (),
+        ("dex5 h7112/bean/Mode.java", "dex5 h7112/BleSwitchCmdBuilderV1.java"),
+        "Mode bean exists but no mode controller serializer in dex5; "
+        "write layout unproven, so no builder is offered.",
+    ),
+    ApplianceFamily(
+        "fan_h7106", ("H7106",), "com.govee.h7106",
+        LocalVerdict.INSUFFICIENT, None, {}, (),
+        ("dex5 h7106/config/H7106TempConfigObject.java",),
+        "No BLE controller package in evidence; power-only stays as-is.",
+    ),
+    ApplianceFamily(
+        "purifier_h7121", ("H7121",), "com.govee.h7121",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE, {},
+        ("gear", "child_lock", "filter_state", "indicator_light", "night_light"),
+        ("dex5 h7121/ble/controller/{Gear,ChildLock,FilterState,IndicatorLight,NightLight}Controller.java",
+         "dex5 h7121/BleProtocolConstants.java"),
+        "Gear is cmd 0x05 payload [gear] alone, not [mode, gear].",
+    ),
+    ApplianceFamily(
+        "purifier_h7122", ("H7122",), "com.govee.h7122",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE,
+        {"gear": 1, "custom": 2, "auto": 3, "sleep": 5},
+        ("mode", "air_quality", "child_lock", "filter_state", "timer_group"),
+        ("dex5 h7122/ble/controller/{Mode,CustomMode,AirQuality,ChildLock,FilterState,TimerGroupControllerV3}.java",
+         "dex5 h7122/adjust/{Mode,ModeInfo}.java"),
+        "CustomModeController alone uses the sync pro 0x3A.",
+    ),
+    ApplianceFamily(
+        "purifier_h7120", ("H7120",), "com.govee.h7120",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"gear": 1, "auto": 3, "sleep": 5},
+        ("mode", "state_air_quality"),
+        ("dex5 h7120/ble/controller/{Mode,StateInfo}Controller.java",
+         "dex5 h7120/adjust/{Mode,ModeInfo}.java"),
+    ),
+    ApplianceFamily(
+        "purifier_h7123", ("H7123",), "com.govee.h7123",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"gear": 1, "auto": 3, "sleep": 5},
+        ("mode", "state_air_quality"),
+        ("dex5 h7123/ble/controller/{Mode,StateInfo}Controller.java",
+         "dex5 h7123/adjust/{Mode,ModeInfo}.java"),
+    ),
+    ApplianceFamily(
+        "purifier_h7126", ("H7126", "H7127"), "com.govee.h7126",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"gear": 1, "custom": 2, "auto": 3},
+        ("gear", "custom", "current_mode", "state"),
+        ("dex5 h7126/ble/controller/Mode{Gear,Custom,Cur}Controller.java",
+         "dex5 h7126/ble/controller/bean/Mode.java",
+         "dex5 h7126/H7126ApplicationImp.java (H7127)"),
+    ),
+    ApplianceFamily(
+        "purifier_h7129", ("H7129", "H7124", "H7128", "H712C"), "com.govee.h7129",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"gear": 1, "auto": 3, "sleep": 5, "turbo": 7},
+        ("mode", "current_mode"),
+        ("dex5 h7129/ble/controller/ModeController.java",
+         "dex5 h7129/bean/{Mode,ModeInfo}.java",
+         "dex5 h7129/H7129ApplicationImp.java (H7124/H7128/H712C)",
+         "dex5 h7129/pact/Support.java"),
+        "Support.java gates some features on hardware+firmware pairs "
+        "(e.g. H712C hw 4.01.00/fw>=1.00.12); mode frame itself is shared.",
+    ),
+    ApplianceFamily(
+        "heater_h7130", ("H7130", "H713A"), "com.govee.h7130",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE, {},
+        ("gear", "constant_temperature", "child_lock", "rotate",
+         "delay_off", "timer_group", "not_disturb", "timer_protected"),
+        ("dex5 h7130/ble/controller/{Gear,ConstantTemperature,ChildLock,Rotate,DelayOff,TimerGroup,NotDisturb}Controller.java",
+         "dex5 h7130/BleProtocolConstants.java",
+         "dex5 h7130/pact/Support.java (H713A)"),
+        "Gear is cmd 0x05 payload [gear] alone. Constant-temp V1/V3 share "
+        "cmd 0x1A; V3 sets bit7 of the temp high byte for Fahrenheit.",
+    ),
+    ApplianceFamily(
+        "heater_h7132", ("H7132", "H7131", "H713B"), "com.govee.h7132",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"gear": 1, "auto": 3, "fan": 9},
+        ("mode", "constant_temperature", "common_switch_read", "timer_protected"),
+        ("dex5 h7132/ble/controller/{Mode,ConstantTemperature,CommonSwitch}Controller.java",
+         "dex5 h7132/adjust/{Mode,ModeInfo,ModeAuto}.java",
+         "dex5 h7132/pact/Support.java (H7131/H713B)"),
+        "Auto payload is SKU+firmware gated (Support.t); see "
+        "build_heater_auto_write variant parameter.",
+    ),
+    ApplianceFamily(
+        "heater_h7133", ("H7133",), "com.govee.h7133",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"gear": 1, "auto": 3, "fan": 9, "sleep": 5},
+        ("mode", "constant_temperature_read", "swing_leaf", "work_status",
+         "common_switch_read", "timer_group"),
+        ("dex5 h7133/ble/controller/{Mode,ConstantTemperature,SwingLeaf,WorkStatus,CommonSwitch}Controller.java",
+         "dex18 base_h71xx/sku_base/protocol/ModeHeater.java",
+         "dex5 h7133/adjust/ModeAuto.java"),
+        "Auto payload variant is chosen by SKU list in h7135/pact/Support "
+        "(H7136/H7137/H7138/H713D/H713E take the new layout).",
+    ),
+    ApplianceFamily(
+        "heater_h7135",
+        ("H7135", "H7134", "H7136", "H7137", "H7138", "H713C", "H713D", "H713E"),
+        "com.govee.h7135",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"gear": 1, "auto": 3, "fan": 9, "sleep": 5},
+        ("mode", "constant_temperature", "common_switch_read", "timer_group",
+         "timer_protected"),
+        ("dex5 h7135/ble/controller/{Mode,ConstantTemperature,CommonSwitch,TimerGroupController7135}Controller.java",
+         "dex5 h7135/adjust/{Mode,ModeInfo,ModeAuto}.java",
+         "dex5 h7135/pact/Support.java (SKU list)"),
+        "Auto payload is goodsType/protocol gated (Support.F: goods 153 "
+        "needs protocol>=1.2; 214/215/222/237/252 always new layout).",
+    ),
+    ApplianceFamily(
+        "humidifier_h7140", ("H7140", "H7146", "H714E"), "com.govee.h7140",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"gear": 1, "custom": 2, "auto": 3},
+        ("mode", "gear_position"),
+        ("dex5 h7140/ble/controller/{H7140Mode,GearPosition}Controller.java",
+         "dex5 h7140/model/Mode.java", "dex5 h7140/Support.java (H7146/H714E)"),
+    ),
+    ApplianceFamily(
+        "humidifier_h7141", ("H7141",), "com.govee.h7141",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE,
+        {"gear": 1, "custom": 2, "auto": 3},
+        ("gear", "auto_humidity", "custom", "current_mode"),
+        ("dex5 h7141/ble/controller/Mode{Gear,Auto,Custom,Cur}Controller.java",
+         "dex5 h7141/adjust/{Mode,ModeAuto,ModeCustom}.java",
+         "dex5 h7141/BleProtocolConstants.java"),
+    ),
+    ApplianceFamily(
+        "humidifier_h7142", ("H7142",), "com.govee.h7142",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE,
+        {"gear": 1, "custom": 2, "auto": 3},
+        ("gear", "auto_humidity", "custom", "current_mode"),
+        ("dex5 h7142/ble/controller/Mode{Gear,Auto,Custom,Cur}Controller.java",
+         "dex5 h7142/adjust/{Mode,ModeAuto,ModeCustom}.java"),
+    ),
+    ApplianceFamily(
+        "humidifier_h7143", ("H7143",), "com.govee.h7143",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"gear": 1, "auto": 3},
+        ("mode", "common_switch_read"),
+        ("dex5 h7143/ble/controller/{H7143Mode,CommonSwitch}Controller.java",
+         "dex5 h7143/adjust/{Mode,ModeInfo}.java"),
+    ),
+    ApplianceFamily(
+        "humidifier_h7145", ("H7145", "H7147", "H7148"), "com.govee.h7145",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"gear": 1, "auto": 3},
+        ("mode", "common_switch_read", "water_level", "power_read"),
+        ("dex5 h7145/ble/controller/{H7145Mode,CommonSwitch,WaterVield,ReadSwitch}Controller.java",
+         "dex5 h7145/adjust/{Mode,ModeInfo}.java",
+         "dex5 h7145/Support.java (H7147/H7148)"),
+    ),
+    ApplianceFamily(
+        "humidifier_h7149", ("H7149",), "com.govee.h7149",
+        LocalVerdict.INSUFFICIENT, PRO_WRITE_SYNC,
+        {"gear": 1, "auto": 3},
+        ("mode_rhythm_write_only",),
+        ("dex5 h7149/bean/{Mode,ModeInfo}.java",
+         "dex5 h7149/ble/controller/RhythmModeController.java"),
+        "Only the rhythm [mode, value] write is in dex5; read/auto "
+        "serializers live outside the extracted package, so only that "
+        "write is offered (build_mode_value_write).",
+    ),
+    ApplianceFamily(
+        "dehumidifier_h7150", ("H7150",), "com.govee.h7150",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE,
+        {"gear": 1, "auto": 3, "dry_clothes": 8},
+        ("gear", "auto_humidity", "current_mode", "child_lock"),
+        ("dex5 h7150/ble/controller/Mode{Gear,Auto,Cur}Controller.java",
+         "dex5 h7150/ble/controller/LockControllerV1.java",
+         "dex5 h7150/adjust/{Mode,ModeAuto}.java"),
+    ),
+    ApplianceFamily(
+        "dehumidifier_h7151", ("H7151", "H7152", "H7153"), "com.govee.h7151",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"gear": 1, "auto": 3, "dry_clothes": 8},
+        ("gear", "current_mode", "child_lock", "device_status",
+         "common_switch_read", "timer_group"),
+        ("dex5 h7151/ble/controller/Mode{Gear,Cur,Auto,Child}Controller.java",
+         "dex5 h7151/ble/controller/{LockControllerV1,DeviceStatus,CommonSwitch}Controller.java",
+         "dex5 h7151/Support.java (H7152/H7153)"),
+        "Auto payload is goodsType gated (ModeAuto.e.a(goodsType,...)); "
+        "gear/current/lock/status frames are shared. LockControllerV1 pro "
+        "depends on a constructor flag (0x33 vs sync 0x3A).",
+    ),
+    ApplianceFamily(
+        "diffuser_h7160", ("H7160",), "com.govee.h7160",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE,
+        {"gear": 1, "custom": 2, "auto": 3},
+        ("gear", "auto_humidity", "custom", "current_mode"),
+        ("dex5 h7160/ble/controller/Mode{Gear,Auto,Custom,Cur}Controller.java",
+         "dex5 h7160/adjust/{Mode,ModeAuto,ModeCustom}.java"),
+    ),
+    ApplianceFamily(
+        "diffuser_h7161", ("H7161", "H7162"), "com.govee.h7161",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"custom": 1, "atmosphere": 2},
+        ("mode_select", "custom_fog_lighting_voice", "atmosphere_list",
+         "uncovering_remind"),
+        ("dex5 h7161/ble/controller/{Mode,ModeCustom,AtmosphereList,UncoveringRemind}Controller.java",
+         "dex5 h7161/adjust/Mode.java", "dex5 h7161/Support.java (H7162)"),
+        "Mode values are custom=1/atmosphere=2, unlike every other family. "
+        "Custom fog/lighting/voice payloads are bean-specific; only the "
+        "mode-select and query frames are offered here.",
+    ),
+    ApplianceFamily(
+        "kettle_h7170", ("H7170", "H7175"), "com.govee.h7170/h7175",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE,
+        {"diy": 1, "green_tea": 2, "oolong_tea": 3, "coffee": 4,
+         "red_tea": 5, "slider": 6},
+        ("mode_temperature", "keep_warm", "delay_start", "beep",
+         "equipment_status", "real_time_temperature"),
+        ("dex5 h7170/ble/controller/{ModeCur,KeepWarm,ModeStart,BeepSwitch,EquipmentStatus}Controller.java",
+         "dex5 h7175/ble/controller/{Mode,ModeCur,KeepWarm,DefiniteTime}Controller.java",
+         "dex5 h7170/adjust/{Mode,KeepWarm,DelayStartInfo}.java"),
+        "H7175 mode/keep-warm/delay writes use sync pro 0x3A; H7170 uses "
+        "0x33. Pass the model so the right pro is chosen.",
+    ),
+    ApplianceFamily(
+        "kettle_h7171", ("H7171", "H717A"), "com.govee.h7171",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"slider": 1, "mode_m1": 2, "mode_m2": 3, "mode_m3": 4, "mode_m4": 5},
+        ("mode", "keep_warm", "delay_start", "beep", "sensor_unit",
+         "equipment_status", "real_time_temperature"),
+        ("dex5 h7171/ble/controller/{ModeCur,KeepWarm,ModeStart,BeepSwitch,SensorUnit}Controller.java",
+         "dex5 h7171/adjust/Mode.java", "dex5 h7171/Support.java (H717A)"),
+        "Keep-warm/beep/sensor-unit writes are plain 0x33 in this package; "
+        "mode and delay-start writes are sync 0x3A.",
+    ),
+    ApplianceFamily(
+        "kettle_h7173", ("H7173",), "com.govee.h7173",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE_SYNC,
+        {"diy": 1, "boil": 2, "tea": 3, "coffee": 4, "seek": 5},
+        ("mode_temperature", "keep_warm", "delay_start", "setting_switch",
+         "equipment_status", "real_time_temperature"),
+        ("dex5 h7173/ble/controller/{ModeWriteTemp,ModeCurWrite,KeepWarm,DefiniteTime,SettingSwitch}Controller.java",
+         "dex5 h7173/adjust/{Mode,KeepWarm,DelayStartInfo}.java"),
+    ),
+    ApplianceFamily(
+        "ice_maker_h7172", ("H7172", "H7178", "H717D"), "com.govee.h7172",
+        LocalVerdict.IMPLEMENTABLE, PRO_WRITE, {},
+        ("ice_size", "delay_start", "base_switch", "equipment_status"),
+        ("dex5 h7172/ble/controller/{IceSize,DelayStart,BaseSwitch,EquipmentStatus}Controller.java",
+         "dex5 h7172/adjust/{Mode,DelayStartInfo}.java",
+         "dex5 h7172/Support.java (H7178/H717D)"),
+        "Power/work-status already in appliance_protocol.py; this adds "
+        "ice size, delay start and the cmd 0x1F base switches.",
+    ),
+)
+
+_BY_MODEL: dict[str, ApplianceFamily] = {}
+for _fam in FAMILIES:
+    for _model in _fam.models:
+        if _model in _BY_MODEL:
+            raise AssertionError(f"duplicate model {_model}")
+        _BY_MODEL[_model] = _fam
+
+
+def family_for_model(model: str) -> ApplianceFamily | None:
+    """Exact SKU lookup only; unknown models stay unproven."""
+    return _BY_MODEL.get(model.strip().upper())
+
+
+def require_family(model: str) -> ApplianceFamily:
+    fam = family_for_model(model)
+    if fam is None:
+        raise InsufficientEvidenceError(
+            f"no APK appliance package evidence for {model!r}; "
+            "refusing to invent a local frame"
+        )
+    return fam
+
+
+def _mode_byte(fam: ApplianceFamily, mode: str) -> int:
+    try:
+        return fam.modes[mode]
+    except KeyError:
+        raise InsufficientEvidenceError(
+            f"{fam.family} has no evidenced mode {mode!r} "
+            f"(known: {sorted(fam.modes)})"
+        ) from None
+
+
+# --------------------------------------------------------------------------
+# Mode / gear (cmd 0x05)
+# --------------------------------------------------------------------------
+
+
+def build_mode_query(model: str, selector: int = 0) -> bytes:
+    """Read current mode: ``AA 05 <selector>``.
+
+    Selector 0 is ModeCurController's current-mode query in the fan,
+    purifier, humidifier, dehumidifier and diffuser packages; gear/auto/
+    custom selectors are the mode byte itself (ModeGear/Auto/Custom
+    controllers' ``p()``).  Families whose read takes no selector
+    (heater/purifier ModeController ``p()`` = [mode] or [0]) also accept 0.
+    """
+    fam = require_family(model)
+    if fam.verdict is LocalVerdict.INSUFFICIENT and fam.family != "humidifier_h7149":
+        raise InsufficientEvidenceError(f"{fam.family}: mode read unproven")
+    return build_frame(PRO_READ, CMD_MODE, bytes((_byte(selector, "selector"),)))
+
+
+def build_mode_value_write(model: str, mode: str, value: int = 0) -> bytes:
+    """Write ``<pro> 05 <mode> <value>`` (ModeInfo/RhythmMode serializer).
+
+    This is the exact payload of the RhythmModeControllers and of
+    ModeInfo.c/d for gear-like modes (value = gear level, 0 for
+    sleep/natural/fan-style modes).  Auto/custom modes with richer payloads
+    have dedicated builders below; using this for them sends only the
+    two-byte form the APK's rhythm path sends.
+    """
+    fam = require_family(model)
+    if fam.mode_write_pro is None:
+        raise InsufficientEvidenceError(f"{fam.family}: mode write unproven")
+    return build_frame(
+        fam.mode_write_pro, CMD_MODE,
+        bytes((_mode_byte(fam, mode), _byte(value, "value"))),
+    )
+
+
+def build_gear_write(model: str, gear: int) -> bytes:
+    """Set gear/speed level.
+
+    Most families: ``<pro> 05 01 <gear>``.  H7121 and H7130 gear controllers
+    send ``33 05 <gear>`` with no mode byte; that difference is preserved.
+    """
+    fam = require_family(model)
+    gear = _byte(gear, "gear")
+    if fam.family in ("purifier_h7121", "heater_h7130"):
+        return build_frame(PRO_WRITE, CMD_MODE, bytes((gear,)))
+    return build_mode_value_write(model, "gear", gear)
+
+
+@dataclass(frozen=True)
+class ModeState:
+    mode: str | None  # None when the byte is not in the family's table
+    mode_byte: int
+    value: int  # byte after the mode byte (gear level / auto value / 0)
+    raw_body: bytes
+
+
+def parse_mode_reply(frame: bytes, model: str) -> ModeState | None:
+    """Parse an ``AA 05`` reply (or sync-pro write echo) for ``model``.
+
+    Handles both body shapes the APK parses: ``[0, mode, value]`` for the
+    selector-0 current-mode query and ``[mode, value, ...]`` for a direct
+    mode read.  Unknown mode bytes are reported, not coerced to gear the
+    way some APK ``Mode.Companion.a`` fallbacks do.
+    """
+    fam = require_family(model)
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[1] != CMD_MODE:
+        return None
+    if parsed[0] not in (PRO_READ, PRO_WRITE_SYNC):
+        return None
+    body = parsed[2]
+    if body[0] == 0 and len(body) >= 3:
+        mode_byte, value = body[1], body[2]
+    else:
+        mode_byte, value = body[0], body[1]
+    name = next((k for k, v in fam.modes.items() if v == mode_byte), None)
+    return ModeState(name, mode_byte, value, body)
+
+
+# --------------------------------------------------------------------------
+# Auto humidity (humidifiers / diffuser / dehumidifier)
+# --------------------------------------------------------------------------
+
+# h7141/h7142/h7160 ModeAuto: [3, target | (auto_close ? 0x80 : 0)]
+_AUTO_HUMIDITY_SIMPLE = {"H7141", "H7142", "H7160"}
+# h7150 ModeAuto: [3, auto_close, comfortable, BE16(target*100)]
+_AUTO_HUMIDITY_H7150 = {"H7150"}
+
+
+def build_auto_humidity_write(
+    model: str, target_pct: int, *, auto_close: bool = False,
+    comfortable: bool = False,
+) -> bytes:
+    """Write auto mode with a target humidity (percent)."""
+    fam = require_family(model)
+    model = model.strip().upper()
+    if not 0 <= target_pct <= 100:
+        raise ValueError("target_pct must be 0..100")
+    if model in _AUTO_HUMIDITY_SIMPLE:
+        payload = bytes((3, target_pct | (0x80 if auto_close else 0)))
+    elif model in _AUTO_HUMIDITY_H7150:
+        payload = bytes((3, int(auto_close), int(comfortable))) + _be16(target_pct * 100)
+    else:
+        raise InsufficientEvidenceError(
+            f"{fam.family}: auto-humidity serializer not evidenced "
+            "(goodsType-gated or absent); refusing to guess"
+        )
+    return build_frame(fam.mode_write_pro or PRO_WRITE, CMD_MODE, payload)
+
+
+@dataclass(frozen=True)
+class AutoHumidityState:
+    target_pct: int
+    auto_close: bool
+    comfortable: bool = False
+
+
+def parse_auto_humidity_reply(frame: bytes, model: str) -> AutoHumidityState | None:
+    """Parse the auto-mode body of an ``AA 05`` reply for ``model``."""
+    require_family(model)
+    model = model.strip().upper()
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_MODE:
+        return None
+    body = parsed[2]
+    if body[0] != 3:
+        return None
+    if model in _AUTO_HUMIDITY_SIMPLE:
+        return AutoHumidityState(body[1] & 0x7F, bool(body[1] & 0x80))
+    if model in _AUTO_HUMIDITY_H7150:
+        # ModeAutoController passes body[1:] to ModeAuto.d.b: [close, comfort, BE16]
+        return AutoHumidityState(
+            _be16_signed(body[3:5]) // 100, body[1] == 1, body[2] == 1
+        )
+    return None
+
+
+# --------------------------------------------------------------------------
+# Custom schedule (ModeCustom: fan/humidifier/diffuser/purifier packages)
+# --------------------------------------------------------------------------
+
+_CUSTOM_MODELS = {"H7111", "H7141", "H7142", "H7160", "H7126", "H7140", "H7105"}
+
+
+@dataclass(frozen=True)
+class CustomSegment:
+    gear: int
+    start: int  # ModeCustomInfo.g, BE16 on the wire
+    end: int  # ModeCustomInfo.f, BE16 on the wire (255 = open-ended in defaults)
+
+
+def build_custom_mode_write(
+    model: str, segments: tuple[CustomSegment, ...],
+    *, header_high: int = 0, header_low: int = 0,
+) -> bytes:
+    """Write ``<pro> 05 02 <(high<<4)|low> 3x[gear, BE16 start, BE16 end]``.
+
+    ``ModeCustom.Companion.b`` in the h7111/h7141/h7142/h7160 packages
+    (h7126/h7140/h7105 share the bean; h7105's custom mode byte is 5, taken
+    from the family table).  The APK always sends three segments.
+    """
+    fam = require_family(model)
+    if model.strip().upper() not in _CUSTOM_MODELS:
+        raise InsufficientEvidenceError(f"{fam.family}: custom mode unproven")
+    if len(segments) != 3:
+        raise ValueError("APK ModeCustom always carries exactly 3 segments")
+    if not 0 <= header_high <= 15 or not 0 <= header_low <= 15:
+        raise ValueError("custom header nibbles must be 0..15")
+    payload = bytearray((_mode_byte(fam, "custom"),
+                         (header_high << 4) | header_low))
+    for seg in segments:
+        payload.append(_byte(seg.gear, "segment gear"))
+        payload.extend(_be16(seg.start))
+        payload.extend(_be16(seg.end))
+    return build_frame(fam.mode_write_pro or PRO_WRITE, CMD_MODE, bytes(payload))
+
+
+def parse_custom_mode_reply(
+    frame: bytes, model: str
+) -> tuple[int, int, tuple[CustomSegment, ...]] | None:
+    """Parse a custom-mode ``AA 05`` body; returns (high, low, segments)."""
+    fam = require_family(model)
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_MODE:
+        return None
+    body = parsed[2]
+    if body[0] != fam.modes.get("custom"):
+        return None
+    segments = tuple(
+        CustomSegment(body[2 + 5 * i],
+                      _be16_signed(body[3 + 5 * i:5 + 5 * i]),
+                      _be16_signed(body[5 + 5 * i:7 + 5 * i]))
+        for i in range(3)
+    )
+    return body[1] >> 4, body[1] & 15, segments
+
+
+# --------------------------------------------------------------------------
+# Heater constant temperature (cmd 0x1A) and auto mode
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ConstantTempState:
+    is_open: bool
+    auto_off_switch: int
+    target_temp_raw: int  # hundredths as stored (7900 = 79.00 in APK defaults)
+    target_is_fahrenheit: bool
+    raw_body: bytes
+
+
+def build_constant_temp_write(
+    model: str, *, is_open: bool, auto_off_switch: int,
+    target_temp_raw: int, target_is_fahrenheit: bool = False,
+) -> bytes:
+    """Write ``33 1A <open> <auto_off> <BE16 target, bit7=F>``.
+
+    ConstantTemperatureController.q in h7132/h7135 (and h7130 V3): the
+    Fahrenheit flag is bit 7 of the temperature high byte, masked back out
+    on parse.  H7133's controller is read-only in the APK, so it is refused.
+    """
+    fam = require_family(model)
+    if fam.family not in ("heater_h7130", "heater_h7132", "heater_h7135"):
+        raise InsufficientEvidenceError(
+            f"{fam.family}: constant-temperature write unproven/read-only"
+        )
+    temp = bytearray(_be16(target_temp_raw))
+    if target_is_fahrenheit:
+        temp[0] |= 0x80
+    payload = bytes((int(is_open), _byte(auto_off_switch, "auto_off_switch"))) + bytes(temp)
+    return build_frame(PRO_WRITE, CMD_CONSTANT_TEMP, payload)
+
+
+def build_constant_temp_query(model: str) -> bytes:
+    fam = require_family(model)
+    if not fam.family.startswith("heater_"):
+        raise InsufficientEvidenceError(f"{fam.family}: no constant-temp read")
+    return build_frame(PRO_READ, CMD_CONSTANT_TEMP)
+
+
+def parse_constant_temp_reply(frame: bytes) -> ConstantTempState | None:
+    """Parse ``AA 1A`` body (ConstantTempInfo.Companion.a, h7132)."""
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_CONSTANT_TEMP:
+        return None
+    body = parsed[2]
+    return ConstantTempState(
+        is_open=body[0] == 1,
+        auto_off_switch=body[1],
+        target_temp_raw=_be16_signed(bytes((body[2] & 0x7F, body[3]))),
+        target_is_fahrenheit=bool(body[2] & 0x80),
+        raw_body=body,
+    )
+
+
+def build_heater_auto_write(
+    model: str, *, variant: str, is_auto_off: bool, target_temp_raw: int,
+    target_is_fahrenheit: bool = False, range_target: bool = False,
+    target_min_raw: int = 0, target_max_raw: int = 0, auto_off_run_mode: int = 3,
+) -> bytes:
+    """Heater auto mode; ``variant`` selects the APK-gated payload layout.
+
+    The APK chooses by SKU/firmware/goodsType, which this pure module cannot
+    know, so the caller must pass the variant it has evidence for:
+
+    * ``"legacy"`` (h7132/h7135 pre-gate): ``[3, auto_off, BE16 target|F-bit]``
+    * ``"h7135_new"``: ``[3, auto_off, flags, BE16 target]`` or, when
+      ``range_target``, ``[3, auto_off, flags, BE16 min, BE16 max]`` where
+      flags = F<<7 | run_mode_bits<<1 | range.
+    * ``"h7132_new"``: like h7135_new with two zero bytes after auto_off.
+    * ``"h7133_legacy"``: ``[3, flags2, BE16 target|F-bit, BE16 min, BE16 max]``
+      flags2 = range<<1 | auto_off.
+    * ``"h7133_new"``: same shape as h7135_new.
+    """
+    fam = require_family(model)
+    if fam.family not in ("heater_h7132", "heater_h7133", "heater_h7135"):
+        raise InsufficientEvidenceError(f"{fam.family}: heater auto unproven")
+    mode = _mode_byte(fam, "auto")
+    run_bits = {1: 0b01, 2: 0b10, 3: 0b11}.get(auto_off_run_mode)
+    if run_bits is None:
+        raise ValueError("auto_off_run_mode must be 1, 2 or 3")
+    flags = (int(target_is_fahrenheit) << 7) | (run_bits << 1) | int(range_target)
+    if variant == "legacy":
+        temp = bytearray(_be16(target_temp_raw))
+        if target_is_fahrenheit:
+            temp[0] |= 0x80
+        payload = bytes((mode, int(is_auto_off))) + bytes(temp)
+    elif variant in ("h7135_new", "h7133_new"):
+        if not is_auto_off:
+            payload = bytes((mode, 0, int(target_is_fahrenheit) << 7)) + _be16(target_temp_raw)
+        elif range_target:
+            payload = (bytes((mode, 1, flags)) + _be16(target_min_raw)
+                       + _be16(target_max_raw))
+        else:
+            payload = bytes((mode, 1, flags)) + _be16(target_temp_raw)
+    elif variant == "h7132_new":
+        if not is_auto_off:
+            payload = (bytes((mode, 0, 0, 0, flags)) + _be16(target_temp_raw))
+        elif range_target:
+            payload = (bytes((mode, 1, 0, 0, flags)) + _be16(target_min_raw)
+                       + _be16(target_max_raw))
+        else:
+            payload = bytes((mode, 1, 0, 0, flags)) + _be16(target_temp_raw)
+    elif variant == "h7133_legacy":
+        temp = bytearray(_be16(target_temp_raw))
+        if target_is_fahrenheit:
+            temp[0] |= 0x80
+        payload = (bytes((mode, (int(range_target) << 1) | int(is_auto_off)))
+                   + bytes(temp) + _be16(target_min_raw) + _be16(target_max_raw))
+    else:
+        raise ValueError(f"unknown heater auto variant {variant!r}")
+    return build_frame(PRO_WRITE_SYNC, CMD_MODE, payload)
+
+
+# --------------------------------------------------------------------------
+# Settings (cmd 0x1F sub-switches), child lock, oscillation, misc switches
+# --------------------------------------------------------------------------
+
+
+def build_setting_switch_write(
+    model: str, sub: int, enabled: bool, *, sync: bool | None = None
+) -> bytes:
+    """Write ``<pro> 1F <sub> <0|1>``; read with :func:`build_setting_query`.
+
+    Sub-switch controllers: h7173 SettingSwitch, h7170/h7171/h7175
+    BeepSwitch, h7175 TempUnitSwitch, h7172 BaseSwitch, h7150/h7151
+    LockControllerV1 (sub=2), h7111 ModeShake (sub=1).  The pro byte is
+    package-specific: sync (0x3A) for h7173/h7175, plain 0x33 for
+    h7170/h7171/h7172/h7111; h7151's lock takes a constructor flag, so pass
+    ``sync=`` explicitly there.
+    """
+    fam = require_family(model)
+    model = model.strip().upper()
+    if sync is None:
+        if model in ("H7173", "H7175"):
+            sync = True
+        elif fam.family in ("kettle_h7170", "kettle_h7171", "ice_maker_h7172",
+                            "fan_h7111", "dehumidifier_h7150"):
+            sync = False
+        else:
+            raise InsufficientEvidenceError(
+                f"{fam.family}: setting-switch pro unproven; pass sync= "
+                "only with device evidence"
+            )
+    return build_frame(PRO_WRITE_SYNC if sync else PRO_WRITE, CMD_SETTING,
+                       bytes((_byte(sub, "sub"), int(enabled))))
+
+
+def build_setting_query(model: str, sub: int) -> bytes:
+    require_family(model)
+    return build_frame(PRO_READ, CMD_SETTING, bytes((_byte(sub, "sub"),)))
+
+
+def parse_setting_reply(frame: bytes, sub: int) -> bool | None:
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_SETTING:
+        return None
+    if parsed[2][0] != sub:
+        return None
+    return parsed[2][1] != 0
+
+
+def build_child_lock_write(model: str, enabled: bool) -> bytes:
+    """Child lock: H7121/H7122/H7130 use cmd 0x10 ``[0|1]``;
+    H7150/H7151 use the cmd 0x1F sub=2 setting switch."""
+    fam = require_family(model)
+    if fam.family in ("purifier_h7121", "purifier_h7122", "heater_h7130"):
+        return build_frame(PRO_WRITE, 0x10, bytes((int(enabled),)))
+    if fam.family in ("dehumidifier_h7150", "dehumidifier_h7151"):
+        # LockControllerV1.q = [2, on]; h7151 pro is flag-dependent, and
+        # its default constructor path is the plain pro.
+        return build_frame(PRO_WRITE, CMD_SETTING, bytes((2, int(enabled))))
+    raise InsufficientEvidenceError(f"{fam.family}: child lock unproven")
+
+
+def parse_child_lock_reply(frame: bytes, model: str) -> bool | None:
+    fam = require_family(model)
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ:
+        return None
+    if fam.family in ("purifier_h7121", "purifier_h7122", "heater_h7130"):
+        if parsed[1] != 0x10:
+            return None
+        return parsed[2][0] != 0
+    if fam.family in ("dehumidifier_h7150", "dehumidifier_h7151"):
+        return parse_setting_reply(frame, 2)
+    return None
+
+
+def build_shake_write(model: str, enabled: bool) -> bytes:
+    """Fan oscillation on/off.
+
+    H7111 ModeShakeController: ``33 1F 01 <0|1>``.  H7105 uses the richer
+    cmd 0x1D ShakeBean frame; see :func:`build_h7105_shake_write`.
+    """
+    fam = require_family(model)
+    if fam.family != "fan_h7111":
+        raise InsufficientEvidenceError(
+            f"{fam.family}: simple shake switch unproven (H7105 has its own frame)"
+        )
+    return build_frame(PRO_WRITE, CMD_SETTING, bytes((1, int(enabled))))
+
+
+@dataclass(frozen=True)
+class H7105Shake:
+    is_switch: bool
+    speed: int
+    angle: int
+    center_axle_angle: float
+    symmetry: int
+    direction: int = 0
+
+
+def build_h7105_shake_write(shake: H7105Shake) -> bytes:
+    """H7105ShakeController.q, cmd 0x1D.
+
+    On: ``33 1D 01 <speed> <angle> <BE16 centre*10> <symmetry>`` with the
+    centre clamped to 90.0 outside (0, 180) exactly as the APK does.
+    Off: ``33 1D 00 <direction>``.
+    """
+    if not shake.is_switch:
+        return build_frame(PRO_WRITE, 0x1D,
+                           bytes((0, _byte(shake.direction, "direction"))))
+    centre = shake.center_axle_angle
+    if not 0.0 < centre < 180.0:
+        centre = 90.0
+    payload = (bytes((1, _byte(shake.speed, "speed"), _byte(shake.angle, "angle")))
+               + _be16(int(centre * 10))
+               + bytes((_byte(shake.symmetry, "symmetry"),)))
+    return build_frame(PRO_WRITE, 0x1D, payload)
+
+
+def parse_h7105_shake_reply(frame: bytes) -> H7105Shake | None:
+    """ShakeBean.Companion.a on an ``AA 1D`` body."""
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != 0x1D:
+        return None
+    body = parsed[2]
+    centre = _be16_signed(body[3:5]) / 10
+    symmetry = body[5]
+    if centre == 0.0:
+        centre, symmetry = 90.0, 0
+    elif not 0.0 < centre < 180.0 or (symmetry == 0 and centre != 90.0):
+        centre = 90.0
+    speed = body[1] if 1 <= body[1] <= 3 else 1
+    return H7105Shake(body[0] == 1, speed, max(body[2], 30), centre, symmetry)
+
+
+def build_common_switch_query(model: str) -> bytes:
+    """Read cmd 0x1F with no sub byte (CommonSwitchController, read-only).
+
+    Body layout is package-specific; parse with
+    :func:`parse_common_switch_reply`.
+    """
+    fam = require_family(model)
+    if "common_switch_read" not in fam.capabilities:
+        raise InsufficientEvidenceError(f"{fam.family}: no common-switch read")
+    return build_frame(PRO_READ, CMD_SETTING)
+
+
+def parse_common_switch_reply(frame: bytes, model: str) -> tuple[bool, ...] | None:
+    """Boolean fields of the cmd 0x1F common-switch body, per package.
+
+    h7105: (body[1]==1, body[7]==0); h7132/h7135: (body[0]==1, body[1]==1);
+    h7133: three bytes body[0..2]==1.  Other packages' field meanings were
+    not extracted, so they return ``None`` rather than guessed labels.
+    """
+    fam = require_family(model)
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_SETTING:
+        return None
+    body = parsed[2]
+    if fam.family == "fan_h7105":
+        return body[1] == 1, body[7] == 0
+    if fam.family in ("heater_h7132", "heater_h7135"):
+        return body[0] == 1, body[1] == 1
+    if fam.family == "heater_h7133":
+        return body[0] == 1, body[1] == 1, body[2] == 1
+    return None
+
+
+# --------------------------------------------------------------------------
+# Purifier state / filter / air quality
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AirQualityState:
+    air_value: int  # BE16 signed, AirQualityInfo.airValue
+    air_status: int
+    percent_value: int
+
+
+def build_state_query(model: str) -> bytes:
+    """Read cmd 0x19 state (StateInfo/DeviceStatus/EquipmentStatus)."""
+    fam = require_family(model)
+    if not any(c.startswith(("state", "device_status", "equipment_status"))
+               for c in fam.capabilities):
+        raise InsufficientEvidenceError(f"{fam.family}: no cmd 0x19 state read")
+    return build_frame(PRO_READ, CMD_STATE)
+
+
+def parse_air_quality_reply(frame: bytes) -> AirQualityState | None:
+    """AirQualityInfo.Companion.a: ``[BE16 value, status, percent]``."""
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_STATE:
+        return None
+    body = parsed[2]
+    return AirQualityState(_be16_signed(body[0:2]), body[2], body[3])
+
+
+def build_filter_query(model: str) -> bytes:
+    """Filter state read: H7121 cmd 0x19, H7122 cmd 0x19 (U0=25)."""
+    fam = require_family(model)
+    if "filter_state" not in fam.capabilities:
+        raise InsufficientEvidenceError(f"{fam.family}: filter read unproven")
+    return build_frame(PRO_READ, CMD_STATE)
+
+
+@dataclass(frozen=True)
+class FilterState:
+    needs_replacement: bool
+    values: tuple[int, ...]  # remaining body bytes, package-specific
+
+
+def parse_filter_reply(frame: bytes, model: str) -> FilterState | None:
+    """H7121: body[0]!=0, body[1]; H7122: body[0]!=0, body[1..3]."""
+    fam = require_family(model)
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_STATE:
+        return None
+    body = parsed[2]
+    if fam.family == "purifier_h7121":
+        return FilterState(body[0] != 0, (body[1],))
+    if fam.family == "purifier_h7122":
+        return FilterState(body[0] != 0, tuple(body[1:4]))
+    return None
+
+
+def build_air_quality_query(model: str, value: int = 0) -> bytes:
+    """H7122 AirQualityController read: ``AA 1C <value>``, reply body[0]."""
+    fam = require_family(model)
+    if fam.family != "purifier_h7122":
+        raise InsufficientEvidenceError(f"{fam.family}: air-quality cmd unproven")
+    return build_frame(PRO_READ, 0x1C, bytes((_byte(value, "value"),)))
+
+
+def parse_air_quality_value_reply(frame: bytes) -> int | None:
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != 0x1C:
+        return None
+    return parsed[2][0]
+
+
+def build_indicator_light_write(model: str, enabled: bool) -> bytes:
+    """H7121 IndicatorLightController: ``33 16 <1|0>`` (E=22, G=1, F=0)."""
+    fam = require_family(model)
+    if fam.family != "purifier_h7121":
+        raise InsufficientEvidenceError(f"{fam.family}: indicator light unproven")
+    return build_frame(PRO_WRITE, 0x16, bytes((int(enabled),)))
+
+
+def build_night_light_write(model: str, enabled: bool, value: int = 0) -> bytes:
+    """H7121 NightLightController: ``33 18 <1|0> <value>`` (w=24)."""
+    fam = require_family(model)
+    if fam.family != "purifier_h7121":
+        raise InsufficientEvidenceError(f"{fam.family}: night light unproven")
+    return build_frame(PRO_WRITE, 0x18,
+                       bytes((int(enabled), _byte(value, "value"))))
+
+
+# --------------------------------------------------------------------------
+# Timer groups (cmd 0x13), delay off / delay start, keep warm
+# --------------------------------------------------------------------------
+
+
+def enable_and_switch_byte(
+    *, enable: bool, open_: bool, night_light: bool = False,
+    rewu: bool = False, shake: bool = False,
+) -> int:
+    """TimerInfoV2.Companion.j: enable<<7 | shake<<3 | rewu<<2 | night<<1 | open."""
+    return (int(enable) << 7) | (int(shake) << 3) | (int(rewu) << 2) \
+        | (int(night_light) << 1) | int(open_)
+
+
+@dataclass(frozen=True)
+class TimerGroup:
+    group: int
+    enable: bool
+    open_: bool
+    hour: int
+    minute: int
+    repeat: int  # raw weekday bitmask byte, as the APK stores it
+    mode: int
+    mode_value: int
+    night_light: bool = False
+    rewu: bool = False
+    shake: bool = False
+
+
+_TIMER_MODELS = {
+    "H7122", "H7130", "H713A", "H7133", "H7135", "H7134", "H7136", "H7137",
+    "H7138", "H713C", "H713D", "H713E", "H7151", "H7152", "H7153",
+}
+
+
+def build_timer_group_write(model: str, timer: TimerGroup,
+                            *, area: int | None = None) -> bytes:
+    """Write ``33 13 <group> <enableAndSwitch> <hour> <min> <repeat>
+    <mode> <modeValue>`` (TimerGroupController q in h7122/h7130/h7133/
+    h7135/h7151).  H7122 appends ``BE16 area``; pass ``area=`` only there.
+    """
+    fam = require_family(model)
+    if model.strip().upper() not in _TIMER_MODELS:
+        raise InsufficientEvidenceError(f"{fam.family}: timer group unproven")
+    if not 0 <= timer.hour <= 23 or not 0 <= timer.minute <= 59:
+        raise ValueError("timer hour/minute out of range")
+    payload = bytes((
+        _byte(timer.group, "group"),
+        enable_and_switch_byte(enable=timer.enable, open_=timer.open_,
+                               night_light=timer.night_light,
+                               rewu=timer.rewu, shake=timer.shake),
+        timer.hour, timer.minute, _byte(timer.repeat, "repeat"),
+        _byte(timer.mode, "mode"), _byte(timer.mode_value, "mode_value"),
+    ))
+    if area is not None:
+        if fam.family != "purifier_h7122":
+            raise InsufficientEvidenceError("area suffix is H7122-only in evidence")
+        payload += _be16(area)
+    return build_frame(PRO_WRITE, CMD_TIMER_GROUP, payload)
+
+
+def build_timer_group_query(model: str, group: int) -> bytes:
+    """Read one timer group: ``AA 13 <group>`` (controller ``p()``)."""
+    require_family(model)
+    if model.strip().upper() not in _TIMER_MODELS:
+        raise InsufficientEvidenceError("timer group read unproven for model")
+    return build_frame(PRO_READ, CMD_TIMER_GROUP, bytes((_byte(group, "group"),)))
+
+
+def parse_timer_group_reply(frame: bytes) -> TimerGroup | None:
+    """TimerInfoV2.Companion.c/d body parse (enable = bit7, open = low nibble 1)."""
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_TIMER_GROUP:
+        return None
+    body = parsed[2]
+    return TimerGroup(
+        group=body[0], enable=(body[1] & 0xF0) == 0x80,
+        open_=(body[1] & 0x0F) == 1, hour=body[2], minute=body[3],
+        repeat=body[4], mode=body[5], mode_value=body[6],
+        night_light=bool(body[1] & 0x02), rewu=bool(body[1] & 0x04),
+        shake=bool(body[1] & 0x08),
+    )
+
+
+def build_delay_off_write(model: str, *, enabled: int, minutes: int) -> bytes:
+    """H7130 DelayOffController: ``33 11 <flag> <BE16 minutes>``.
+
+    The V1 controller uses cmd 0x26 instead; pass model ``H7130`` only and
+    use :func:`build_delay_off_v1_write` for that variant.
+    """
+    fam = require_family(model)
+    if fam.family != "heater_h7130":
+        raise InsufficientEvidenceError(f"{fam.family}: delay-off unproven")
+    return build_frame(PRO_WRITE, 0x11,
+                       bytes((_byte(enabled, "enabled"),)) + _be16(minutes))
+
+
+def build_delay_off_v1_write(model: str, *, enabled: int, minutes: int) -> bytes:
+    fam = require_family(model)
+    if fam.family != "heater_h7130":
+        raise InsufficientEvidenceError(f"{fam.family}: delay-off V1 unproven")
+    return build_frame(PRO_WRITE, 0x26,
+                       bytes((_byte(enabled, "enabled"),)) + _be16(minutes))
+
+
+@dataclass(frozen=True)
+class DelayOffState:
+    flag: int
+    minutes: int
+    remaining_seconds: int  # BE24 signed, DelayOffController parse
+
+
+def parse_delay_off_reply(frame: bytes, *, v1: bool = False) -> DelayOffState | None:
+    parsed = parse_frame(frame)
+    cmd = 0x26 if v1 else 0x11
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != cmd:
+        return None
+    body = parsed[2]
+    return DelayOffState(body[0], _be16_signed(body[1:3]),
+                         int.from_bytes(body[3:6], "big", signed=True))
+
+
+def build_delay_start_write(
+    model: str, *, is_on: bool, set_minutes: int, timestamp: int,
+) -> bytes:
+    """Delay/definite start: ``<pro> 23 <on> <BE16 setMin> <BE32 timestamp>``.
+
+    DefiniteTime/ModeStart/DelayStart controllers (h7170/h7171/h7173/
+    h7175/h7172).  Pro is sync 0x3A except H7170/H7172 (plain 0x33).
+    ``timestamp`` is epoch seconds as the APK computes it; the caller owns
+    the clock, this module stays pure.
+    """
+    fam = require_family(model)
+    model = model.strip().upper()
+    if fam.family not in ("kettle_h7170", "kettle_h7171", "kettle_h7173",
+                          "ice_maker_h7172"):
+        raise InsufficientEvidenceError(f"{fam.family}: delay start unproven")
+    pro = PRO_WRITE if model in ("H7170", "H7172", "H7178", "H717D") else PRO_WRITE_SYNC
+    if not 0 <= timestamp <= 0xFFFFFFFF:
+        raise ValueError("timestamp must fit 32 bits")
+    payload = (bytes((int(is_on),)) + _be16(set_minutes)
+               + timestamp.to_bytes(4, "big"))
+    return build_frame(pro, CMD_DELAY_START, payload)
+
+
+@dataclass(frozen=True)
+class DelayStartState:
+    is_on: bool
+    set_minutes: int
+    timestamp: int
+
+
+def parse_delay_start_reply(frame: bytes) -> DelayStartState | None:
+    """DelayStartInfo.Companion.a body parse."""
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_DELAY_START:
+        return None
+    body = parsed[2]
+    return DelayStartState(body[0] == 1, _be16_signed(body[1:3]),
+                           int.from_bytes(body[3:7], "big", signed=True))
+
+
+@dataclass(frozen=True)
+class KeepWarmState:
+    is_keep_warm: bool
+    set_minutes: int
+    leave_minutes: int
+
+
+def build_keep_warm_write(model: str, *, is_keep_warm: bool, set_minutes: int) -> bytes:
+    """KeepWarm.Companion.b, cmd 0x22.
+
+    The APK serializer has a quirk: it appends the BE16 set-minutes twice
+    and copies all but the last byte, yielding
+    ``[on, hi, lo, hi]``.  That exact byte sequence is reproduced here;
+    ``leave_minutes`` on parse therefore reads back as ``hi``.
+    Pro: sync 0x3A for H7173/H7175, plain 0x33 for H7170/H7171.
+    """
+    fam = require_family(model)
+    model = model.strip().upper()
+    if fam.family not in ("kettle_h7170", "kettle_h7171", "kettle_h7173"):
+        raise InsufficientEvidenceError(f"{fam.family}: keep warm unproven")
+    pro = PRO_WRITE_SYNC if model in ("H7173", "H7175") else PRO_WRITE
+    minutes = _be16(set_minutes)
+    payload = bytes((int(is_keep_warm), minutes[0], minutes[1], minutes[0]))
+    return build_frame(pro, CMD_KEEP_WARM, payload)
+
+
+def parse_keep_warm_reply(frame: bytes) -> KeepWarmState | None:
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_KEEP_WARM:
+        return None
+    body = parsed[2]
+    return KeepWarmState(body[0] != 0, _be16_signed(body[1:3]), body[3])
+
+
+def build_kettle_mode_temp_write(model: str, mode: str, temp_c: int) -> bytes:
+    """Kettle mode + target: ``<pro> 05 <mode> <BE16 temp_c*100>``.
+
+    h7175 ModeController.q / h7173 ModeWriteTempController.q.  H7170/H7171
+    mode writes go through ModeInfo beans with different payloads, so they
+    are refused here rather than approximated.
+    """
+    fam = require_family(model)
+    model = model.strip().upper()
+    if model not in ("H7173", "H7175"):
+        raise InsufficientEvidenceError(
+            f"{fam.family}: mode-temperature serializer unproven for {model}"
+        )
+    return build_frame(PRO_WRITE_SYNC, CMD_MODE,
+                       bytes((_mode_byte(fam, mode),)) + _be16(temp_c * 100))
+
+
+def build_ice_size_write(model: str, size_value: int) -> bytes:
+    """H7172 IceSizeController: ``33 05 <size>``; reply body[0] is the size."""
+    fam = require_family(model)
+    if fam.family != "ice_maker_h7172":
+        raise InsufficientEvidenceError(f"{fam.family}: ice size unproven")
+    return build_frame(PRO_WRITE, CMD_MODE, bytes((_byte(size_value, "size"),)))
+
+
+def build_equipment_status_query(model: str) -> bytes:
+    """Read cmd 0x19 equipment status (kettle/ice-maker packages)."""
+    fam = require_family(model)
+    if "equipment_status" not in fam.capabilities:
+        raise InsufficientEvidenceError(f"{fam.family}: equipment status unproven")
+    return build_frame(PRO_READ, CMD_STATE)
+
+
+def parse_equipment_status_reply(frame: bytes) -> int | None:
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_STATE:
+        return None
+    return parsed[2][0]
+
+
+def build_abnormal_query(model: str) -> bytes:
+    """AbnormalInfoController read in most packages: ``AA 17`` body starts
+    ``[present, code...]``; field meanings are package-specific, so only
+    the raw body is returned by :func:`parse_abnormal_reply`."""
+    require_family(model)
+    return build_frame(PRO_READ, CMD_ABNORMAL)
+
+
+def parse_abnormal_reply(frame: bytes) -> bytes | None:
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_ABNORMAL:
+        return None
+    return parsed[2]
+
+
+# --------------------------------------------------------------------------
+# Stateful session helper: tracks last known mode/gear per model so callers
+# (and tests) can verify write-then-read sequences without hardware.
+# --------------------------------------------------------------------------
+
+
+class ApplianceFamilySession:
+    """Stateful tracker over the pure builders/parsers for one model."""
+
+    def __init__(self, model: str) -> None:
+        self.family = require_family(model)
+        self.model = model.strip().upper()
+        self.mode_state: ModeState | None = None
+        self.pending_write: bytes | None = None
+        self.writes_sent = 0
+        self.replies_seen = 0
+
+    def gear_write(self, gear: int) -> bytes:
+        frame = build_gear_write(self.model, gear)
+        self.pending_write = frame
+        self.writes_sent += 1
+        return frame
+
+    def mode_write(self, mode: str, value: int = 0) -> bytes:
+        frame = build_mode_value_write(self.model, mode, value)
+        self.pending_write = frame
+        self.writes_sent += 1
+        return frame
+
+    def mode_query(self, selector: int = 0) -> bytes:
+        return build_mode_query(self.model, selector)
+
+    def feed_reply(self, frame: bytes) -> ModeState | None:
+        """Feed a notification frame; updates state on a mode reply."""
+        state = parse_mode_reply(frame, self.model)
+        if state is not None:
+            self.mode_state = state
+            self.replies_seen += 1
+            self.pending_write = None
+        return state
+
+    @property
+    def current_mode(self) -> str | None:
+        return self.mode_state.mode if self.mode_state else None
+
+    @property
+    def current_value(self) -> int | None:
+        return self.mode_state.value if self.mode_state else None
