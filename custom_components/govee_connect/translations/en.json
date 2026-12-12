@@ -107,7 +107,7 @@
       },
       "bluetooth_confirm": {
         "title": "Govee {model}",
-        "description": "Do you want to set up the Govee {model} found via Bluetooth? {matter_note}"
+        "description": "Do you want to set up the Govee {model} found via Bluetooth? {matter_note} {pairing_note}"
       },
       "user": {
         "title": "Add Govee device",
@@ -165,13 +165,15 @@
       },
       "cloud": {
         "title": "Govee cloud (API key)",
-        "description": "Only for devices with no local path. Paste a Govee Developer API key from the Govee Home app (About → Apply for API Key). Never enter your Govee account password here — it is not asked for and not used. Warning: asking Govee for a new API key cancels older keys. Devices already set up locally will be skipped (local wins) unless cloud fallback is on.",
+        "description": "Only for devices with no local path. Paste a Govee Developer API key from the Govee Home app (About \u2192 Apply for API Key). Never enter your Govee account password here \u2014 it is not asked for and not used. Warning: asking Govee for a new API key cancels older keys. Devices already set up locally will be skipped (local wins) unless cloud fallback is on.",
         "data": {
           "api_key": "Govee Developer API key",
+          "connection_preference": "Connection preference",
           "cloud_fallback": "Cloud fallback for local devices"
         },
         "data_description": {
           "api_key": "Stored only in this Home Assistant config entry and hidden in diagnostics.",
+          "connection_preference": "Automatic (recommended) prefers a healthy local route and permits cloud backup only when it is configured and enabled. Local only never sends cloud device-control commands (separate optional downloads such as scene libraries are not device control). Cloud only uses cloud control explicitly.",
           "cloud_fallback": "Off by default. When on, cloud copies of local devices are also added and labelled Cloud fallback. Never silent."
         }
       },
@@ -365,7 +367,8 @@
           "fade": "Colour change fade",
           "fade_on": "Power-on fade-in",
           "fade_off": "Power-off fade-to-black",
-          "cloud_fallback": "Cloud fallback for local devices"
+          "cloud_fallback": "Cloud fallback for local devices",
+          "connection_preference": "Connection preference"
         },
         "data_description": {
           "connection_mode": "Release disconnects after use so the Govee app can connect. Hold keeps the BLE connection open and may prevent the app from connecting.",
@@ -374,7 +377,8 @@
           "fade": "Crossfade duration for an ordinary colour or colour-temperature change while the light is already on.",
           "fade_on": "Ramp-up duration when the light turns on, fading in from black.",
           "fade_off": "Fade-to-black duration before the light powers off.",
-          "cloud_fallback": "Off by default. When on, cloud copies of local devices are added and labelled Cloud fallback. Local still wins by default; this is never silent."
+          "cloud_fallback": "Off by default. When on, cloud copies of local devices are added and labelled Cloud fallback. Local still wins by default; this is never silent.",
+          "connection_preference": "Automatic (recommended) prefers a healthy local route and permits cloud backup only when it is configured and enabled. Local only never sends cloud device-control commands (separate optional downloads such as scene libraries are not device control). Cloud only uses cloud control explicitly."
         }
       }
     }

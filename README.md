@@ -39,15 +39,21 @@ Cloud is never silent.
   switch/number/select/sensor entities from reported capabilities,
   with rate-limit-aware polling and re-authentication if the key
   is rejected
-- Diagnostics (API key, IPs and device ids redacted) and an
-  effects editor
+- Smart plugs incl. H5160/H5161 three-outlet strips (source-derived);
+  plug pairing waits for confirmed authentication, credentials are
+  stored only in the config entry and never logged (see
+  [docs/PAIRING.md](docs/PAIRING.md))
+- LAN scenes incl. parameter-less scenes through the real LAN helper
+- Diagnostics (API key, IPs, device ids and plug credential redacted,
+  active route/fallback reason reported) and an effects editor
 
 ## What is not in this release yet
 
 - Leak-detector alerts (not in the Govee Developer API — not promised)
 - Cameras (no proven Govee security/IP camera path found)
-- Matter routing — use Home Assistant's Matter integration for
-  Matter models for now
+- One unified entity with silent automatic failover across transports
+  (routing engine and preferences exist; labelled cloud fallback
+  remains an explicit target — see docs/ROUTING.md)
 - Any promise that a specific model is hardware-proven. Support is
   per model and per transport, and the matrix is still being built
   from real-device reports.
@@ -79,6 +85,10 @@ and hidden in diagnostics.
 - [Bluetooth protocol notes](docs/GOVEE_BLE.md)
 - [Bluetooth evidence ledger](docs/BLE_EVIDENCE.md)
 - [Upstream porting plan](docs/UPSTREAM_PORTING.md)
+- [Routing and connection preferences](docs/ROUTING.md)
+- [Plug pairing lifecycle](docs/PAIRING.md)
+- [Evidence ledger](docs/EVIDENCE-LEDGER.md)
+- [Source/fork inventory](docs/SOURCE-INVENTORY.md)
 
 ## Credits
 

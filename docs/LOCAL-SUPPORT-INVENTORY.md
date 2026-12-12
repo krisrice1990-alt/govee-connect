@@ -1,6 +1,17 @@
 # Govee Connect — missing local support inventory
 
-Date: 2026-12-12. Version 0.3.0 beta. Owner direction: Bluetooth first,
+Date: 2026-12-12. Version 0.4.0 beta. Update 0.4.0: plug auth
+ordering/reconnect invalidation/secret-log redaction fixed with
+stateful tests; LAN scene encoder wired into the real helper
+(parameter-less scenes kept); H5160/H5161 strips wired; routing
+preferences + safe-fallback engine added (docs/ROUTING.md);
+per-family evidence states now in docs/EVIDENCE-LEDGER.md and
+community sources in docs/SOURCE-INVENTORY.md. 7.6.21 decompiled
+reference archive SHA-256 verified against the brief before use;
+anchors confirmed present in the archive listing. Pool/status/
+warning/presence-extra GATT caller, H5129 and H5089 night light
+remain labelled gaps — no evidenced local caller/payload, none
+invented. Owner direction: Bluetooth first,
 then local Wi-Fi/LAN where a real local path exists. Cloud is not a
 substitute for missing local support; cloud-only paths are labelled
 **unsupported locally**. No protocol equivalence is inferred from a model

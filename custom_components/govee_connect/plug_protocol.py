@@ -157,6 +157,18 @@ MODEL_CAPABILITIES: dict[str, PlugCapability] = {
         night_light_cmd=CMD_NIGHT_LIGHT_H5089,
         total_switch_cmd=CMD_TOTAL_SWITCH_H5089,
     ),
+    "H5160": PlugCapability(
+        "H5160", 90, 3, "mask", False, "implementable",
+        "h5080/pact/Support.smali getPlugNum(90)=3; "
+        "adjust/AdjustAc.smali A2(): 90->FrameV4 (H5160); BleOpV4 "
+        "constructs SwitchControllerV2 + SecretKeyController",
+    ),
+    "H5161": PlugCapability(
+        "H5161", 90, 3, "mask", False, "implementable",
+        "goodsType 90 three-outlet strip family (see H5160 row); "
+        "per-SKU registration not separately traced in 7.6.21 -- "
+        "source-derived, hardware-unproven",
+    ),
     "H5081": PlugCapability(
         "H5081", None, None, None, False, "insufficient_evidence",
         "no com/govee/h5081 (or h5080/h5086) APK reference; cloud-only "
@@ -220,8 +232,8 @@ DISCOVERABLE_PLUG_MODELS = frozenset(
 )
 
 _PLUG_NAME_TOKEN = re.compile(
-    r"(?<![0-9A-Z])(?:GVH|GV)(508[0-9])(?![0-9A-Z])"
-    r"|(?<![0-9A-Z])H(508[0-9])(?![0-9A-Z])",
+    r"(?<![0-9A-Z])(?:GVH|GV)(508[0-9]|516[01])(?![0-9A-Z])"
+    r"|(?<![0-9A-Z])H(508[0-9]|516[01])(?![0-9A-Z])",
     re.IGNORECASE,
 )
 
@@ -798,6 +810,18 @@ class PlugSessionState:
 
     def __post_init__(self) -> None:
         self.model = _require_implementable(self.model).model
+
+    def invalidate_authentication(self) -> None:
+        """Forget session readiness for a dead/new connection.
+
+        The credential itself is retained (presenting it again is not
+        re-pairing); only the proof that *this* connection accepted it
+        is discarded, along with any switch write still awaiting its
+        ack on the old connection.  Callers must invoke this on every
+        new connection and on orderly and unexpected disconnects.
+        """
+        self.authenticated = None
+        self._pending_switch = None
 
     # -- outbound helpers -------------------------------------------------
     def read_secret_key_frame(self) -> bytes:

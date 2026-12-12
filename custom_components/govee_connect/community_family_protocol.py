@@ -1,0 +1,274 @@
+"""Community/APK-evidenced family support not yet wired elsewhere.
+
+Pure protocol code: no Home Assistant imports, no Bluetooth I/O.
+
+Landed here (Batch C, 2026-12-12): the H5160/H5161 three-outlet strip
+family.  Evidence is the APK call path already traced in
+``docs/LOCAL-SUPPORT-INVENTORY.md`` (plug section, "Also in the h5080
+package") and recorded in ``plug_protocol.py`` comments, but the models
+had not been added to ``plug_protocol.MODEL_CAPABILITIES`` or
+``const.PLUG_MODELS`` (done in 0.4.0):
+
+* goodsType 90 -> FrameV4 / ``adjust/v4/BleOpV4``;
+  ``Support.getPlugNum(90) = 3`` outlets
+  (``h5080/pact/Support.smali``, ``V3BleIotSkuItem.f() = 90`` --
+  note the V3 item class carries goods 90 while AdjustAc maps
+  90 -> FrameV4; both facts are as recorded in the inventory).
+* BleOpV4, like BleOpV1/V2/V3 and BleOp4H5089, constructs
+  ``h5080/ble/controller/SwitchControllerV2`` and a base2light
+  ``SecretKeyController``, so the mask switch byte and the B1/B2
+  eight-byte secret handshake from ``plug_protocol`` apply unchanged.
+  Mask byte (``SwitchControllerV2.q()``): outlet 0 ``0x10|on``,
+  outlet 1 ``0x20|(on?2:0)``, outlet 2 ``0x40|(on?4:0)``,
+  all ``0xF0|(on?0x0F:0)``.  Read/heartbeat reply payload[0] is a
+  bitfield, bit i = outlet i.
+* Community corroboration of the product shape only (not the BLE
+  layout): lasswellt/govee-homeassistant README lists H5160/H5161 as
+  three-outlet strips whose per-outlet switches exist over AWS IoT
+  (cloud) in that integration; Kosztyk/govee_native README lists
+  "H5160/H5161 outlets" without stating the transport.  Neither is
+  used as BLE evidence; the APK call path above is.
+
+Nothing here is hardware-proven.  No code was copied from any upstream
+repository; frame construction reuses this project's own
+``plug_protocol`` builders (independent implementation of the evidenced
+protocol behaviour).
+
+Also here: explicit refusal guards for candidates whose layout is NOT
+exact in the available evidence, so a future wiring pass cannot invent
+frames for them by analogy.  Each guard names the missing evidence.
+See ``docs/EVIDENCE-LEDGER.md`` and ``docs/SOURCE-INVENTORY.md``.
+
+Wiring (done in 0.4.0 integration): capability rows merged into
+``plug_protocol.MODEL_CAPABILITIES`` (3 outlets, mask), models added
+to ``const.PLUG_MODELS``, discovery token regex learned ``516[01]``,
+manifest matcher ``*H516*`` added; the generic appliance coordinator
++ switch platform therefore create three outlet entities per strip.
+This module remains the strip-specific builders/guards and fixtures.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+try:  # package import (Home Assistant)
+    from .plug_protocol import (
+        CMD_SWITCH,
+        PRO_READ,
+        build_check_secret_key_frame,
+        build_frame,
+        build_read_secret_key_frame,
+        mask_switch_byte,
+        parse_frame,
+        parse_secret_key_response,
+    )
+except ImportError:  # direct file load (offline tests, as in tests/)
+    from plug_protocol import (  # type: ignore[no-redef]
+        CMD_SWITCH,
+        PRO_READ,
+        build_check_secret_key_frame,
+        build_frame,
+        build_read_secret_key_frame,
+        mask_switch_byte,
+        parse_frame,
+        parse_secret_key_response,
+    )
+
+__all__ = [
+    "STRIP_MODELS",
+    "StripCapability",
+    "STRIP_CAPABILITIES",
+    "InsufficientEvidenceError",
+    "REFUSALS",
+    "require_evidenced",
+    "strip_capability_for",
+    "build_strip_switch_write_frame",
+    "build_strip_switch_read_frame",
+    "parse_strip_switch_frame",
+    "strip_advertisement_match",
+    "StripSessionState",
+    "build_read_secret_key_frame",
+    "build_check_secret_key_frame",
+    "parse_secret_key_response",
+]
+
+STRIP_MODELS = frozenset({"H5160", "H5161"})
+
+
+@dataclass(frozen=True, slots=True)
+class StripCapability:
+    model: str
+    goods_type: int
+    outlets: int
+    switch_style: str  # always "mask" for this family
+    energy: bool
+    verdict: str
+    evidence: str
+
+
+STRIP_CAPABILITIES: dict[str, StripCapability] = {
+    model: StripCapability(
+        model,
+        90,
+        3,
+        "mask",
+        False,
+        "implementable",
+        "h5080/pact/Support.smali getPlugNum(90)=3; "
+        "adjust/AdjustAc.smali 90->FrameV4; adjust/v4/BleOpV4 "
+        "(SwitchControllerV2 + SecretKeyController), per "
+        "docs/LOCAL-SUPPORT-INVENTORY.md plug section",
+    )
+    for model in sorted(STRIP_MODELS)
+}
+
+
+def strip_capability_for(model: str) -> StripCapability:
+    try:
+        return STRIP_CAPABILITIES[model.strip().upper()]
+    except KeyError:
+        raise ValueError(f"unknown strip model: {model!r}") from None
+
+
+def build_strip_switch_write_frame(
+    model: str, on: bool, outlet: int | None = 0
+) -> bytes:
+    """Mask switch write; ``outlet=None`` is the all-outlets value.
+
+    Unlike the APK (which maps any unknown outlet index to "all"),
+    an out-of-range outlet raises -- silently switching every outlet
+    on a typo is not acceptable.
+    """
+    cap = strip_capability_for(model)
+    if outlet is not None and not 0 <= outlet < cap.outlets:
+        raise ValueError(f"{cap.model} has {cap.outlets} outlets")
+    return build_frame(0x33, CMD_SWITCH, bytes([mask_switch_byte(on, outlet)]))
+
+
+def build_strip_switch_read_frame(model: str) -> bytes:
+    """Read switch state (cmd 0x01, also the heartbeat command)."""
+    strip_capability_for(model)
+    return build_frame(PRO_READ, CMD_SWITCH)
+
+
+def parse_strip_switch_frame(
+    model: str, frame: bytes, *, verify_checksum: bool = True
+) -> tuple[bool, bool, bool]:
+    """Outlet states (0, 1, 2) from a cmd-0x01 read/heartbeat reply."""
+    cap = strip_capability_for(model)
+    parsed = parse_frame(frame, verify_checksum=verify_checksum)
+    if parsed.pro_type != PRO_READ or parsed.command_type != CMD_SWITCH:
+        raise ValueError("not a switch read reply")
+    bits = parsed.payload[0]
+    return tuple(bool(bits >> i & 1) for i in range(cap.outlets))  # type: ignore[return-value]
+
+
+# Bounded SKU token, same identification basis as plug_protocol: the
+# shared GATT service UUID is used by lights/appliances/plugs alike and
+# can never name a strip model, so it is deliberately not a match.
+_STRIP_NAME_TOKEN = re.compile(
+    r"(?<![0-9A-Z])(?:GVH|GV)(516[01])(?![0-9A-Z])"
+    r"|(?<![0-9A-Z])H(516[01])(?![0-9A-Z])",
+    re.IGNORECASE,
+)
+
+
+def strip_advertisement_match(name: str | None) -> str | None:
+    """Model named by an exact bounded SKU token in ``name``, else None."""
+    if not name:
+        return None
+    match = _STRIP_NAME_TOKEN.search(name)
+    if match is None:
+        return None
+    return "H" + (match.group(1) or match.group(2)).upper()
+
+
+@dataclass(slots=True)
+class StripSessionState:
+    """Minimal stateful session: secret handshake + outlet states.
+
+    Authentication ordering/reconnect invalidation are owned by the
+    appliance coordinator (Batch A); this state object only records
+    what exact frames prove and never marks a write applied from the
+    write itself -- outlet state changes only on a read reply.
+    """
+
+    model: str
+    outlets: tuple[bool, bool, bool] | None = None
+    secret_refused: bool = False
+
+    def __post_init__(self) -> None:
+        self.model = strip_capability_for(self.model).model
+
+    def apply_frame(self, frame: bytes) -> str:
+        """Feed one notification/reply frame; return what it proved."""
+        parsed = parse_frame(frame)
+        if parsed.pro_type == PRO_READ and parsed.command_type == CMD_SWITCH:
+            self.outlets = parse_strip_switch_frame(self.model, frame)
+            return "switch_state"
+        if parsed.pro_type == PRO_READ and parsed.command_type == 0xB1:
+            token = parse_secret_key_response(frame)
+            self.secret_refused = token is None
+            return "secret" if token is not None else "secret_refused"
+        return "ignored"
+
+
+# ---------------------------------------------------------------------------
+# Refusal guards: candidates checked in Batch C/D whose exact local
+# layout is NOT in the available evidence.  require_evidenced() raises
+# for these instead of letting a caller invent a frame by analogy.
+# ---------------------------------------------------------------------------
+
+
+class InsufficientEvidenceError(ValueError):
+    """Raised when a family's local layout is not exactly evidenced."""
+
+
+REFUSALS: dict[str, str] = {
+    "H5081": "no APK BLE package/reference; cloud-only listing is not BLE evidence",
+    "H5089_NIGHT_LIGHT": (
+        "Controller4NlSwitch evidences cmd 0x00 only; payload untraced "
+        "(also NL wake/sleep 0x29/0x28, total switch 0x02). "
+        "lasswellt README mentions an RGB night light over its "
+        "account/AWS path -- not a local BLE payload"
+    ),
+    "H5129_MOTION": (
+        "APK catalogue/config say Outdoor Motion Sensor (h5121 family, "
+        "GATT setting cmds 0x01/0x03) but no motion advertisement "
+        "layout is extracted; Bluetooth-Devices/govee-ble parses it "
+        "as 6-byte climate reusing the H5075 fixture -- conflict "
+        "unresolved, needs a real advertisement capture"
+    ),
+    "POOL_GATT_CALLER": (
+        "H5109/H5310 pool, H5107 status/warning and H5127 presence-"
+        "extra frames are parsed (sensor_family_protocol) but no "
+        "evidence supplies the local GATT characteristic + request "
+        "frame that elicits them; APK dispatch traced is IoT "
+        "(IotOpManager / parseIotStatus4Detail). Ingest-only until "
+        "a characteristic+frame is evidenced"
+    ),
+    "H5054": "leak: cloud/gateway push shape only, no local layout",
+    "H5058": "leak: H5151 gateway sub-device, no local layout",
+    "H5059": "leak: H5151 gateway sub-device, no local layout",
+    "H5830": "leak: H5151 gateway sub-device, no local layout",
+    "H1250": "zone-frame light: no SKU serializer layout in evidence",
+    "H601F": "zone-frame light: no SKU serializer layout in evidence",
+    "H5192": "meat thermometer: catalogue/goods type only, no parser",
+    "H5194": "meat thermometer: catalogue/goods type only, no parser",
+    "H5196": "Wi-Fi meat thermometer: no local parser in evidence",
+    "H5199": "Wi-Fi meat thermometer: no local parser in evidence",
+    "H5610": "Wi-Fi meat thermometer: catalogue only",
+    "H5210": "thermo-hygrometer mini: catalogue only, no parser class",
+    "H5023": "contact sensor: classes exist, advertisement layout not extracted",
+    "H5024": "motion sensor: classes exist, advertisement layout not extracted",
+    "H5026": "motion sensor: classes exist, advertisement layout not extracted",
+    "H5901": "water timer: gateway/controller, no local layout evidenced",
+}
+
+
+def require_evidenced(key: str) -> None:
+    """Raise InsufficientEvidenceError for a refused candidate key."""
+    reason = REFUSALS.get(key.strip().upper())
+    if reason is not None:
+        raise InsufficientEvidenceError(f"{key}: {reason}")

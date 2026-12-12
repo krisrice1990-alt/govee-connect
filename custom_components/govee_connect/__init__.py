@@ -298,7 +298,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
         await hass.config_entries.async_forward_entry_setups(entry, PASSIVE_SENSOR_PLATFORMS)
         return True
     if isinstance(raw_model, str) and is_appliance_model(raw_model):
-        coordinator = GoveeApplianceCoordinator(hass, entry.unique_id, raw_model.strip().upper())
+        def _store_plug_token(token_b64: str) -> None:
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, "plug_secret_token": token_b64}
+            )
+
+        coordinator = GoveeApplianceCoordinator(
+            hass,
+            entry.unique_id,
+            raw_model.strip().upper(),
+            stored_plug_token=entry.data.get("plug_secret_token"),
+            on_plug_token=_store_plug_token,
+        )
         await coordinator.async_config_entry_first_refresh()
         entry.runtime_data = coordinator
         await hass.config_entries.async_forward_entry_setups(entry, APPLIANCE_PLATFORMS)

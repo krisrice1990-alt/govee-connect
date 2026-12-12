@@ -28,11 +28,42 @@ REDACT_KEYS = {
     "ip",
     "mac",
     "token",
+    "plug_secret_token",
     "password",
     "name",
     "marker_hex",
 }
 
+
+
+def _routing_diagnostics(entry: Any, coordinator: Any, default_route: str) -> dict[str, Any]:
+    """Connection preference + active route/fallback reason.
+
+    Secret-free by construction (preference/route/reason only).  Entries
+    created before the preference existed report ``automatic``.
+    """
+    from .const import CONF_CONNECTION_PREFERENCE
+    from .routing import ConnectionPreference, parse_preference
+
+    if hasattr(coordinator, "routing_diagnostics"):
+        return coordinator.routing_diagnostics()
+    preference = parse_preference(entry.options.get(CONF_CONNECTION_PREFERENCE))
+    if preference is ConnectionPreference.CLOUD_ONLY and default_route != "cloud":
+        reason = (
+            "Cloud only is set on the cloud entry; this local entry "
+            "still controls locally (unified per-device routing is a "
+            "labelled remainder, see docs/ROUTING.md)"
+        )
+    elif preference is ConnectionPreference.LOCAL_ONLY:
+        reason = "Local only: cloud device control is prohibited"
+    else:
+        reason = "Automatic: healthy local route preferred"
+    return {
+        "connection_preference": preference.value,
+        "active_route": default_route,
+        "route_reason": reason,
+        "fallback_reason": None,
+    }
 
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant,
@@ -59,6 +90,7 @@ async def async_get_config_entry_diagnostics(
     white_balance = coordinator.white_balance
     coordinator_data = {
         "transport": "Local — Bluetooth",
+        "routing": _routing_diagnostics(entry, coordinator, "bluetooth"),
         "address": coordinator.address,
         "model": coordinator.model,
         "release_capabilities": diagnostics_release_capabilities(coordinator.model),
@@ -372,6 +404,16 @@ def _non_ble_light_diagnostics(entry: Any, coordinator: Any) -> dict[str, Any]:
             "model": getattr(coordinator, "model", None),
             "available": getattr(coordinator, "available", None),
         }
+    default_route = (
+        "cloud"
+        if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD
+        else "lan"
+        if "lan_ip" in entry.data
+        else "bluetooth"
+    )
+    coordinator_data["routing"] = _routing_diagnostics(
+        entry, coordinator, default_route
+    )
     return {
         "entry": async_redact_data(
             {

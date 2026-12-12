@@ -1,5 +1,12 @@
 """Cloud-lane coordinator: Govee Developer API, local wins.
 
+Connection preference (routing.py / docs/ROUTING.md): ``local_only``
+prohibits cloud device-control commands from this coordinator;
+``cloud_only`` uses cloud explicitly (local-wins de-duplication does
+not hide cloud devices); ``automatic`` keeps the previous behaviour.
+Entries without a stored preference default to ``automatic``.
+
+
 One config entry holds the optional API key and every cloud device that
 has no local path (plus, only if the user enabled it, cloud fallback
 copies of local devices, labelled as such).
@@ -24,7 +31,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -39,7 +46,15 @@ from .cloud_api import (
     backoff_seconds,
     poll_interval_seconds,
 )
-from .const import CONF_API_KEY, CONF_CLOUD_FALLBACK, DOMAIN
+from .const import CONF_API_KEY, CONF_CLOUD_FALLBACK, CONF_CONNECTION_PREFERENCE, DOMAIN
+from .routing import (
+    ConnectionPreference,
+    Route,
+    StateObservation,
+    cloud_control_permitted,
+    merge_state,
+    parse_preference,
+)
 from .transport_label import local_device_ids, reconcile_cloud_devices, transport_label
 
 _LOGGER = logging.getLogger(__name__)
@@ -72,10 +87,103 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         # Platform callbacks invoked with newly appearing cloud devices so
         # their entities can be created without a reload.
         self._new_device_callbacks: list[Callable[[list[CloudDevice]], None]] = []
+        self._last_preference: ConnectionPreference | None = None
+        # Routing diagnostics: last command route + reason (no ids/secrets).
+        self.last_command_route: str | None = None
+        self.last_route_reason: str | None = None
+        # Per-device/per-instance state provenance, so a stale cloud
+        # poll cannot overwrite a newer confirmed (e.g. local) state
+        # recorded via async_note_confirmed_state.
+        self._state_provenance: dict[str, dict[str, StateObservation]] = {}
 
     @property
     def cloud_fallback_enabled(self) -> bool:
         return bool(self.entry.options.get(CONF_CLOUD_FALLBACK, False))
+
+    @property
+    def connection_preference(self) -> ConnectionPreference:
+        """Stored preference; missing (pre-preference entries) = automatic."""
+        return parse_preference(self.entry.options.get(CONF_CONNECTION_PREFERENCE))
+
+    @property
+    def effective_cloud_fallback(self) -> bool:
+        """Whether cloud copies of local devices are created.
+
+        ``cloud_only`` is explicit cloud use, so local-wins hiding is
+        off.  ``local_only`` never creates cloud control copies of
+        local devices.  ``automatic`` follows the fallback toggle.
+        """
+        preference = self.connection_preference
+        if preference is ConnectionPreference.CLOUD_ONLY:
+            return True
+        if preference is ConnectionPreference.LOCAL_ONLY:
+            return False
+        return self.cloud_fallback_enabled
+
+    @property
+    def cloud_control_allowed(self) -> bool:
+        """Whether this coordinator may send a cloud control command.
+
+        This coordinator exists only when cloud is configured.  In
+        ``automatic`` its labelled cloud/fallback entities are explicit
+        user/automation targets (not silent failover), so control is
+        permitted; ``local_only`` prohibits it outright.
+        """
+        preference = self.connection_preference
+        if preference is ConnectionPreference.LOCAL_ONLY:
+            return False
+        return cloud_control_permitted(
+            preference, cloud_configured=True, cloud_backup_enabled=True
+        )
+
+    def routing_diagnostics(self) -> dict[str, Any]:
+        """Active route / fallback reason / preference, secret-free."""
+        preference = self.connection_preference
+        if preference is ConnectionPreference.LOCAL_ONLY:
+            active, reason = "none", "Local only: cloud device control is prohibited"
+        elif preference is ConnectionPreference.CLOUD_ONLY:
+            active, reason = "cloud", "Cloud only: cloud control selected explicitly"
+        else:
+            active = "cloud"
+            reason = (
+                "Automatic: local preferred; this labelled cloud entity "
+                "is an explicit target, not silent failover"
+            )
+        return {
+            "connection_preference": preference.value,
+            "active_route": self.last_command_route or active,
+            "route_reason": self.last_route_reason or reason,
+            # No silent automatic failover exists yet (see
+            # docs/ROUTING.md remainder), so there is no fallback
+            # reason to report; route_reason explains the route.
+            "fallback_reason": None,
+            "cloud_control_allowed": self.cloud_control_allowed,
+            "cloud_fallback_enabled": self.cloud_fallback_enabled,
+        }
+
+    def async_note_confirmed_state(
+        self,
+        device_id: str,
+        instance: str,
+        value: Any,
+        *,
+        observed_at: float,
+        source: Route = Route.LAN,
+    ) -> None:
+        """Record a confirmed state so stale cloud polls cannot undo it.
+
+        Integration point for the local lanes / unified routing: a
+        newer confirmed local result wins over an older cloud poll.
+        """
+        provenance = self._state_provenance.setdefault(device_id, {})
+        result = merge_state(
+            provenance.get(instance),
+            StateObservation(value, observed_at, source, confirmed=True),
+        )
+        provenance[instance] = result.observation
+        device = self.devices.get(device_id)
+        if device is not None and result.accepted_incoming:
+            device.state[instance] = value
 
     def device_info(self, device: CloudDevice) -> dr.DeviceInfo:
         return dr.DeviceInfo(
@@ -105,14 +213,15 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         """Re-partition cached account devices against local entries."""
         local_ids = self._current_local_ids()
         self._last_local_ids = local_ids
-        self._last_fallback = self.cloud_fallback_enabled
+        self._last_fallback = self.effective_cloud_fallback
+        self._last_preference = self.connection_preference
         create, skipped, added, removed = reconcile_cloud_devices(
             [
                 {"device": d.device, "sku": d.sku, "name": d.name}
                 for d in self._account_devices
             ],
             local_ids,
-            cloud_fallback_enabled=self.cloud_fallback_enabled,
+            cloud_fallback_enabled=self.effective_cloud_fallback,
             current_ids=self.devices.keys(),
         )
         create_ids = {item["device"]: item["transport"] for item in create}
@@ -164,7 +273,8 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 await self.async_discover()
             elif (
                 self._current_local_ids() != self._last_local_ids
-                or self.cloud_fallback_enabled != self._last_fallback
+                or self.effective_cloud_fallback != self._last_fallback
+                or self.connection_preference != self._last_preference
             ):
                 # A local entry was added/removed: re-partition from the
                 # cached account list immediately, no API call needed.
@@ -175,7 +285,21 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             for device in self.devices.values():
                 values, online = await self.client.async_get_state(device)
                 if values:
-                    device.state.update(values)
+                    # Freshness/provenance merge: a cloud poll never
+                    # overwrites a newer confirmed state.  Poll values
+                    # are unconfirmed observations stamped at receipt.
+                    provenance = self._state_provenance.setdefault(device.device, {})
+                    received_at = time.time()
+                    for instance, value in values.items():
+                        result = merge_state(
+                            provenance.get(instance),
+                            StateObservation(
+                                value, received_at, Route.CLOUD, confirmed=False
+                            ),
+                        )
+                        provenance[instance] = result.observation
+                        if result.accepted_incoming:
+                            device.state[instance] = value
                 if online is not None:
                     device.online = online
         except CloudAuthError as err:
@@ -191,10 +315,28 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         return self.devices
 
     async def async_control(self, device: CloudDevice, capability: Capability, value: Any) -> None:
+        if not self.cloud_control_allowed:
+            self.last_command_route = "none"
+            self.last_route_reason = (
+                "Local only: cloud device control is prohibited"
+            )
+            _LOGGER.warning(
+                "Cloud control blocked by Local only connection preference"
+            )
+            raise HomeAssistantError(
+                "Cloud device control is disabled by the Local only "
+                "connection preference"
+            )
+        self.last_command_route = "cloud"
+        self.last_route_reason = self.routing_diagnostics()["route_reason"]
         try:
             await self.client.async_control(device, capability, value)
         except CloudAuthError as err:
             raise ConfigEntryAuthFailed("Govee API key was rejected") from err
-        # Optimistic local state; next poll confirms. Cloud state can lag.
+        # Optimistic local state; next poll confirms. Cloud state can
+        # lag, so this is recorded as unconfirmed provenance only.
         device.state[capability.instance] = value
+        self._state_provenance.setdefault(device.device, {})[
+            capability.instance
+        ] = StateObservation(value, time.time(), Route.CLOUD, confirmed=False)
         self.async_set_updated_data(self.devices)

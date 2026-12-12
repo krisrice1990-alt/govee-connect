@@ -13,7 +13,7 @@ a matching SKU name is not proof that it accepts this integration's commands.
 | `wez/govee2mqtt` | MIT | API/MQTT appliance quirks, fixtures and capability interpretation | BLE control; this project deliberately has no BLE controller |
 | `Galorhallen/govee-local-api` | Apache-2.0 | LAN discovery, LAN capability data, scenes and segments; it is already a dependency | LAN support for non-LAN appliance products |
 | `Beshelmek/govee_ble_lights` | MIT | Scene-library schema and broad SKU catalogue | A unique BLE protocol for each bundled scene JSON file |
-| `Bluetooth-Devices/govee-ble` | MIT | Passive BLE advertisements for sensors | Connected BLE control |
+| `Bluetooth-Devices/govee-ble` | Apache-2.0 | Passive BLE advertisements for sensors | Connected BLE control |
 
 Retain each source's required license and attribution notices when code is
 adapted.  Reimplement protocol behavior with this integration's own tests;

@@ -87,7 +87,14 @@ from .appliance_protocol import (
 )
 from .ble_connection import async_establish_ble_connection
 from .const import DOMAIN, ICE_MAKER_MODELS, KETTLE_TEMPERATURE_MODELS, PLUG_MODELS
-from .plug_protocol import PlugSessionState, capability_for
+from .plug_protocol import (
+    CMD_CHECK_SECRET_KEY,
+    CMD_READ_SECRET_KEY,
+    PlugSessionState,
+    capability_for,
+    secret_token_from_base64,
+    secret_token_to_base64,
+)
 from .transport import READ_UUID, WRITE_UUID
 
 _LOGGER = logging.getLogger(__name__)
@@ -96,6 +103,24 @@ _LOGGER = logging.getLogger(__name__)
 # mode.  Releasing shortly after an operation keeps local control responsive
 # without monopolising the device's single BLE central connection.
 APPLIANCE_DISCONNECT_DELAY = 15
+
+# How long to wait for the plug's own reply to each secret-key step
+# (B1 token read, then B2 token presentation).  A completed GATT write
+# is not device acceptance, so each step waits for its command-specific
+# reply; unrelated notifications never satisfy either wait.
+PLUG_AUTH_TIMEOUT = 3.0
+
+
+class PlugAuthenticationError(Exception):
+    """Plug secret-key authentication did not confirm session readiness.
+
+    Raised for token refusal, a missing token, a negative B2
+    acknowledgement, an auth-reply timeout, or a disconnect mid-handshake.
+    Messages never contain the token.  Callers must not send control
+    frames or publish optimistic state after this error, and must not
+    silently re-pair (read a fresh token) in response to it -- see
+    docs/PAIRING.md.
+    """
 
 # Models whose auto mode is the evidenced auto-humidity serializer.
 _AUTO_HUMIDITY_MODELS = frozenset({"H7141", "H7142", "H7160", "H7150"})
@@ -198,7 +223,15 @@ def appliance_features(model: str) -> frozenset[str]:
 class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Local Bluetooth control for APK-confirmed Govee appliance families."""
 
-    def __init__(self, hass, address: str, model: str) -> None:
+    def __init__(
+        self,
+        hass,
+        address: str,
+        model: str,
+        *,
+        stored_plug_token: str | None = None,
+        on_plug_token: Any | None = None,
+    ) -> None:
         super().__init__(hass, _LOGGER, name=f"Govee {model}", update_interval=timedelta(seconds=60))
         self.address = address
         self.model = model.strip().upper()
@@ -232,7 +265,26 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Heater auto variant is APK-gated; None means refuse to guess.
         self.heater_auto_variant: str | None = None
         self.plug_session = PlugSessionState(model) if model in PLUG_MODELS else None
+        # Credential persistence (docs/PAIRING.md): a token stored in the
+        # config entry survives restart, so no silent re-pair (B1 read)
+        # is needed.  The token itself is never logged.
+        self._on_plug_token = on_plug_token
+        if self.plug_session is not None and stored_plug_token:
+            try:
+                self.plug_session.secret_token = secret_token_from_base64(
+                    stored_plug_token
+                )
+            except (ValueError, TypeError):
+                _LOGGER.warning(
+                    "Govee %s: stored plug credential is unreadable; "
+                    "pairing will be required again", self.model,
+                )
         self._plug_reply = asyncio.Event()
+        # Command-specific auth waiters, registered before the frame is
+        # written so a fast reply cannot be missed.  Only the matching
+        # reply kind resolves each one (see _notify).
+        self._plug_token_waiter: asyncio.Future[bytes | None] | None = None
+        self._plug_auth_waiter: asyncio.Future[bool] | None = None
         self._client: BleakClient | None = None
         self._lock = asyncio.Lock()
         self._power_reply = asyncio.Event()
@@ -336,7 +388,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 snapshot = self._snapshot()
                 self._reset_disconnect_timer()
                 return snapshot
-        except (BleakError, TimeoutError) as err:
+        except (BleakError, TimeoutError, PlugAuthenticationError) as err:
             raise UpdateFailed(f"Unable to read Govee {self.model}: {err}") from err
 
     # -- writes ----------------------------------------------------------
@@ -366,7 +418,15 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         async with self._lock:
             await self._ensure_connected()
             if self.plug_session is not None:
+                # Raises PlugAuthenticationError unless the plug confirmed
+                # B2 acceptance on this connection; no switch frame is
+                # sent and no state is updated before that confirmation.
                 await self._plug_authenticate()
+                if self.plug_session.authenticated is not True:
+                    raise PlugAuthenticationError(
+                        f"Govee {self.model}: plug session is not "
+                        "authenticated; switch command not sent"
+                    )
                 await self._write(self.plug_session.switch_write_frame(enabled, outlet))
                 states = list(self.plug_session.switch_states or ())
                 while len(states) <= outlet:
@@ -740,46 +800,206 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     # -- transport / notify ----------------------------------------------
 
+    # -- plug secret-key authentication -----------------------------------
+    # Three separate stages, each with its own command-specific reply:
+    #   1. token acquisition  (B1 read; only when no credential is held --
+    #      this is pairing, and it is never repeated silently, see
+    #      docs/PAIRING.md)
+    #   2. token presentation (B2 write of the held credential)
+    #   3. session readiness  (only the B2 success ack, frame[2] == 0,
+    #      sets authenticated for the current connection)
+    # Refusal, a missing token, a negative ack, a timeout, or a
+    # disconnect at any stage raises PlugAuthenticationError.  In
+    # particular a failed presentation never falls back to stage 1:
+    # reading a fresh token would be a silent re-pair, which can rotate
+    # the credential and break the phone app's BLE access.
+
     async def _plug_authenticate(self) -> None:
-        """APK secret-key handshake; token held in memory only, never logged."""
+        """Confirm plug session readiness on the current connection."""
         assert self.plug_session is not None
-        if self.plug_session.authenticated:
-            return
+        if self.plug_session.authenticated is True:
+            return  # already confirmed on this connection (reset on
+            # every connect/disconnect, so this cannot be stale)
         if self.plug_session.secret_token is None:
-            self._plug_reply.clear()
+            await self._plug_acquire_token()
+        await self._plug_present_token()
+        if self.plug_session.authenticated is not True:
+            raise PlugAuthenticationError(
+                f"Govee {self.model}: plug did not confirm authentication"
+            )
+
+    async def _plug_acquire_token(self) -> None:
+        """Stage 1: read the device-issued token (pairing; B1)."""
+        assert self.plug_session is not None
+        waiter: asyncio.Future[bytes | None] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self._plug_token_waiter = waiter
+        try:
             await self._write(self.plug_session.read_secret_key_frame())
-            try:
-                async with asyncio.timeout(3):
-                    await self._plug_reply.wait()
-            except TimeoutError:
-                pass
-        if self.plug_session.secret_token is not None:
+            token = await asyncio.wait_for(waiter, PLUG_AUTH_TIMEOUT)
+        except TimeoutError:
+            raise PlugAuthenticationError(
+                f"Govee {self.model}: timed out waiting for the plug to "
+                "provide its secret token; the plug may need its pairing "
+                "button pressed (see docs/PAIRING.md)"
+            ) from None
+        finally:
+            if self._plug_token_waiter is waiter:
+                self._plug_token_waiter = None
+        if token is None:
+            raise PlugAuthenticationError(
+                f"Govee {self.model}: plug refused to provide its secret "
+                "token; pairing was not completed and will not be "
+                "retried silently (see docs/PAIRING.md)"
+            )
+        if self.plug_session.secret_token is None:
+            raise PlugAuthenticationError(
+                f"Govee {self.model}: plug token reply carried no token"
+            )
+        if self._on_plug_token is not None:
+            # Persist for restart; callback stores it in the config
+            # entry only (never diagnostics/logs).
+            self._on_plug_token(
+                secret_token_to_base64(self.plug_session.secret_token)
+            )
+
+    async def _plug_present_token(self) -> None:
+        """Stages 2+3: present the held token (B2) and await its ack."""
+        assert self.plug_session is not None
+        if self.plug_session.secret_token is None:
+            raise PlugAuthenticationError(
+                f"Govee {self.model}: no secret token is held for this "
+                "plug, so authentication cannot be presented"
+            )
+        self.plug_session.authenticated = None
+        waiter: asyncio.Future[bool] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self._plug_auth_waiter = waiter
+        try:
             await self._write(self.plug_session.check_secret_key_frame())
+            accepted = await asyncio.wait_for(waiter, PLUG_AUTH_TIMEOUT)
+        except TimeoutError:
+            self.plug_session.authenticated = None
+            raise PlugAuthenticationError(
+                f"Govee {self.model}: timed out waiting for the plug to "
+                "accept its secret token; session is not authenticated "
+                "and no re-pairing was attempted"
+            ) from None
+        finally:
+            if self._plug_auth_waiter is waiter:
+                self._plug_auth_waiter = None
+        if not accepted:
+            raise PlugAuthenticationError(
+                f"Govee {self.model}: plug rejected its secret token; "
+                "the stored credential may have been rotated by pairing "
+                "elsewhere -- re-pairing is a deliberate user action, "
+                "not an automatic retry (see docs/PAIRING.md)"
+            )
+
+    def _invalidate_plug_authentication(self, *, fail_waiters: bool) -> None:
+        """Reset per-connection auth proof; the credential is retained."""
+        if self.plug_session is not None:
+            self.plug_session.invalidate_authentication()
+        if fail_waiters:
+            for waiter in (self._plug_token_waiter, self._plug_auth_waiter):
+                if waiter is not None and not waiter.done():
+                    waiter.set_exception(PlugAuthenticationError(
+                        f"Govee {self.model}: Bluetooth disconnected "
+                        "during plug authentication"
+                    ))
+            self._plug_token_waiter = None
+            self._plug_auth_waiter = None
+
+    def _disconnected_callback(self, client: BleakClient) -> None:
+        """Unexpected disconnect: auth proof dies with the connection."""
+        if self._client is not client:
+            return  # stale client (orderly disconnect already handled)
+        self._client = None
+        self._invalidate_plug_authentication(fail_waiters=True)
+        _LOGGER.debug("Appliance %s disconnected unexpectedly", self.address)
 
     async def _ensure_connected(self) -> None:
         if self._client is not None and self._client.is_connected:
             return
-        self._client = await async_establish_ble_connection(self.hass, self.address)
+        # Every new connection starts unauthenticated, even if a
+        # previous connection authenticated and the credential is held.
+        self._invalidate_plug_authentication(fail_waiters=True)
+        self._client = await async_establish_ble_connection(
+            self.hass, self.address,
+            disconnected_callback=self._disconnected_callback,
+        )
         if self._client.services.get_characteristic(WRITE_UUID) is None:
             raise BleakError(f"Govee {self.model} has no APK control characteristic")
         if self._client.services.get_characteristic(READ_UUID) is not None:
             await self._client.start_notify(READ_UUID, self._notify)
 
+    def _frame_for_log(self, frame: bytes) -> str:
+        """Hex for debug logging, with credential frames redacted.
+
+        B2 carries the raw token and a B1 reply carries it too; neither
+        the raw bytes nor their hex/Base64 forms may reach the log.
+        Any other frame that happens to contain the held token is
+        redacted as well.
+        """
+        if len(frame) >= 2 and frame[1] in (
+            CMD_READ_SECRET_KEY, CMD_CHECK_SECRET_KEY
+        ) and frame[0] in (0x33, 0xAA):
+            return (
+                f"<redacted credential frame pro=0x{frame[0]:02x} "
+                f"cmd=0x{frame[1]:02x} len={len(frame)}>"
+            )
+        token = self.plug_session.secret_token if self.plug_session else None
+        if token is not None and token in frame:
+            return f"<redacted frame containing credential len={len(frame)}>"
+        return frame.hex()
+
     async def _write(self, frame: bytes) -> None:
         assert self._client is not None
-        _LOGGER.debug("Appliance tx %s: %s", self.address, frame.hex())
+        _LOGGER.debug("Appliance tx %s: %s", self.address,
+                      self._frame_for_log(frame))
         await self._client.write_gatt_char(WRITE_UUID, frame, response=False)
 
     def _notify(self, _sender: int, data: bytearray) -> None:
         frame = bytes(data)
         if self.plug_session is not None:
+            _LOGGER.debug("Appliance rx %s: %s", self.address,
+                          self._frame_for_log(frame))
+            prior_token = self.plug_session.secret_token
             event = self.plug_session.apply_frame(frame)
+            # Command-specific correlation: only the matching reply
+            # resolves an auth waiter.  Heartbeats, switch/electric
+            # replies and other notifications must not satisfy it.
+            if event.kind == "secret_key":
+                waiter = self._plug_token_waiter
+                if waiter is not None and not waiter.done():
+                    waiter.set_result(self.plug_session.secret_token)
+                else:
+                    # Unsolicited token (no acquisition in progress):
+                    # adopting it would be a silent re-pair/rotation.
+                    self.plug_session.secret_token = prior_token
+            elif event.kind == "secret_key_refused":
+                waiter = self._plug_token_waiter
+                if waiter is not None and not waiter.done():
+                    waiter.set_result(None)
+            elif event.kind == "auth_result":
+                waiter = self._plug_auth_waiter
+                if waiter is not None and not waiter.done():
+                    waiter.set_result(bool(event.write_success))
+                else:
+                    # Stale/unsolicited ack (e.g. from a previous
+                    # connection): it proves nothing about this one.
+                    self.plug_session.authenticated = None
             if self.plug_session.switch_states:
                 self.is_on = self.plug_session.switch_states[0]
-            self._plug_reply.set()
+            if event.kind in ("switch_state", "electric",
+                              "notify_electric", "switch_write_result"):
+                self._plug_reply.set()
             self.async_set_updated_data(self._snapshot())
             return
-        _LOGGER.debug("Appliance rx %s: %s", self.address, frame.hex())
+        _LOGGER.debug("Appliance rx %s: %s", self.address,
+                      self._frame_for_log(frame))
         changed = False
         power = parse_h7172_power_reply(frame)
         if power is not None:
@@ -988,6 +1208,10 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._cancel_disconnect = None
         client = self._client
         self._client = None
+        # Orderly disconnect invalidates authentication exactly like an
+        # unexpected one; the next connection must present the token
+        # and await a fresh B2 ack.  (The credential itself is kept.)
+        self._invalidate_plug_authentication(fail_waiters=True)
         if client is not None and client.is_connected:
             try:
                 await client.disconnect()

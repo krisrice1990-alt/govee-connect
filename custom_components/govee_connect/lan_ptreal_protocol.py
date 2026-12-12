@@ -24,9 +24,9 @@ Frame families implemented, each with an exact layout in evidence:
   (``SceneMessages`` / ``SceneCodeMessage`` with no parameter blob).
 * library scene with parameters -- ``0xA3`` parameter frames followed
   by the activation frame (``SceneCodeMessage``, vector-checked against
-  govee2mqtt in its tests).  The integration's current helper always
-  emits a parameter frame even for an empty blob and drops scenes
-  without parameters; this module does neither.
+  govee2mqtt in its tests).  An empty parameter blob is a single
+  activation frame; ``lan_govee_helper`` builds its scene commands
+  through this module, so parameter-less scenes are kept, not dropped.
 * legacy music -- ``33 05 13 mode sensitivity [style has_colour R G B]
   00... xor`` (docs/GOVEE_BLE.md music frame; the legacy selector shape
   in the integration's generated-protocol adapter).  Which models accept

@@ -113,7 +113,7 @@ SIMPLE_POWER_APPLIANCE_MODELS = frozenset(
 # so it is wired locally and labelled Matter-preferred in setup
 # guidance (plug_protocol.MATTER_PREFERRED_PLUG_MODELS).
 # H5081 excluded: no BLE evidence in APK, cloud-only listing.
-PLUG_MODELS = frozenset({"H5080", "H5082", "H5083", "H5085", "H5086", "H5089"})
+PLUG_MODELS = frozenset({"H5080", "H5082", "H5083", "H5085", "H5086", "H5089", "H5160", "H5161"})
 APPLIANCE_MODELS = ICE_MAKER_MODELS | SIMPLE_POWER_APPLIANCE_MODELS | PLUG_MODELS
 CONF_LAN_IP = "lan_ip"
 CONF_LAN_DEVICE_ID = "lan_device_id"
@@ -123,6 +123,19 @@ CONF_TYPE_LAN = "LAN"
 CONF_TRANSPORT = "transport"
 CONF_API_KEY = "api_key"
 CONF_CLOUD_FALLBACK = "cloud_fallback"
+# Connection preference (see routing.py / docs/ROUTING.md). Stored in
+# entry options; entries created before it existed have no value and
+# default to "automatic" (migration: behaviour and entity/device
+# unique IDs are unchanged).
+CONF_CONNECTION_PREFERENCE = "connection_preference"
+CONNECTION_PREFERENCE_AUTOMATIC = "automatic"
+CONNECTION_PREFERENCE_LOCAL_ONLY = "local_only"
+CONNECTION_PREFERENCE_CLOUD_ONLY = "cloud_only"
+CONNECTION_PREFERENCES = (
+    CONNECTION_PREFERENCE_AUTOMATIC,
+    CONNECTION_PREFERENCE_LOCAL_ONLY,
+    CONNECTION_PREFERENCE_CLOUD_ONLY,
+)
 # Set on a plug entry created while the same device is already in HA via
 # Matter: basic on/off stays with Matter, this entry adds only working
 # Govee extras (e.g. H5086 electric reading), so no duplicate basic

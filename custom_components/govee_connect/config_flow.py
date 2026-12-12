@@ -35,6 +35,10 @@ from .const import (
     CONF_LAN_IP,
     CONF_API_KEY,
     CONF_CLOUD_FALLBACK,
+    CONF_CONNECTION_PREFERENCE,
+    CONNECTION_PREFERENCE_AUTOMATIC,
+    CONNECTION_PREFERENCE_CLOUD_ONLY,
+    CONNECTION_PREFERENCE_LOCAL_ONLY,
     CONF_MODEL,
     CONF_SUPPRESS_BASIC_SWITCH,
     CONF_TRANSPORT,
@@ -49,6 +53,7 @@ from .const import (
     DOMAIN,
     MODEL_PROFILES,
     APPLIANCE_MODELS,
+    PLUG_MODELS,
     is_appliance_model,
     SupportQuality,
     default_effect_categories,
@@ -64,6 +69,26 @@ from .schema_compat import vol
 from .sensor_protocol import PASSIVE_SENSOR_MODELS, sensor_model_from_ble_name
 
 _LOGGER = logging.getLogger(__name__)
+
+_CONNECTION_PREFERENCE_LABELS = {
+    CONNECTION_PREFERENCE_AUTOMATIC: "Automatic (recommended) — prefer local, cloud backup only if enabled",
+    CONNECTION_PREFERENCE_LOCAL_ONLY: "Local only — never send cloud device-control commands",
+    CONNECTION_PREFERENCE_CLOUD_ONLY: "Cloud only — use cloud control explicitly",
+}
+
+
+def _connection_preference_field(current: Any) -> Any:
+    """Options/config field for the connection preference.
+
+    Entries created before this option existed have no stored value;
+    they default to Automatic (see routing.parse_preference), which
+    preserves previous behaviour and all entity/device unique IDs.
+    """
+    from .routing import parse_preference
+
+    return vol.Optional(
+        CONF_CONNECTION_PREFERENCE, default=parse_preference(current).value
+    )
 
 _MANUAL_ADDRESS_PATTERN = re.compile(r"^[0-9A-F]{12}$")
 _H5055_SERVICE_UUID = "00005550-0000-1000-8000-00805f9b34fb"
@@ -170,6 +195,15 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
                 description_placeholders={
                     "model": model,
                     "matter_note": getattr(self, "_matter_guidance", ""),
+                    "pairing_note": (
+                        "Pairing note: setting this plug up here pairs it "
+                        "with Home Assistant. Each pairing issues a new "
+                        "key, so the Govee app may lose Bluetooth control "
+                        "of this plug (verified on H5083; may apply to "
+                        "other plug models). The plug will not be "
+                        "re-paired silently."
+                        if model in PLUG_MODELS else ""
+                    ),
                 },
             )
         return await self._async_finish_new_device(self._discovered)
@@ -258,13 +292,21 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(
                     title=f"Govee Connect cloud ({len(devices)} device(s) found)",
                     data={CONF_TRANSPORT: TRANSPORT_CLOUD, CONF_API_KEY: api_key},
-                    options={CONF_CLOUD_FALLBACK: bool(user_input.get(CONF_CLOUD_FALLBACK, False))},
+                    options={
+                        CONF_CLOUD_FALLBACK: bool(user_input.get(CONF_CLOUD_FALLBACK, False)),
+                        CONF_CONNECTION_PREFERENCE: user_input.get(
+                            CONF_CONNECTION_PREFERENCE, CONNECTION_PREFERENCE_AUTOMATIC
+                        ),
+                    },
                 )
         return self.async_show_form(
             step_id="cloud",
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_API_KEY): str,
+                    _connection_preference_field(None): vol.In(
+                        _CONNECTION_PREFERENCE_LABELS
+                    ),
                     vol.Optional(CONF_CLOUD_FALLBACK, default=False): bool,
                 }
             ),
@@ -556,15 +598,27 @@ class GoveeOptionsFlow(OptionsFlowWithReload):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if self.config_entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
             if user_input is not None:
-                return self.async_create_entry(data=user_input)
+                # Merge so unrelated stored options survive; only the
+                # two fields shown here are replaced.
+                options = dict(self.config_entry.options)
+                options[CONF_CLOUD_FALLBACK] = bool(
+                    user_input.get(CONF_CLOUD_FALLBACK, False)
+                )
+                options[CONF_CONNECTION_PREFERENCE] = user_input.get(
+                    CONF_CONNECTION_PREFERENCE, CONNECTION_PREFERENCE_AUTOMATIC
+                )
+                return self.async_create_entry(data=options)
             return self.async_show_form(
                 step_id="init",
                 data_schema=vol.Schema(
                     {
+                        _connection_preference_field(
+                            self.config_entry.options.get(CONF_CONNECTION_PREFERENCE)
+                        ): vol.In(_CONNECTION_PREFERENCE_LABELS),
                         vol.Optional(
                             CONF_CLOUD_FALLBACK,
                             default=self.config_entry.options.get(CONF_CLOUD_FALLBACK, False),
-                        ): bool
+                        ): bool,
                     }
                 ),
             )

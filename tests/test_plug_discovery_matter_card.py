@@ -36,7 +36,7 @@ def source(name):
 
 plug = load("plug_protocol")
 
-PLUG_SKUS = ["H5080", "H5082", "H5083", "H5085", "H5086", "H5089"]
+PLUG_SKUS = ("H5080", "H5082", "H5083", "H5085", "H5086", "H5089", "H5160", "H5161")
 
 
 class PlugAdvertisementMappingTests(unittest.TestCase):
