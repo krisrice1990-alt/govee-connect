@@ -8,7 +8,7 @@ from homeassistant.components.event import EventDeviceClass, EventEntity
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .sensor_protocol import EncryptedEventAdvertisement
+from .sensor_protocol import EncryptedEventAdvertisement, EventPacketDeduplicator
 
 if TYPE_CHECKING:
     from . import GoveeBLEConfigEntry
@@ -59,7 +59,7 @@ class GoveeEncryptedAdvertisementEvent(EventEntity):
         self.coordinator = coordinator
         self._attr_unique_id = f"{coordinator.address.replace(':', '').lower()}_event"
         self._attr_device_info = coordinator.device_info
-        self._last_reading: EncryptedEventAdvertisement | None = None
+        self._deduplicator = EventPacketDeduplicator()
         if coordinator.model in _MOTION_MODELS:
             self._attr_name = "Motion"
             self._attr_device_class = EventDeviceClass.MOTION
@@ -83,10 +83,12 @@ class GoveeEncryptedAdvertisementEvent(EventEntity):
     @callback
     def _handle_coordinator_update(self) -> None:
         reading = self.coordinator.data
-        if not isinstance(reading, EncryptedEventAdvertisement) or reading == self._last_reading:
+        # Deduplicate retransmissions by packet identity, not decoded
+        # value: a second identical button press is a new packet and
+        # must fire again.
+        if not isinstance(reading, EncryptedEventAdvertisement) or not self._deduplicator.is_new(reading):
             self.async_write_ha_state()
             return
-        self._last_reading = reading
         if details := encrypted_event_details(reading):
             event_type, attributes = details
             self._trigger_event(event_type, attributes or None)

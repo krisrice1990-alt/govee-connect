@@ -12,7 +12,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import GoveeBLEConfigEntry
 from .appliance_coordinator import GoveeApplianceCoordinator
 from .appliance_entity import GoveeApplianceEntity
-from .const import ICE_MAKER_MODELS
+from .const import ICE_MAKER_MODELS, PLUG_MODELS
+from .plug_protocol import capability_for
 from .const import DOMAIN
 from .entity import GoveeBLEEntity
 
@@ -30,7 +31,12 @@ async def async_setup_entry(
         async_setup_cloud_platform("switch", hass, entry, async_add_entities)
         return
     if isinstance(entry.runtime_data, GoveeApplianceCoordinator):
-        async_add_entities([GoveeIceMakerSwitch(entry.runtime_data)])
+        coordinator = entry.runtime_data
+        if coordinator.model in PLUG_MODELS:
+            outlets = capability_for(coordinator.model).outlets or 1
+            async_add_entities([GoveePlugSwitch(coordinator, outlet) for outlet in range(outlets)])
+        else:
+            async_add_entities([GoveeIceMakerSwitch(coordinator)])
         return
     added: set[str] = set()
 
@@ -115,3 +121,30 @@ class GoveeIceMakerSwitch(GoveeApplianceEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.coordinator.async_set_power(False)
+
+
+class GoveePlugSwitch(GoveeApplianceEntity, SwitchEntity):
+    """One outlet of a BLE smart plug (APK layout, source-derived)."""
+
+    def __init__(self, coordinator: GoveeApplianceCoordinator, outlet: int) -> None:
+        super().__init__(coordinator)
+        self._outlet = outlet
+        outlets = capability_for(coordinator.model).outlets or 1
+        self._attr_name = "Plug" if outlets == 1 else f"Outlet {outlet + 1}"
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}_plug_outlet_{outlet}"
+        )
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def is_on(self) -> bool | None:
+        states = (self.coordinator.data or {}).get("plug_switch_states")
+        if states and self._outlet < len(states):
+            return states[self._outlet]
+        return self.coordinator.is_on if self._outlet == 0 else None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_power(True, self._outlet)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_power(False, self._outlet)
