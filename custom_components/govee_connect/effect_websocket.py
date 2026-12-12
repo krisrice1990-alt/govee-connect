@@ -144,6 +144,38 @@ PREVIEW_TARGET_UNAVAILABLE_CODE = "preview_target_unavailable"
 _LOGGER = logging.getLogger(__name__)
 
 
+
+def _is_ble_effect_entry(entry: Any) -> bool:
+    """True only for loaded BLE light entries Effect Studio can serve.
+
+    LAN, cloud, appliance and passive-sensor entries share the
+    domain but their coordinators have no BLE light profile /
+    effect surface (H7): listing or addressing them here crashed
+    on ``runtime_data.model``/``.profile``.  Duck-typed on the
+    exact surface the handlers use, and entry data excludes LAN /
+    cloud transports explicitly.
+    """
+    data = getattr(entry, "data", {}) or {}
+    if "lan_ip" in data or data.get("transport") == "cloud":
+        return False
+    coordinator = getattr(entry, "runtime_data", None)
+    if coordinator is None:
+        return False
+    model = getattr(coordinator, "model", None)
+    profile = getattr(coordinator, "profile", None)
+    return (
+        isinstance(model, str)
+        and bool(model)
+        and profile is not None
+        and hasattr(profile, "segment_count")
+        and hasattr(profile, "supports_scenes")
+        and hasattr(coordinator, "effect_categories")
+        and callable(getattr(coordinator, "async_preview_write", None))
+        and callable(getattr(coordinator, "send_command", None))
+        and callable(getattr(coordinator, "async_add_listener", None))
+    )
+
+
 @websocket_command({vol.Required("type"): WS_INFO})
 @async_response
 async def ws_editor_info(
@@ -166,6 +198,7 @@ async def ws_editor_devices(
         entry
         for entry in hass.config_entries.async_entries(DOMAIN)
         if entry.state is ConfigEntryState.LOADED
+        and _is_ble_effect_entry(entry)
         and supported_effect_categories(entry.runtime_data.model, profile=entry.runtime_data.profile)
     ]
     if len(entries) > MAX_EDITOR_DEVICES:
@@ -193,7 +226,12 @@ async def ws_editor_device(
     msg: dict[str, Any],
 ) -> None:
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     connection.send_result(
@@ -267,7 +305,12 @@ def ws_device_subscribe(
     msg: dict[str, Any],
 ) -> None:
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     backend = _backend(hass)
@@ -340,7 +383,12 @@ def ws_scene_catalogue_list(
     msg: dict[str, Any],
 ) -> None:
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     coordinator = entry.runtime_data
@@ -381,7 +429,12 @@ def ws_scene_catalogue_get(
     msg: dict[str, Any],
 ) -> None:
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     if not entry.runtime_data.profile.supports_scenes:
@@ -426,7 +479,12 @@ async def ws_scene_apply(
     msg: dict[str, Any],
 ) -> None:
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     if not entry.runtime_data.profile.supports_scenes:
@@ -494,7 +552,12 @@ async def ws_scene_reset(
     msg: dict[str, Any],
 ) -> None:
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     backend = _backend(hass)
@@ -540,7 +603,12 @@ async def ws_scene_default_set(
     msg: dict[str, Any],
 ) -> None:
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     if not entry.runtime_data.profile.supports_scenes:
@@ -614,7 +682,12 @@ def ws_template_default_get(
     msg: dict[str, Any],
 ) -> None:
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     try:
@@ -648,7 +721,12 @@ async def ws_template_default_set(
     msg: dict[str, Any],
 ) -> None:
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     backend = _backend(hass)
@@ -705,7 +783,12 @@ async def ws_template_default_reset(
     msg: dict[str, Any],
 ) -> None:
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     backend = _backend(hass)
@@ -771,7 +854,12 @@ async def ws_preview_close(
 @async_response
 async def ws_music_edit_retained(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]) -> None:
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     coordinator = entry.runtime_data
@@ -979,7 +1067,7 @@ def ws_preview_health_subscribe(
     )
     connection.send_result(msg["id"])
     for entry in hass.config_entries.async_entries(DOMAIN):
-        if entry.state is ConfigEntryState.LOADED:
+        if entry.state is ConfigEntryState.LOADED and _is_ble_effect_entry(entry):
             forward(preview.health(entry.entry_id))
 
 
@@ -1371,7 +1459,12 @@ async def ws_apply(
 ) -> None:
     backend = _backend(hass)
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     try:
@@ -1441,7 +1534,12 @@ async def ws_apply_snapshot(
 ) -> None:
     backend = _backend(hass)
     entry = hass.config_entries.async_get_entry(msg["config_entry_id"])
-    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+        or not _is_ble_effect_entry(entry)
+    ):
         connection.send_error(msg["id"], "not_found", "target config entry is not loaded")
         return
     try:

@@ -813,7 +813,19 @@ RELEASE_CAPABILITY_CONTRACT: Final = (
     ),
     *(replace(capability, model="H617E") for capability in _RELEASE_CAPABILITY_BASE if capability.model == "H617A"),
     *(capability for capability in _RELEASE_CAPABILITY_BASE if capability.model == "H6179"),
-    *(replace(capability, model="H617F") for capability in _RELEASE_CAPABILITY_BASE if capability.model == "H617A"),
+    # H617F is sibling-inherited from H617A (source-derived):
+    # downgrade confidence like H617C, do not inherit H617A's.
+    *(
+        replace(
+            capability,
+            model="H617F",
+            verification_confidence=_V.SELECTION_ONLY,
+            physical_validation_state=_P.NOT_VALIDATED,
+            diagnostics_evidence_classification=_E.STRUCTURAL,
+        )
+        for capability in _RELEASE_CAPABILITY_BASE
+        if capability.model == "H617A"
+    ),
     *(capability for capability in _RELEASE_CAPABILITY_BASE if capability.model == "H6199"),
     *(
         _capability("H7020", workflow, label, kind, route, strategy, _V.SELECTION_ONLY, _P.NOT_VALIDATED, _E.STRUCTURAL)
