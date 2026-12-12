@@ -411,9 +411,13 @@ class StringsAndVersionTests(unittest.TestCase):
             "device_connection_preferences", options["data_description"])
         self.assertIn("verified_device_links", options["data_description"])
 
-    def test_version_051(self):
+    def test_manifest_version_matches_readme(self):
+        # Version-agnostic: manifest and README must agree, whatever
+        # the current release is. No historical version pin here.
         manifest = json.loads((PKG / "manifest.json").read_text())
-        self.assertEqual(manifest["version"], "0.5.1")
+        readme = (ROOT / "README.md").read_text()
+        self.assertRegex(manifest["version"], r"^\d+\.\d+\.\d+$")
+        self.assertIn(f"Version {manifest['version']} beta", readme)
 
 
 if __name__ == "__main__":

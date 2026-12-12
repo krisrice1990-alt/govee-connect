@@ -128,12 +128,12 @@ class H5089EntityTests(unittest.TestCase):
         self.assertEqual(plug.plug_entity_keys("H5082"), ("outlet_0", "outlet_1"))
         self.assertEqual(plug.plug_entity_keys("H5085"), ("outlet_0",))
 
-    def test_total_switch_uses_evidenced_mask_all_frame(self):
-        self.assertEqual(
-            plug.build_total_switch_write_frame("H5089", True).hex(),
-            plug.build_switch_write_frame("H5089", True, outlet=None).hex(),
-        )
-        frame = plug.build_total_switch_write_frame("H5089", False)
+    def test_total_switch_refuses_untraced_cmd02(self):
+        # 7.6.21 does not trace H5089 cmd 0x02; never substitute mask-all
+        # or invent 33 02 <0|1>. All-outlets uses per-outlet cmd 0x01.
+        with self.assertRaisesRegex(ValueError, "not traced"):
+            plug.build_total_switch_write_frame("H5089", True)
+        frame = plug.build_switch_write_frame("H5089", False, outlet=None)
         self.assertEqual((frame[0], frame[1], frame[2]), (0x33, 0x01, 0xF0))
         with self.assertRaises(ValueError):
             plug.build_total_switch_write_frame("H5080", True)

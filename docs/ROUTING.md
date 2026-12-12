@@ -1,6 +1,6 @@
 # Connection routing: Automatic / Local only / Cloud only
 
-Version 0.5.0. Govee Connect prefers local control. Cloud is optional: local setup and
+Version 0.6.0. Govee Connect prefers local control. Cloud is optional: local setup and
 control never require an API key, and configuring cloud never silently
 turns it into the command path.
 

@@ -25,12 +25,12 @@ adapted.  Reimplement protocol behavior with this integration's own tests;
 do not copy undocumented packet code without a frame-level test and a declared
 device family.
 
-The server-held APK evidence and the distinction between an app asset and an
+The APK evidence and the distinction between an app asset and an
 observed serializer are tracked in [BLE_EVIDENCE.md](BLE_EVIDENCE.md).
 
 ## Transport boundary
 
-`govee_lights` currently owns direct BLE and Govee LAN lighting.  The following
+Govee Connect owns direct BLE and Govee LAN lighting.  The following
 are deliberately separate transports, even when one physical product exposes
 more than one of them:
 
@@ -43,19 +43,21 @@ An appliance is not marked local merely because it appears in the Govee app or
 has a Bluetooth radio.  H7172 is an example: its known Home Assistant control
 paths are cloud/MQTT semantics, not evidence of a local LAN controller.
 
-## Implementation order
+## Implementation order — status
 
-1. Add a tested model-profile layer to make command grammar, write policy,
-   read-back confidence, and support quality explicit.
-2. Port selected MIT BLE profiles from `ha-govee-led-ble` with packet fixtures,
-   beginning with models whose base command grammar is independently verified.
-3. Refresh the LAN capability dependency and add regression tests around its
-   discovered capabilities rather than duplicate its model list.
-4. Add a separate appliance transport adapter only after its Home Assistant
-   entity model and credential boundary are designed; do not turn a light
-   component into a cloud appliance controller by ad-hoc SKU cases.
-5. Add H7172 and other appliance families from documented API/MQTT fixtures,
-   then pursue local control only where the APK or wire capture proves it.
+1. Done: model-profile layer (`const.py`) states command grammar, write
+   policy, read-back confidence and support quality per model.
+2. Partly done: selected BLE profiles ported with packet fixtures.
+   Full per-model parity with `ha-govee-led-ble` is not done; many
+   models still use the generic basic profile (see
+   [SOURCE-INVENTORY.md](SOURCE-INVENTORY.md)).
+3. Done as a dependency: LAN capability data comes from
+   `govee-local-api`; its model list is not duplicated here.
+4. Done: appliances have their own transport adapter and entity model,
+   separate from the light component.
+5. Partly done: H7172 and other appliance families have local BLE
+   layouts where evidenced. Cloud/API semantics are not presented as
+   local control.
 
 ## Current selective ports
 
@@ -97,7 +99,7 @@ plug advertisement state, captured fan/H60B0 frames; plus
 `const.py` dialect corrections for H6006/H6181/H6022/H60B0/H7015
 and legacy rows H6135/H6137. Licence notices:
 `LICENSE.virtuald-Apache-2.0`, `LICENSE.haileyok-MIT`.
-Protocol ports are not entity wiring: H5083 session, advertisement
-state and fan/H60B0 builders still need coordinator/entity wiring
-before any of them is claimed working end-to-end. H5160/H5161
-remain source-derived and hardware-unproven.
+Those ports are wired into the coordinators/entities (H5083 session,
+advertisement state, fan speed, H60B0 sub-light switches) and tested
+offline with fake transports. Wiring is not hardware proof: none of
+them, and not H5160/H5161, is claimed working on real hardware yet.

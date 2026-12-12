@@ -97,6 +97,9 @@ def classify_local_exception(err: BaseException) -> CommandOutcome:
     """
     if isinstance(err, RouteCommandError):
         return err.outcome
+    outcome = getattr(err, "outcome", None)
+    if isinstance(outcome, CommandOutcome):
+        return outcome  # M9: typed transport outcome (plug negative ack)
     if isinstance(err, PreSendError) or getattr(type(err), "pre_send", False):
         return CommandOutcome.DEFINITELY_NOT_SENT
     return CommandOutcome.UNCERTAIN
@@ -270,12 +273,47 @@ class RoutingRegistry:
         router = self.router_for(identity_key(identity))
         if preference is not None and not router.merged:
             router.preference = parse_preference(preference)
+        elif preference is None and not router.merged:
+            # Re-registration with the preference removed (options
+            # edited back to unset) must not leave the old stored
+            # preference enforcing forever (M7 stale enforcement).
+            router.preference = parse_preference(None)
         self._notify()
         return registration
 
     def unregister_local(self, entry_id: str) -> None:
-        if self.locals_by_entry.pop(entry_id, None) is not None:
-            self._notify()
+        registration = self.locals_by_entry.pop(entry_id, None)
+        if registration is None:
+            return
+        # Drop this entry's executable adapters too (M7): a removed
+        # or unloaded entry must not keep serving commands through
+        # a stale adapter registration, and its preference must not
+        # keep enforcing for a device that is no longer registered
+        # locally.  Adapters belonging to another still-registered
+        # entry for the same device are kept.
+        still_registered = [
+            other
+            for other in self.locals_by_entry.values()
+            if self._same_verified_device(other.identity, registration.identity)
+        ]
+        if not still_registered:
+            self._adapter_registrations = [
+                (identity, adapter)
+                for identity, adapter in self._adapter_registrations
+                if not self._same_verified_device(
+                    identity, registration.identity
+                )
+            ]
+            router = self.routers.get(identity_key(registration.identity))
+            if router is not None and not router.merged:
+                router.preference = parse_preference(None)
+        elif registration.adapter is not None:
+            self._adapter_registrations = [
+                (identity, adapter)
+                for identity, adapter in self._adapter_registrations
+                if adapter is not registration.adapter
+            ]
+        self._notify()
 
     def local_registrations(self) -> list[LocalRegistration]:
         return list(self.locals_by_entry.values())
@@ -386,6 +424,16 @@ class RoutingRegistry:
     def unregister_cloud(self, coordinator: Any) -> None:
         if self.cloud_coordinator is coordinator:
             self.cloud_coordinator = None
+            for router in self.routers.values():
+                if router.merged or router.cloud_configured:
+                    router.merged = False
+                    router.cloud_configured = False
+                    router.cloud_backup_enabled = False
+                    router.identity_reason = None
+                    local_pref = next(
+                        (r.preference for r in self.locals_by_entry.values()
+                         if identity_key(r.identity) == router.key), None)
+                    router.preference = parse_preference(local_pref)
             self._notify()
 
     def merged_cloud_for_local(
@@ -421,8 +469,21 @@ class RoutingRegistry:
         merged = self.merged_cloud_for_local(identity)
         if merged is None:
             return False
-        _coordinator, device, router = merged
+        coordinator, device, router = merged
         if getattr(device, "online", None) is False:
+            return False
+        # Availability must not overclaim (M10): a cloud device with
+        # no control capability, a coordinator that cannot execute
+        # cloud commands, or a cloud route in failure backoff is
+        # not a usable route right now, whatever the preference.
+        capabilities = getattr(device, "capabilities", None)
+        if capabilities is not None and not capabilities:
+            return False
+        if not callable(getattr(coordinator, "async_execute_cloud_command", None)):
+            return False
+        if not callable(getattr(coordinator, "cloud_supports", None)):
+            return False
+        if router.selector.backoff_until(Route.CLOUD) > time.monotonic():
             return False
         if router.preference is ConnectionPreference.CLOUD_ONLY:
             return True
@@ -507,6 +568,9 @@ class RoutingRegistry:
             )
         elif isinstance(rgb, (list, tuple)) and len(rgb) == 3:
             projection["rgb"] = tuple(int(channel) for channel in rgb)
+        effect = instances.get("effect")
+        if isinstance(effect, str) and effect:
+            projection["effect"] = effect
         kelvin = instances.get("colorTemperatureK")
         if isinstance(kelvin, (int, float)) and not isinstance(kelvin, bool):
             projection["kelvin"] = int(kelvin)
@@ -594,6 +658,12 @@ class RoutingRegistry:
             if value is None:
                 continue
             current = router.state.get(instance)
+            if (
+                current is not None and current.expectation
+                and causal is None and stamp < current.observed_at
+                and current.value != value
+            ):
+                continue  # M8 delayed pre-command report, not fresh truth
             result = router.note_state(
                 instance,
                 value,
@@ -981,11 +1051,13 @@ async def async_dispatch_local(
         # No cloud route: only route when another local path could
         # actually serve this operation (LAN failure -> Bluetooth,
         # Bluetooth-only capability on a LAN-discovered device).
-        extra = [
-            adapter
-            for adapter in adapters[1:]
-            if adapter.supports_command(command)
-        ]
+        def _supports(adapter: TransportAdapter) -> bool:
+            try:
+                return bool(adapter.supports_command(command))
+            except Exception:  # noqa: BLE001 - M8 probe crash = unsupported
+                return False
+
+        extra = [adapter for adapter in adapters[1:] if _supports(adapter)]
         if not extra:
             return False
         router = registry._router_for_identity(identity, create=True)

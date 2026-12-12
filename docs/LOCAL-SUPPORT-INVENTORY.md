@@ -1,40 +1,17 @@
-# Govee Connect — missing local support inventory
+# Govee Connect — local support inventory
 
-Date: 2026-12-12. Version 0.5.0 beta. Update 0.5.0: unified
-routing (verified-identity merge into one entity set, per-device
-Automatic/Local only/Cloud only preference, verified Bluetooth
-link picker, uncertain outcomes never blindly resent — see
-docs/ROUTING.md); community ports wired, each gated to exactly
-the evidenced models (H5083 encrypted session, H5086 ee19
-electric incl. power factor, plug advertisement state,
-H7101/H7111 fan speed, H60B0 native CT/ripple/sub-light switches (frame previously mislabelled music; corrected 0.5.1, real music payload not established) — see
-docs/SOURCE-INVENTORY.md; fan oscillation's captured frame is
-deliberately not sent, reason recorded there); scene library
-download is explicit one-shot only. All of it is offline-tested
-with fake transports and **hardware-unproven**. Update 0.4.0: plug auth
-ordering/reconnect invalidation/secret-log redaction fixed with
-stateful tests; LAN scene encoder wired into the real helper
-(parameter-less scenes kept); H5160/H5161 strips wired
-(**source-derived, hardware-unproven** — exact checks in
-docs/HARDWARE-TEST.md); routing preferences + safe-fallback engine
-added (docs/ROUTING.md); per-family evidence states now in
-docs/EVIDENCE-LEDGER.md and community sources in
-docs/SOURCE-INVENTORY.md. Scene library is cache-only by default,
-downloaded only via the explicit one-shot LAN option; plug switch
-writes are ack/readback-confirmed and a missing/refused credential
-raises a Repairs prompt (docs/PAIRING.md). 7.6.21 decompiled
-reference archive SHA-256 verified; sensor text searched directly
-2026-12-12 (merged jadx, per-dex Java, apktool smali; read-only).
-Pool/status/warning caller found but **gateway-bound** (below);
-H5127 extras, H5129 and H5089 night light remain labelled gaps — no
-evidenced local caller/payload, none invented. Owner direction: Bluetooth first,
-then local Wi-Fi/LAN where a real local path exists. Cloud is not a
-substitute for missing local support; cloud-only paths are labelled
-**unsupported locally**. No protocol equivalence is inferred from a model
-name or app asset alone. **Nothing here is hardware-proven**; layouts are
-source-derived from Govee Home decompiled evidence (7.5.30 serializers,
-7.7.10 catalogue resources) in the handoff zip, read as data only —
-nothing from the zip was run or installed.
+Date: 2026-12-12. Version 0.5.2 beta. Per-family evidence for local
+(Bluetooth first, then LAN) support: what layout was found, where it
+came from, and what is still missing. Cloud is not a substitute for
+missing local support; cloud-only paths are labelled **unsupported
+locally**. No protocol equivalence is inferred from a model name or
+app asset alone. **Nothing here is hardware-proven** except where a
+row says so (H613E); layouts are source-derived from Govee Home
+decompiled evidence (7.5.30 serializers, 7.6.21 reference archive
+hash-verified 2026-12-12, 7.7.10 catalogue resources) and community
+sources in [SOURCE-INVENTORY.md](SOURCE-INVENTORY.md), read as data
+only. Proof state per family: [EVIDENCE-LEDGER.md](EVIDENCE-LEDGER.md).
+Owner checks: [HARDWARE-TEST.md](HARDWARE-TEST.md).
 
 ## Summary by verdict
 
@@ -50,7 +27,7 @@ nothing from the zip was run or installed.
 | Buttons | Complete: H5122/H5125/H5126 + H5130 already parsed; no other button SKU in evidence |
 | Leak H5054/H5058/H5059/H5830 | Cloud/gateway-only in evidence — **unsupported locally**, no layout invented |
 | LAN ptReal | Envelope/segment/scene/music layouts implemented (`lan_ptreal_protocol.py`), incl. parameter-less library scenes; scene library cache-only by default with explicit one-shot download/refresh option, no-cache/corrupt-cache cold start graceful, cached scenes offline, failed refresh preserves cache; per-model acceptance still gated/unproven; raw-hex wire variant not present in APK — not implemented |
-| BLE lights | No remaining gap with exact per-model layout not already implemented; H1250/H601F zone, generic-401 scene/music/segment/CT: insufficient evidence, guard refuses invented frames (`light_family_protocol.py`) |
+| BLE lights | No remaining gap with exact per-model layout not already implemented; H1250/H601F zone, generic-398 scene/music/segment/CT: insufficient evidence, guard refuses invented frames (`light_family_protocol.py`) |
 | Water timer H5901/H5044, cameras, Matter-only | Insufficient evidence / use HA Matter — unsupported locally in this integration |
 | Gateway/Wi-Fi sensors (cloud values) | Cloud-only — unsupported locally |
 
@@ -62,22 +39,14 @@ lights/rest 21 family rows: 10 implementable (already), 2 cloud-only,
 plug/appliance sections below).
 
 
----
 
-# Section: BLE plugs
+## BLE plugs
 
-# Govee smart plugs (H508x) — local BLE inventory
-
-Evidence: decompiled Govee Home APK in the supplied handoff archive
-(`govee-ai-handoff-complete.zip`), read as data only
-(nothing run or installed). Primary sources are
-`govee-apk-evidence/targeted/smali2/com/govee/h5080/` (437 files),
-`.../h5086/` (415 files), and the shared base classes in
-`govee-apk-evidence/dex16-decompiled/sources/com/govee/{base2light,base2kt,base2home}/`.
-Reference projects in the zip were used only to corroborate outlet
-counts. **No layout below is hardware-proven**; decompile evidence only.
-Implementation: `custom_components/govee_connect/plug_protocol.py`
-(pure, no HA imports) + `tests/test_plug_protocol.py` (24 tests).
+Evidence: decompiled Govee Home APK packages `com/govee/h5080` and
+`com/govee/h5086` plus shared base classes
+(`base2light`/`base2kt`/`base2home`), read as data only.
+**No layout below is hardware-proven.** Implementation:
+`plug_protocol.py`, tests in `tests/test_plug_protocol.py`.
 
 ## Shared transport (all models below except H5081)
 
@@ -104,10 +73,12 @@ Implementation: `custom_components/govee_connect/plug_protocol.py`
   is by (proType, commandType) only; the notify path does **not**
   verify the checksum — `plug_protocol` verifies by default and offers
   `verify_checksum=False` if hardware proves otherwise.
-- **Encryption: none on the BLE frames.** No EncryptWriter/AES/RC4
-  reference exists under `com/govee/h5080` or `com/govee/h5086`
-  (the AES-ECB+RC4 handshake from research belongs to newer lights,
-  not these plugs). The only gate is the secret-key handshake:
+- **Encryption:** no EncryptWriter/AES/RC4 reference exists under
+  `com/govee/h5080` or `com/govee/h5086` in the APK evidence, so the
+  APK path is plain frames behind the secret-key handshake below.
+  Exception: H5083 runs an encrypted V1 session in this integration
+  (community port, hardware-used upstream; see SOURCE-INVENTORY and
+  PAIRING.md). No encryption is claimed for other plug models.
   - Read token: `AA B1` + zeros. Reply payload `[0x01, token(8B), …]`;
     first byte ≠ 1 = refusal. App stores standard base64 (no wrap) of
     the 8 bytes per BLE address
@@ -207,9 +178,11 @@ Implementation: `custom_components/govee_connect/plug_protocol.py`
   `network/entity/ElectricData.smali`). Fixture: payload
   `000e10 003039 2f12 0096 004650` → 60 (min), 1.2345, 120.50 V,
   1.50 A, 180.00 W.
-- **Power factor: no wire field.** No `powerFactor` reference in the
-  h5086 package; research PF claim is not verified in the APK.
-  `plug_protocol` exposes only derived `P/(V·A)`, labelled as such.
+- **Power factor:** no `powerFactor` reference in the APK h5086
+  package. The community `ee19` notification decoder reads PF as a
+  wire field (byte 15, percent) in both encrypted and plaintext
+  forms (see SOURCE-INVENTORY); that is the PF sensor source. A
+  derived `P/(V·A)` value also exists, labelled derived.
 - Units caveat: volts/amps/watts follow the field names; energy
   (kWh) and runtime (minutes, raw = seconds) units are not labelled
   in the parser — confirm against a real plug/app UI before naming
@@ -266,55 +239,25 @@ all and raises otherwise. Read/heartbeat reply payload[0] is a
 bitfield, bit i = outlet i (`SwitchControllerV2.parseValidBytes`,
 `HeartControllerV2`).
 
-## What wiring entities still needs (not in this deliverable)
+## Wiring state
 
-1. GATT transport: connect to service/characteristic above, enable
-   notifications, serialize request/reply by (proType, commandType),
-   heartbeat-poll cmd `0x01` (and cmd `0x19` on H5086, or rely on
-   `EE 19` notifies — cadence unproven).
-2. Pairing/config flow: read secret (`AA B1`) during pairing, store
-   base64 token in the config entry (never log/diagnostics), present
-   it (`33 B2`) on each connect before writes; handle refusal by
-   re-pairing, not by retrying writes. Warn that pairing may steal
-   BLE control from the Govee app (research note, unproven here).
-3. Entities: one switch per outlet (H5082/H5089: two), H5086 sensors
-   voltage/current/power/energy(+derived PF only if labelled
-   derived), availability from connection + heartbeat, not from
-   cloud. No LAN API for plugs was found; cloud must not be presented
-   as the local path.
-4. Discovery: model identification from advertisements was not traced
-   in this pass (`add/BleBroadcastProcessor.smali` checks goodsType +
-   protocol via `Support.supportPact`); wiring needs that mapping
-   before auto-discovery can name a model — do not guess from the
-   advertised name alone.
-5. Hardware proof: every layout above needs one real plug per family
-   (mask vs plain switch especially) before claiming support.
+Plug transport, pairing/config flow, per-outlet entities, H5086
+sensors and discovery are wired (see PAIRING.md). Remaining proof is
+hardware: every layout above needs one real plug per family (mask vs
+plain switch especially) before claiming support.
 
----
+## BLE appliances
 
-# Section: BLE appliances
-
-# Govee Connect — BLE appliance family inventory (H710x–H717x)
-
-Date: 2026-12-12. Scope: fans H710x/H711x, purifiers H712x, heaters H713x,
-humidifiers H714x, dehumidifiers H715x, diffusers H716x, kettles/ice makers
-H717x — everything in `const.py` `APPLIANCE_MODELS` (57 models: 54
-simple-power + 3 ice makers) beyond the existing power-only support.
-
-Deliverable code: `custom_components/govee_connect/appliance_family_protocol.py`
-(pure, no HA imports) + `tests/test_appliance_family_protocol.py` (23 tests,
-exact packet fixtures + stateful session tests, all passing offline).
-`appliance_protocol.py` is untouched. Nothing here is hardware-proven; every
-layout is an APK serializer layout, and no equivalence is inferred from a
-model name alone — a model only appears under a family when that APK
-package's own `Support`/`ApplicationImp` SKU list names it.
-
-Evidence: the supplied handoff archive (`govee-ai-handoff-complete.zip`), read as data only
-(decompiled Java text viewed in place; nothing run, installed, or checked
-out; no git in any extracted tree). Paths below are inside the zip under
-`govee-apk-evidence/`: dex5 = `dex5-decompiled/sources/com/govee/…`,
-dex18 = `dex18-decompiled/sources/com/govee/…`,
-dex16 = `dex16-decompiled/sources/com/govee/…`.
+Scope: fans H710x/H711x, purifiers H712x, heaters H713x,
+humidifiers H714x, dehumidifiers H715x, diffusers H716x, kettles/ice
+makers H717x — `APPLIANCE_MODELS` in `const.py` beyond power.
+Code: `appliance_family_protocol.py`, tests in
+`tests/test_appliance_family_protocol.py`. Nothing here is
+hardware-proven; every layout is an APK serializer layout, and a
+model only appears under a family when that APK package's own
+`Support`/`ApplicationImp` SKU list names it. Evidence paths below
+cite decompiled packages as `dex5`/`dex16`/`dex18` +
+`com/govee/…`.
 
 ## Current state vs APK
 
@@ -538,8 +481,6 @@ here has at least the existing local power frame.
 - 25 groups implementable (54 models), 3 groups insufficient beyond power
   or rhythm-write-only (H7106, H7112, H7149 — H7149 still gets its rhythm
   write). No group is cloud-only: local power already exists for all.
-- New module: ~40 builders/parsers + stateful session; 23 tests passing
-  (`python3 -m unittest tests.test_appliance_family_protocol`).
 
 ## Uncertainties / not wrapped
 
@@ -566,51 +507,26 @@ here has at least the existing local power frame.
 - Encryption: none evidenced in the extracted appliance packages, but
   unextracted dex/revisions could differ; a device that ignores plain
   frames or requires the `…2b12` characteristic would falsify this.
-- Evidence was read from the zip in place as text; no extracted copy was
-  written under `evidence-extract/` and nothing from the zip was executed.
 
----
 
-# Section: BLE sensors/buttons + LAN ptReal
+## BLE sensors/buttons + LAN ptReal
 
-# Govee Connect — BLE sensors/buttons + LAN ptReal inventory
-
-Date: 2026-12-12. Scope: missing LOCAL support only. Bluetooth first, then
-LAN. Cloud is not counted as a substitute, no transport was invented, no
-equivalence was taken from a model name alone, and nothing here is a
-hardware claim — every layout below is from code evidence and the new
-parsers are offline-tested only.
-
-Evidence handling: the handoff zip
-(`govee-ai-handoff-complete.zip`) failed an execution-risk
-check, so nothing was extracted to
-`evidence-extract/sensors-lan/`, run, installed, or opened in an editor.
-Its text (decompiled Java/smali, reference projects) was read in memory
-only. APK classes are cited by exact name; the decompiled dexes in the
-zip are from Govee Home 7.5.30 (`old-7.5.30-dex`, `targeted/` smali),
-while `current-7.7.10` contributed resources only
-(`assets/categories.json`, `assets/sku_ic.json`). Reference projects
-corroborate, APK is primary.
-
-Delivered (disjoint files only):
-
-- `custom_components/govee_connect/sensor_family_protocol.py` — pure, no HA imports
-- `custom_components/govee_connect/lan_ptreal_protocol.py` — pure, no HA imports
-- `tests/test_sensor_lan_protocol.py` — 27 tests, exact fixtures + stateful
-- this inventory
-
-Update 0.3.1: wiring done — H5107/H5109/H5310 registered in
-`PASSIVE_FAMILY_SENSOR_MODELS`, passive coordinator merges family
-state, sensor/binary_sensor entities are created as data arrives.
-Pool/status/warning/presence-extra frames arrive over GATT/IoT in the
-evidence, so those entities appear from ingested exact frames; a live
-GATT/IoT transport caller is still needed and not invented.
+Scope: BLE sensors/buttons and LAN ptReal. Code:
+`sensor_family_protocol.py`, `lan_ptreal_protocol.py`, tests in
+`tests/test_sensor_lan_protocol.py`. APK classes are cited by exact
+name (Govee Home 7.5.30 decompiled text; 7.7.10 resources
+`assets/categories.json`, `assets/sku_ic.json`). H5107/H5109/H5310
+are registered in `PASSIVE_FAMILY_SENSOR_MODELS` and entities are
+created as data arrives. Pool/status/warning/presence-extra frames
+arrive over GATT/IoT in the evidence, so those entities appear from
+ingested exact frames; a live gateway transport caller is still
+needed and not invented.
 
 ---
 
 ## 1. BLE sensors and buttons
 
-### 1.1 Current coverage (`sensor_protocol.py`, 489 lines)
+### 1.1 Current coverage (`sensor_protocol.py`)
 
 Passive advertisement parsing, model-gated by BLE name, manufacturer
 payload only (H5055 also service-UUID gated):
@@ -844,13 +760,12 @@ firmware; radar sensitivity gate BLE software ≥ 1.00.10).
   `com.govee.base2newth.gwsub.CmdPtReal`) base64-encodes 20-byte frames
   into `{"cmd":"ptReal","command":[...]}` for the IoT path; hex appears
   only in log lines (`bytesToHexString`). **No raw-hex wire variant
-  exists in this evidence** — the "base64 on some models, raw hex on
-  others" note in APK-SOURCES.md is not corroborated by the APK or
-  govee-local-api; hex is an input form only.
-- Music frame: docs/GOVEE_BLE.md `33 05 13 <mode> <sensitivity>`
-  (Energic 5, Rhythm 3, Spectrum 4, Rolling 6 on covered models) and
-  the legacy selector tail (style, has-colour, RGB) in the
-  integration's generated-protocol adapter. govee-local-api exposes no
+  exists in this evidence** — a raw-hex wire variant is not
+  corroborated by the APK or govee-local-api; hex is an input form
+  only.
+- Music frame: `33 05 13 <mode> <sensitivity>` (Energic 5, Rhythm 3,
+  Spectrum 4, Rolling 6 on covered models) and the legacy selector
+  tail (style, has-colour, RGB) in the generated-protocol adapter. govee-local-api exposes no
   music call, so per-model LAN acceptance is unproven.
 
 ### 2.3 Delivered (`lan_ptreal_protocol.py`)
@@ -880,8 +795,7 @@ firmware; radar sensitivity gate BLE software ≥ 1.00.10).
 - Segment counts above 15 over LAN: no layout in evidence; the 15-bit
   mask is the proven ceiling.
 - DIY/graffiti ptReal payloads (APK `CmdPtReal.getDiyCmdPt*` etc.) are
-  effect-compiler territory owned by other workstreams; not duplicated
-  here.
+  effect-compiler territory; not duplicated here.
 
 ---
 
@@ -896,41 +810,17 @@ firmware; radar sensitivity gate BLE software ≥ 1.00.10).
   H5199/H5610, H5210; 1 conflict (H5129).
 - LAN: 6 frame families delivered (segment, firmware scene, library
   scene + reassembly, music, envelope/hex, status reply).
-- Tests: 27 new, all passing; existing `test_review_fixes.py` untouched.
-- Nothing pushed, no other files edited, no hardware tested.
 
----
 
-# Section: BLE lights + remaining families
+## BLE lights + remaining families
 
-# Govee Connect — inventory of remaining families + BLE light gaps
-
-Date: 2026-12-12. Scope: inventory only, plus
-`light_family_protocol.py` / `tests/test_light_family_protocol.py`.
-Nothing here is a hardware claim: per `docs/SUPPORT.md`, nothing in the
-matrix is hardware-proven by this project yet. Cloud is never treated as
-a substitute for local; cloud-only rows are labelled unsupported locally.
-No equivalence is inferred from a model name alone.
-
-## Evidence used, and one blocker
-
-Read: `custom_components/govee_connect/const.py` (catalogue),
-`protocol_core.py`, `legacy_family_protocol.py`, `lan_capabilities.py`,
-`appliance_protocol.py`, `sensor_protocol.py`, `cloud_api.py`,
-`docs/BLE_EVIDENCE.md`, `docs/SUPPORT.md`, `docs/GOVEE_BLE.md`,
-`docs/GOVEE_LAN.md`, `WORLD-RESEARCH.md`.
-
-**Blocker:** the evidence zip
-(`govee-ai-handoff-complete.zip`) failed an execution-risk
-check in this run, so it was **not extracted or unpacked** and
-`localSkuComponentConfigs.json` / decompiled serializers inside it were
-not read. `evidence-extract/lights-inventory/` was created but left
-empty. Verdicts below therefore rest only on the readable tree above;
-any gap whose exact APK layout might exist only inside that zip is
-`insufficient_evidence` here until a human approves processing it.
-Even when read, presence in `localSkuComponentConfigs.json` is
-app-local SKU configuration, **not wire proof** (`docs/BLE_EVIDENCE.md`
-rule 4: it does not show a SKU accepts another SKU's packet grammar).
+Scope: BLE lights and remaining families. Code:
+`light_family_protocol.py`, tests in
+`tests/test_light_family_protocol.py`. Presence in
+`localSkuComponentConfigs.json` is app-local SKU configuration,
+**not wire proof** (BLE_EVIDENCE.md rule 4: it does not show a SKU
+accepts another SKU's packet grammar); gaps without an exact APK
+layout in evidence stay `insufficient_evidence`.
 
 ## Headline counts
 
@@ -942,20 +832,15 @@ rule 4: it does not show a SKU accepts another SKU's packet grammar).
 | cloud_only_unsupported_locally | 2 |
 | insufficient_evidence | 9 |
 
-BLE light catalogue in `const.py`: **437 profiles** = 23 richer explicit
-+ 11 basic explicit + 401 legacy-generic (63 portable-list + 338
-Homebridge-default) + H3001 + H615B. (The "~535 H-models" figure spans
-lights + 38 passive BLE sensors + 57 appliance models, with overlaps.)
-Passive BLE sensors: 38 models (18 climate, 7 probe, 2 environment,
-1 dual-probe, 1 six-probe, 1 multi, 1 presence, 7 encrypted-event).
-Appliances: 54 simple-power + 3 ice-maker models (kettles overlap).
+BLE light catalogue in `const.py`: **439 profiles** = 39 explicit
++ 398 legacy-generic (64 portable-list + 334 Homebridge-default)
++ H3001 (encrypted) + H615B (alternate characteristic). Profile
+counts are catalogue counts, not proof.
 
-**Implemented gaps in this change: none — deliberately.** No remaining
-BLE light gap had an exact, per-model wire layout in the readable
+No remaining BLE light gap had an exact per-model wire layout in
 evidence that is not already implemented. `light_family_protocol.py`
-is therefore a pure verdict table + guard (`require_implementable`
-raises rather than letting invented frames be sent), with exact-fixture
-and stateful tests.
+is a verdict table + guard (`require_implementable` raises rather
+than letting invented frames be sent).
 
 ## Per-family inventory
 
@@ -963,11 +848,11 @@ and stateful tests.
 |---|---:|---|---|---|
 | BLE rich explicit lights | 23 | Explicit command/status/effect/music grammars in `const.py` + generated parsers via `protocol_core.py` (H600A, H601C, H6046, H6072, H6076, H6097, H6099, H6102, H6125, H617A/C/E/F, H6179, H618C, H6199, H66A0, H7020, H7025, H1A42, H61F5, H60A1, H60A6…) | H613E-style serializer evidence for some; H6076/H1A42/H61F5 experimental per BLE_EVIDENCE; siblings experimental | implementable_local (already) |
 | BLE basic explicit lights | 11 | Power/brightness/static only (H6005, H6008, H6052, H6053, H6058, H613A/B/D/E, H6172, H618F); transforms in `legacy_family_protocol.py` | H613E verified (APK `SubModeColor4Bk` + hardware); others basic-family port | implementable_local (basic only) |
-| BLE legacy-generic RGB | 401 | Legacy `33 05 02 RR GG BB`, raw 0–255 brightness; power/RGB/brightness only, no readback/CT/scene/segment claim | Portable + Homebridge catalogues; localSku presence is not wire proof | implementable_local (basic only) |
+| BLE legacy-generic RGB | 398 | Legacy `33 05 02 RR GG BB`, raw 0–255 brightness; power/RGB/brightness only, no readback/CT/scene/segment claim | Portable + Homebridge catalogues; localSku presence is not wire proof | implementable_local (basic only) |
 | BLE encrypted H3001 | 1 | `encryption_required_version=2`, FF/00 mask-tail transform, encryption session in coordinator | Named encrypted exception in `const.py`; already dedicated | implementable_local (already) |
 | BLE alt-characteristic H615B | 1 | Alternate write characteristic in profile, generic transform | Named exception; already dedicated | implementable_local (already) |
 | BLE zone-frame H1250/H601F | 2 | **Not in catalogue** | Named in `const.py` comment as needing dedicated work; no layout in readable tree | insufficient_evidence |
-| BLE scene/music/segment for generic 401 | 401 (overlap) | Not exposed; profiles restrict to power/brightness/static | Sources explicitly do not establish shared scene/music/segment/CT/status semantics | insufficient_evidence |
+| BLE scene/music/segment for generic 398 | 398 (overlap) | Not exposed; profiles restrict to power/brightness/static | Sources explicitly do not establish shared scene/music/segment/CT/status semantics | insufficient_evidence |
 | BLE native-CT sentinel (generic) | ? | Kelvin→RGB approximation only | `GOVEE_BLE.md` §8 secondary sketch; byte index ambiguous (text vs frame), no per-model proof | insufficient_evidence |
 | LAN whole-light | registry-sized | Official LAN JSON (scan/devStatus/turn/brightness/colorwc) via `govee-local-api>=3.1.0`; unknown SKU added on/off only | Official WLAN guide; 272 HA-core models counted in research; revision matters (H6008/H600D same-SKU divergence) | implementable_local |
 | LAN ptReal segments/scenes | per-model | Segment paint + scene ptReal in `lan_coordinator.py`, optimistic state (no LAN segment readback) | Undocumented; acceptance model/firmware-specific; H60A6 ignores LAN ptReal, needs encrypted BLE for zones/scenes | implementable_local (per-model gated only) |
@@ -980,8 +865,8 @@ and stateful tests.
 | Gateway / Wi-Fi sensors | ? | BLE passive sensors local (38 models); gateway/Wi-Fi values only via cloud capability entities where reported | Developer API sensor properties patchy/slow; pool H5109 cloud claim only | cloud_only_unsupported_locally |
 | Ice makers (cloud aspects) | 3 | BLE power query/write + work-status (`AA 19`) in `appliance_protocol.py` for H7172/H7178/H717D; fuller features only if cloud reports them | APK `com.govee.h7172` reconstruction; H717D Matter on/off certified, HA unproven; cloud capability dump still needed | implementable_local (power/status; rest cloud) |
 | Kettles (cloud aspects) | 3 (+H717A/H7173 power-only) | BLE power + temperature read (`AA 10`, signed BE ÷100) for H7170/H7171/H7175 | APK `RealTimeTemController` shared by the three modules; modes/presets not local-proven | implementable_local (power/temp; rest cloud) |
-| Appliance modes beyond power | 54 | Shared `33 01 <0\|1>` SwitchController power only; modes/sensors/interlocks deliberately excluded | APK modules instantiate shared controller; device-specific controllers not ported | cloud_only_unsupported_locally |
-| Plugs / BLE energy | ? | No plug profile or frame in tree | Community reports: H5080/82/83 on/off, H5086 energy; Matter H5085; pairing can steal app control | insufficient_evidence (in this tree) |
+| Appliance modes beyond power | 54 | Family mode/gear/setting layouts in `appliance_family_protocol.py`, mode-control entities wired; gated variants refuse | Per-package APK serializers (appliance section above) | implementable_local (family level, not per-model proven) |
+| Plugs / BLE energy | 8 | Mask/plain switch + secret-key pairing wired; H5086 electric incl. PF; H5083 encrypted session; H5160/H5161 strips wired | APK h5080/h5086 packages + community ports (plug section above) | implementable_local (hardware-unproven) |
 
 ## BLE light gaps, specifically
 
@@ -996,7 +881,7 @@ Remaining, with the exact evidence needed to promote each:
 1. **H1250/H601F zone frames** — need the SKU-specific APK
    controller/serializer layout + exact fixture (and response fixture
    if state is exposed). Do not reuse the generic 02/RGB frame.
-2. **Scene/music/segment/CT/status for the 401 generic models** — need
+2. **Scene/music/segment/CT/status for the 398 generic models** — need
    per-family (not per-name) serializer evidence; a
    `localSkuComponentConfigs.json` entry alone does not promote.
 3. **Native-CT sentinel** — need an unambiguous byte layout from a
@@ -1008,12 +893,9 @@ Remaining, with the exact evidence needed to promote each:
 
 ## Uncertainties
 
-- Zip evidence unread (blocker above): localSku contents, 7.7.10
-  serializer layouts, and any H1250/H601F/plug/water-timer layout inside
-  it are unverified in this run.
-- Catalogue counts are profile counts, not proof: 401 generic profiles
-  rest on upstream catalogue equivalence, labelled SUPPORTED in code
-  but not hardware-proven here; BLE_EVIDENCE calls siblings experimental.
+- Catalogue counts are profile counts, not proof: 398 generic profiles
+  rest on upstream catalogue equivalence and are not hardware-proven
+  here; BLE_EVIDENCE calls siblings experimental.
 - LAN registry size lives in the external `govee-local-api` package,
   not this tree, so no exact LAN model count is stated.
 - Matter, leak, water-timer and ice-maker cloud behaviour all need a

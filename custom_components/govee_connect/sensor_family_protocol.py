@@ -340,6 +340,9 @@ class H5107StatusFrame:
     humidity_calibration_enabled: bool | None
     long_life_enabled: bool | None
     power_save: bool | None
+    # APK Info4ThWithCali.gatewayWarning: !statusBitInfo[3]
+    # (flags bit 0x08 clear).  None when epoch invalid/unset.
+    gateway_warning: bool | None = None
 
 
 def _calibration_pair(data: bytes) -> tuple[int, int]:
@@ -361,8 +364,13 @@ def parse_h5107_status_frame(frame: bytes) -> H5107StatusFrame | None:
 
     [0] sno, [1] 0xF1, [2] online+battery, [3:6] packed temp/humidity,
     [6:10] big-endian epoch, [12] signed signal, [13:16] calibration
-    pair, [16] flags (bit0 temperature-calibration disabled, bit1
-    humidity-calibration/long-life disabled, bit7 power-save).  Bytes
+    pair, [16] flags.  Flag bits (Info4ThWithCali.Companion.a via
+    BleUtils.e0, LSB-first statusBitInfo): bit0 (0x01)
+    temperature-calibration disabled, bit1 (0x02) long-life
+    disabled, bit2 (0x04) humidity-calibration disabled, bit3
+    (0x08) gateway-warning clear (gateway_warning = not bit3),
+    bit7 (0x80) power-save.  Humidity calibration is bit2, not
+    bit1 (the pre-audit code conflated it with long-life).  Bytes
     [10:12] are not read by the APK.  Calibration values are returned
     raw: the APK stores them without a scale this evidence proves.
     When the epoch is invalid the APK leaves every field after it unset.
@@ -392,9 +400,10 @@ def parse_h5107_status_frame(frame: bytes) -> H5107StatusFrame | None:
         temperature_calibration_raw=temp_cali,
         humidity_calibration_raw=hum_cali,
         temperature_calibration_enabled=not flags & 0x01,
-        humidity_calibration_enabled=not flags & 0x02,
+        humidity_calibration_enabled=not flags & 0x04,
         long_life_enabled=not flags & 0x02,
         power_save=bool(flags & 0x80),
+        gateway_warning=not flags & 0x08,
     )
 
 
@@ -1029,6 +1038,9 @@ def family_entity_descriptors(
                     ("status", sno, "humidity_calibration_enabled"), diagnostic=True),
             _binary(f"sub_{sno}_long_life_enabled", f"{label} Long Life Enabled",
                     ("status", sno, "long_life_enabled"), diagnostic=True),
+            _binary(f"sub_{sno}_gateway_warning", f"{label} Gateway Warning",
+                    ("status", sno, "gateway_warning"), "problem",
+                    diagnostic=True),
         ]
     for sno, kind in sorted(state.warnings):
         label = f"Sub-sensor {sno}" if state.model == "H5107" else f"Pool {sno}"

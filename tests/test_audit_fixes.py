@@ -113,7 +113,7 @@ class DiagnosticsRedactionTests(unittest.TestCase):
     def test_every_diagnostics_section_is_redacted_in_source(self):
         src = DIAG.read_text()
         for section in (
-            '"entry": async_redact_data(',
+            '"entry": _redacted_entry(entry)',
             '"coordinator": async_redact_data(',
             '"active_effect_state": async_redact_data(',
             '"effect_deployment_diagnostics": async_redact_data(',

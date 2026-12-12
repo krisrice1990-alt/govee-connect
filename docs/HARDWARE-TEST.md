@@ -232,6 +232,81 @@ hygrometer next to the sensor for at least 30 minutes).
    must recover to the truth; a switch must never keep showing a
    requested state that was never confirmed.
 
+## BLE lights (explicit and generic profiles)
+
+1. **Basic control:** on/off, brightness and colour. Physical light
+   and Home Assistant must agree, including after an HA restart.
+2. **Colour temperature** (if offered): set a warm and a cool value
+   and record what the light does. Generic-profile models do not
+   offer it; that absence is expected, not a failure.
+3. **Scenes/effects/music** (only where the model offers them):
+   apply one of each and record the result. Generic-profile models
+   offer none of these.
+4. **Segments** (only where offered): paint segments different
+   colours, set segment brightness and segment colour temperature,
+   and confirm the physical segments match.
+5. **DreamView** (H6097/H6099/H6199/H66A0 where offered): enable and
+   disable synchronisation for a group already configured in the
+   Govee app and record member behaviour. Do not replace group
+   membership as a first test; that action cannot read back the
+   previous membership.
+6. **External change:** change the light in the Govee app or with a
+   remote and record whether Home Assistant state follows, and how
+   long it takes.
+
+## Appliances beyond fans (heaters, purifiers, humidifiers, dehumidifiers, diffusers, kettles, ice makers)
+
+Use a safe setting for the device type; do not leave a heater or
+kettle running unattended for a test.
+
+1. **Power:** on/off in Home Assistant; physical state and entity
+   state must agree.
+2. **Mode/gear:** step through each offered mode and gear/speed and
+   record what the device does, including any mode it refuses.
+3. **Setpoints:** temperature/humidity target, timer and child lock
+   where offered; record the device display/app value against the
+   Home Assistant value.
+4. **Readings:** air quality, filter, water level, kettle
+   temperature or ice-maker status where offered, compared with the
+   device/app at the same moment.
+5. **Reconnect:** power-cycle and restart Home Assistant; control
+   must work again without re-adding. Record any setting that
+   silently reverts.
+
+## Cloud-only devices and cloud lane
+
+1. Add the cloud entry with a Developer API key and confirm each
+   device is labelled Cloud and shows only the capabilities it
+   reports.
+2. Control on/off, brightness/colour or the reported switch/number/
+   select entities and record delay and whether state confirms on
+   the next poll.
+3. Record polling behaviour over at least 15 minutes: state must
+   not flap, and a device changed in the Govee app must eventually
+   show the new state.
+4. Do not test with a second API key unless you accept that asking
+   Govee for a new key cancels older keys.
+
+## Matter-preferred models
+
+1. Set the device up in Home Assistant's Matter integration first,
+   then add it here. Record whether basic entities are duplicated
+   or only Govee extras appear.
+2. Control it from both places and record which state each shows.
+3. Record hardware/firmware revision: Matter support varies by
+   revision, not just model.
+
+## Dashboard card and Effect Studio panel
+
+1. Add the Govee Connect card, pick an entity, try both designs,
+   and toggle the device from the card.
+2. Open the Effect Studio panel. The packaged editor frontend is
+   not included, so the fallback element is expected; record what
+   it shows rather than treating the fallback itself as a fault.
+3. If you have a saved custom effect, apply it with the
+   `apply_custom_effect` action and record the result.
+
+
 ## How to report
 
 Send the filled recording table (or the same facts in plain text):

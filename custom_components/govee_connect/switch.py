@@ -245,6 +245,51 @@ class _ProjectedPowerMixin:
         await super().async_will_remove_from_hass()  # type: ignore[misc]
 
 
+class _ProjectedInstanceMixin(_ProjectedPowerMixin):
+    """Boolean/H60B0 switches read+feed the common projection (M3).
+
+    Previously these entities read only coordinator state, so a
+    cloud-command expectation/poll never showed and the entity was
+    stale forever under Cloud only / merged routing.
+    """
+
+    _projection_instance_name: str = ""
+    _last_noted_instance: dict[str, Any]
+
+    def _local_instance_value(self) -> bool | None:
+        raise NotImplementedError
+
+    def _feed_local_instance_report(self) -> None:
+        registry = peek_registry(_entity_hass(self))
+        if registry is None:
+            return
+        value = self._local_instance_value()
+        if value is None:
+            return
+        if not hasattr(self, "_last_noted_instance"):
+            self._last_noted_instance = {}
+        registry.note_local_report(
+            _identity(self.coordinator),  # type: ignore[attr-defined]
+            {self._projection_instance_name: 1 if value else 0},
+            route=Route.BLUETOOTH,
+            last_noted=self._last_noted_instance,
+        )
+
+    def _handle_coordinator_update(self) -> None:
+        self._feed_local_instance_report()
+        super()._handle_coordinator_update()  # type: ignore[misc]
+
+    async def async_added_to_hass(self) -> None:
+        self._last_noted_instance = {}
+        await super().async_added_to_hass()  # type: ignore[misc]
+        self._feed_local_instance_report()
+
+    @property
+    def _projected_is_on(self) -> bool | None:
+        value, _prov = _projected_instance(self, self._projection_instance_name)
+        return value
+
+
 # Boolean controls the BLE switch entities in this module implement
 # (profile boolean_controls plus low_blue_light; see const.py).
 _BOOLEAN_CONTROLS = frozenset(
@@ -465,12 +510,13 @@ async def async_setup_entry(
                                 for zone in ("top", "side", "bottom")])
 
 
-class GoveeBLEControlSwitch(GoveeBLEEntity, SwitchEntity):
+class GoveeBLEControlSwitch(_ProjectedInstanceMixin, GoveeBLEEntity, SwitchEntity):
     _attr_entity_category: EntityCategory | None = EntityCategory.CONFIG
 
     def __init__(self, entry: GoveeBLEConfigEntry, control: str) -> None:
         super().__init__(entry.runtime_data)
         self._control = control
+        self._projection_instance_name = control
         self._attr_translation_key = control
         self._attr_unique_id = f"{self.coordinator.address.replace(':', '').lower()}_{control}"
         self._attr_device_info = self.coordinator.device_info
@@ -487,12 +533,16 @@ class GoveeBLEControlSwitch(GoveeBLEEntity, SwitchEntity):
         )
         return supported and (super().available or _cloud_available(self))
 
-    @property
-    def is_on(self) -> bool | None:
+    def _local_instance_value(self) -> bool | None:
         if self._control == "low_blue_light":
             state = self.coordinator.low_blue_light
             return state.enabled if state is not None else None
         return self.coordinator.boolean_control_state.get(self._control)
+
+    @property
+    def is_on(self) -> bool | None:
+        projected = self._projected_is_on
+        return projected if projected is not None else self._local_instance_value()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._set(True)
@@ -666,10 +716,12 @@ class GoveePlugTotalSwitch(_ProjectedPowerMixin, GoveeApplianceEntity, SwitchEnt
     """All outlets of a multi-outlet plug (H5089; also H5082-capable).
 
     Uses only evidenced frames: per-outlet mask writes on cmd 0x01 via
-    the coordinator (the same bytes plug_protocol's
-    build_total_switch_write_frame covers with the mask "all" value).
-    The H5089 Controller4TotalSwitch cmd 0x02 payload is untraced and
-    is never sent.  State is derived: on only when every outlet is on.
+    the coordinator.  The H5089 Controller4TotalSwitch cmd 0x02
+    payload is untraced (no such class/serializer in the 7.6.21
+    reference; a claimed 33 02 <0|1> frame is not evidenced) and
+    is never sent; plug_protocol.build_total_switch_write_frame
+    refuses H5089 rather than substituting the mask-all byte.
+    State is derived: on only when every outlet is on.
     """
 
     _attr_name = "All outlets"
@@ -800,7 +852,7 @@ class GoveePlugNightLightSwitch(GoveeApplianceEntity, SwitchEntity):
 
 
 
-class GoveeH60B0SubLightSwitch(GoveeBLEEntity, SwitchEntity):
+class GoveeH60B0SubLightSwitch(_ProjectedInstanceMixin, GoveeBLEEntity, SwitchEntity):
     """H60B0 top/side/bottom sub-light power switch (R1).
 
     Frame ``33 30 <zone> <0|1>``: APK 7.6.21 BleProtocolH60B0
@@ -820,6 +872,7 @@ class GoveeH60B0SubLightSwitch(GoveeBLEEntity, SwitchEntity):
         if zone not in self._ZONES:
             raise ValueError(f"unknown H60B0 sub-light zone {zone!r}")
         self._zone = zone
+        self._projection_instance_name = f"h60b0_{zone}_light"
         self._attr_name = f"{zone.capitalize()} light"
         self._attr_translation_key = f"h60b0_{zone}_light"
         # unique_id: the side switch keeps the legacy
@@ -840,13 +893,16 @@ class GoveeH60B0SubLightSwitch(GoveeBLEEntity, SwitchEntity):
             and (super().available or _cloud_available(self))
         )
 
-    @property
-    def is_on(self) -> bool | None:
+    def _local_instance_value(self) -> bool | None:
         state = getattr(self.coordinator, f"h60b0_{self._zone}_light_on", None)
         if state is None and self._zone == "side":
-            # Legacy mislabelled state key, read as fallback only.
             state = getattr(self.coordinator, "h60b0_music_on", None)
         return state
+
+    @property
+    def is_on(self) -> bool | None:
+        projected = self._projected_is_on
+        return projected if projected is not None else self._local_instance_value()
 
     async def _set(self, enabled: bool) -> None:
         zone = self._ZONES[self._zone]

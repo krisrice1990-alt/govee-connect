@@ -7,8 +7,9 @@ local regression test both exist.
 
 ## APK artifacts
 
-The durable, non-repository artifacts are kept on the development server under
-`/root/codex-work/govee-apk-evidence/`:
+The APK artifacts below are not in this repository. They are
+identified by version and SHA-256 so the same evidence can be
+checked against a copy obtained elsewhere:
 
 | Artifact | SHA-256 | Use |
 | --- | --- | --- |

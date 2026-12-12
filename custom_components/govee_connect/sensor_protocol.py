@@ -1,7 +1,8 @@
 """Passive BLE advertisement decoding for common Govee climate sensors.
 
-The packet formats are source-portable from the MIT-licensed
-``Bluetooth-Devices/govee-ble`` parser.  These formats are advertisement-only:
+The packet formats are corroborated by the Apache-2.0-licensed
+``Bluetooth-Devices/govee-ble`` parser (not MIT; see
+``LICENSE.bluetooth-devices-Apache-2.0`` and the root NOTICE).  These formats are advertisement-only:
 they deliberately do not open a GATT connection or share the controllable
 light/appliance transport.
 """
@@ -323,7 +324,7 @@ def _probe_temperature(value: int) -> float | None:
 
 
 def parse_probe_advertisement(name: str | None, manufacturer_data: Mapping[int, bytes]) -> ProbeAdvertisement | None:
-    """Decode fixed-layout wired-probe formats from the MIT reference parser."""
+    """Decode fixed-layout wired-probe formats (Apache-2.0 reference parser)."""
     model = sensor_model_from_ble_name(name)
     if model not in PASSIVE_PROBE_SENSOR_MODELS:
         return None

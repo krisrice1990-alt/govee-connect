@@ -136,7 +136,9 @@
         "data_description": {
           "address": "The 12-digit Bluetooth address printed by the device or shown by a BLE scanner.",
           "model": "The model printed on the device. A conflicting supported model advertised at this address is rejected."
-        }
+        },
+        "title": "Add Govee Bluetooth device",
+        "description": "Enter the Bluetooth address and exact model. Pairing note for plugs and strips: setting a plug up here pairs it with Home Assistant. Each pairing can issue a new key, so the Govee app may lose Bluetooth control of this plug (verified on H5083; may apply to other plug models). The plug will not be re-paired silently. Only continue if you accept that trade-off for this plug."
       },
       "lan": {
         "title": "Govee LAN (Wi-Fi)",
@@ -174,7 +176,7 @@
       },
       "cloud": {
         "title": "Govee cloud (API key)",
-        "description": "Only for devices with no local path. Paste a Govee Developer API key from the Govee Home app (About \u2192 Apply for API Key). Never enter your Govee account password here \u2014 it is not asked for and not used. Warning: asking Govee for a new API key cancels older keys. A device verified as the same physical device locally and in the cloud is merged into one entity set (local wins); cloud backup for it needs cloud fallback on.",
+        "description": "Only for devices with no local path. Paste a Govee Developer API key from the Govee Home app (About → Apply for API Key). Never enter your Govee account password here — it is not asked for and not used. Warning: asking Govee for a new API key cancels older keys. A device verified as the same physical device locally and in the cloud is merged into one entity set (local wins); cloud backup for it needs cloud fallback on.",
         "data": {
           "api_key": "Govee Developer API key",
           "connection_preference": "Connection preference",
@@ -215,6 +217,10 @@
       "cannot_connect_cloud": "Could not reach Govee cloud. Check internet access and try again.",
       "rate_limited": "Govee cloud rate limit reached. Wait a few minutes and try again.",
       "matter_duplicate": "This device is already in Home Assistant through Matter.",
+      "invalid_lan_address": "Enter a valid IPv4 address and a Govee model like H619C.",
+      "lan_model_mismatch": "The device at that IP address reports a different model than the one entered. Check the address and model.",
+      "link_conflict": "That local device is already linked to another cloud device. Unlink it there first; one local device cannot be merged with two cloud devices.",
+      "link_mismatch": "That local device cannot be linked to this cloud device: it is a sensor, a different model, or its verified identity differs.",
       "scene_download_failed": "Could not download the scene library. Check internet access and try again. Local control and any previously downloaded scenes still work."
     },
     "abort": {
@@ -273,6 +279,14 @@
     "plug_pairing_required": {
       "title": "Govee {model} plug needs pairing",
       "description": "Local Bluetooth control of this plug is not paired: {reason}. Close the Govee app (it can hold the plug's only Bluetooth connection), make sure the plug is powered and in range, press its button if it flashes, then turn the switch on or off in Home Assistant to retry. If the credential was rotated by pairing in the Govee app, re-pair deliberately: start reauthentication for this device if Home Assistant offers it, or remove and re-add the plug, accepting that the Govee app may then lose Bluetooth control of it. This message clears itself after a successful pairing/authentication. The credential is never shown here or in logs."
+    },
+    "lan_identity_mismatch": {
+      "title": "Different Govee device answering at {ip}",
+      "description": "A Govee device answering at {ip} does not match the {sku} device this entry was set up for, so it was not bound or controlled. If the device was replaced or its address changed, remove and re-add it; if another device took over the address, give the original device a fixed address and reload this entry."
+    },
+    "lan_not_responding": {
+      "title": "Govee {sku} at {ip} is not responding",
+      "description": "The device answers discovery but not status requests. Re-enable LAN control for it in the Govee app, then reload this entry."
     }
   },
   "services": {
@@ -310,7 +324,7 @@
       "fields": {
         "groups": {
           "name": "Groups",
-          "description": "List of {segments: [1-15], rgb_color: [R, G, B]} groups; each color is sent as one packet."
+          "description": "List of {segments: [1-32], rgb_color: [R, G, B]} groups; each color is sent as one packet."
         },
         "rgb_scale": {
           "name": "RGB scale",
@@ -320,11 +334,11 @@
     },
     "set_segment_color": {
       "name": "Set segment color",
-      "description": "Set a single color on the given segments (1-15).",
+      "description": "Set a single color on the given segments (1-32).",
       "fields": {
         "segments": {
           "name": "Segments",
-          "description": "Segment indices to color (1-15)."
+          "description": "Segment indices to color (1-32)."
         },
         "color": {
           "name": "Color",
@@ -334,11 +348,11 @@
     },
     "set_segment_brightness": {
       "name": "Set segment brightness",
-      "description": "Set brightness on the given segments (1-15).",
+      "description": "Set brightness on the given segments (1-32).",
       "fields": {
         "segments": {
           "name": "Segments",
-          "description": "Segment indices to adjust (1-15)."
+          "description": "Segment indices to adjust (1-32)."
         },
         "brightness": {
           "name": "Brightness",
@@ -361,6 +375,128 @@
         "diy_code": {
           "name": "Disposable DIY code",
           "description": "Code of the currently selected disposable DIY item. Required for H6179 DIY effects."
+        }
+      }
+    },
+    "swap_light_bars": {
+      "name": "Swap light bars",
+      "description": "Swap the left and right H6046 light-bar positions once. There is no absolute-position readback, and the action is not automatically repeated after an uncertain write."
+    },
+    "set_installation_direction": {
+      "name": "Set installation direction",
+      "description": "Select H6099 BLE installation direction 2, 3, 4 or 5. Labels are numeric; no corner mapping is implied. Requires fresh direction readback for confirmation.",
+      "fields": {
+        "value": {
+          "name": "Direction",
+          "description": "Installation direction value (2, 3, 4 or 5)."
+        }
+      }
+    },
+    "read_installation_controls": {
+      "name": "Read installation controls",
+      "description": "Read H6099 installation direction and camera health over BLE. Camera position is separate and is not queried."
+    },
+    "set_segment_color_temp": {
+      "name": "Set segment color temperature",
+      "description": "Apply Kelvin to selected segments (1-32) within the device's temperature range. Confirmation waits for settled rendered RGB, not measured per-segment Kelvin.",
+      "fields": {
+        "segments": {
+          "name": "Segments",
+          "description": "Segment indices to adjust (1-32)."
+        },
+        "color_temp_kelvin": {
+          "name": "Color temperature",
+          "description": "Kelvin value within the device's supported range."
+        }
+      }
+    },
+    "replace_dreamview_group": {
+      "name": "Replace DreamView group",
+      "description": "Advanced action to replace DreamView membership and area assignments on a supported profile; not required for a group configured in Govee. Previous membership cannot be read or recovered.",
+      "fields": {
+        "members": {
+          "name": "Members",
+          "description": "Member list with exactly one address or name, known cmd_ver and is_rgbic, and zone assignments per member."
+        }
+      }
+    },
+    "delete_dreamview_group": {
+      "name": "Delete DreamView group",
+      "description": "Explicitly delete the DreamView group on a supported profile. Deletion cannot be confirmed by membership readback."
+    },
+    "read_dreamview_group": {
+      "name": "Read DreamView group",
+      "description": "Query the target's authorised DreamView reads. The response contains locally supplied identities; do not share it unredacted."
+    },
+    "set_dreamview_switch": {
+      "name": "Set DreamView switch",
+      "description": "Enable or disable synchronisation for an existing DreamView group.",
+      "fields": {
+        "enabled": {
+          "name": "Enabled",
+          "description": "Whether DreamView synchronisation is enabled."
+        }
+      }
+    },
+    "set_dreamview_member_brightness": {
+      "name": "Set DreamView member brightness",
+      "description": "Set one zero-based member slot within the target's member capacity. Slot identity is not read back.",
+      "fields": {
+        "index": {
+          "name": "Slot",
+          "description": "Zero-based member slot index."
+        },
+        "level": {
+          "name": "Level",
+          "description": "Brightness level (0-100)."
+        }
+      }
+    },
+    "set_dreamview_same_brightness": {
+      "name": "Set DreamView same brightness",
+      "description": "Enable or disable shared group brightness. H6199 requires confirmed minimum hardware and firmware versions.",
+      "fields": {
+        "enabled": {
+          "name": "Enabled",
+          "description": "Whether members share one brightness level."
+        }
+      }
+    },
+    "set_dreamview_member_connect": {
+      "name": "Set DreamView member connection",
+      "description": "Explicitly connect or disconnect an anonymous zero-based member slot. This does not identify or remove membership.",
+      "fields": {
+        "index": {
+          "name": "Slot",
+          "description": "Zero-based member slot index."
+        },
+        "connected": {
+          "name": "Connected",
+          "description": "Whether the slot is connected."
+        }
+      }
+    },
+    "set_dreamview_saturation": {
+      "name": "Set DreamView saturation",
+      "description": "Set DreamView saturation (0-100) on a supported profile.",
+      "fields": {
+        "saturation": {
+          "name": "Saturation",
+          "description": "Saturation level (0-100)."
+        }
+      }
+    },
+    "set_dreamview_sound_effects": {
+      "name": "Set DreamView sound effects",
+      "description": "Supply enabled and softness explicitly; omitted values are not filled from an unproven digest.",
+      "fields": {
+        "enabled": {
+          "name": "Enabled",
+          "description": "Whether DreamView sound effects are enabled."
+        },
+        "softness": {
+          "name": "Softness",
+          "description": "Sound-effect softness (0-100)."
         }
       }
     }

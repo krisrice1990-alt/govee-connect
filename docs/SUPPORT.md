@@ -1,6 +1,6 @@
 # Govee Connect support matrix
 
-Version 0.5.0 beta. **Nothing in this matrix is claimed hardware-proven
+Version 0.6.0 beta. **Nothing in this matrix is claimed hardware-proven
 by this project yet.** "Listed" means the model or category appears in
 upstream catalogues, the Govee app, or protocol research. A row only
 becomes "hardware-proven" after it works on a real device in a real
@@ -87,10 +87,10 @@ reports only. Owners with real hardware: follow
 plugs, H5160/H5161 strips, LAN scenes, BLE sensors, proxy and
 reconnect, with a recording table.
 
-## Source-derived vs physically tested (0.5.0)
+## Source-derived vs physically tested
 
 Full per-family evidence: [LOCAL-SUPPORT-INVENTORY.md](LOCAL-SUPPORT-INVENTORY.md).
-Layouts added in 0.3.0-0.5.0 are **source-derived** from Govee Home decompiled
+Layouts added through 0.6.0 are **source-derived** from Govee Home decompiled
 serializers/parsers (7.6.21 reference archive hash-verified 2026-12-12;
 per-family states in [EVIDENCE-LEDGER.md](EVIDENCE-LEDGER.md), sources in
 [SOURCE-INVENTORY.md](SOURCE-INVENTORY.md)) with exact packet fixtures in
@@ -109,3 +109,17 @@ the fallback element loads. Neither is hardware-proven.
 
 `iot_class` stays `local_polling`: local is the primary transport and
 cloud is optional/second, labelled per device above.
+
+## Support labels (0.6.0)
+
+- 398 generic BLE light profiles (439 total) are **catalogue-derived
+  basic** profiles, not "supported": power/brightness/static colour
+  only, no per-model protocol proof.
+- H5161, H618C and H617F are source-derived (sibling evidence), not
+  APK-traced per SKU. H1232/H1252/H6138 keep basic catalogue rows;
+  richer layouts are known but not ported.
+- H60B0 colour temperature is a bottom-zone control and ripple is
+  top-zone; whole-light CT/music are not claimed.
+- H5089 all-outlets uses per-outlet mask writes; the cmd 0x02 total
+  switch payload is untraced in the 7.6.21 reference and is refused,
+  not guessed. Night light likewise unavailable.

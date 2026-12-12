@@ -17,7 +17,7 @@ read_installation_controls:
 paint_segments:
   name: Paint Segments
   description: Apply the supplied RGB palette to selected logical segments.  RGB scale is an absolute percentage of those supplied colours, not measured brightness.  Zero paints black without changing native power flags.
-  target: {entity: {integration: govee_connect}}
+  target: {entity: {integration: govee_connect, domain: light}}
   fields:
     groups:
       required: true
@@ -27,23 +27,29 @@ paint_segments:
       default: 100
       selector: {number: {min: 0, max: 100, step: 1, unit_of_measurement: "%"}}
 set_segment_color:
-  target: {entity: {integration: govee_connect}}
+  name: Set Segment Color
+  description: Set a single color on the selected segments (1-32). Unsupported models refuse rather than sending a different action.
+  target: {entity: {integration: govee_connect, domain: light}}
   fields:
-    segments: {required: true, selector: {select: {multiple: true, options: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"]}}}
+    segments: {required: true, selector: {select: {multiple: true, options: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32"]}}}
     color: {required: true, selector: {color_rgb:}}
 set_segment_color_temp:
   name: Set Segment Color Temperature
   description: Apply Kelvin to selected segments within the device's temperature range. H66A0, H1A42 and H61F5 round to the nearest 100 K, with ties rounded up. Confirmation waits for settled rendered RGB, not measured per-segment Kelvin.
   target: {entity: {integration: govee_connect, domain: light}}
   fields:
-    segments: {required: true, selector: {select: {multiple: true, options: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"]}}}
+    segments: {required: true, selector: {select: {multiple: true, options: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32"]}}}
     color_temp_kelvin: {required: true, selector: {number: {min: 1000, max: 10000, step: 1, unit_of_measurement: K, mode: box}}}
 set_segment_brightness:
-  target: {entity: {integration: govee_connect}}
+  name: Set Segment Brightness
+  description: Set brightness on the selected segments (1-32). Brightness is required; there is no default.
+  target: {entity: {integration: govee_connect, domain: light}}
   fields:
-    segments: {required: true, selector: {select: {multiple: true, options: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"]}}}
-    brightness: {default: 100, selector: {number: {min: 0, max: 100, step: 1, unit_of_measurement: "%"}}}
+    segments: {required: true, selector: {select: {multiple: true, options: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32"]}}}
+    brightness: {required: true, selector: {number: {min: 0, max: 100, step: 1, unit_of_measurement: "%"}}}
 apply_custom_effect:
+  name: Apply Custom Effect
+  description: Apply a saved custom effect through a supported Govee light entity. Supply the effect name or its stable effect ID; H6179 DIY effects also need the disposable DIY code.
   target: {entity: {integration: govee_connect, domain: light}}
   fields:
     effect:
@@ -94,6 +100,7 @@ set_dreamview_member_connect:
     connected: {required: true, selector: {boolean:}}
 set_dreamview_saturation:
   name: Set DreamView Saturation
+  description: Set DreamView saturation (0-100) on a supported profile.
   target: {entity: {integration: govee_connect, domain: light}}
   fields:
     saturation: {required: true, selector: {number: {min: 0, max: 100, step: 1}}}

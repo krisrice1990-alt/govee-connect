@@ -1,6 +1,6 @@
-# Govee Connect — per-family evidence ledger (Batch E)
+# Govee Connect — per-family evidence ledger 
 
-Date: 2026-12-12. States, per brief §9: **research lead** →
+Date: 2026-12-12. States: **research lead** →
 **protocol evidenced** → **implemented** (serializer/parser) →
 **transport wired** → **entities wired** → **regression tested** →
 **hardware verified**; or **unsupported locally** + reason. A family
@@ -10,8 +10,7 @@ hardware-verified by this project** except where a row says so
 
 ## APK evidence provenance
 
-- 7.6.21 anchors below were originally **cited from the brief §7E /
-  review** (labelled *(cited)*). The sensor rows were then checked
+- 7.6.21 anchors below were originally **cited from a review** (labelled *(cited)*). The sensor rows were then checked
   directly against the hash-verified
   `govee-home-7.6.21-1119-decompiled-reference.zip` (SHA-256
   `8bf73873b6d359f5d62865d82e80667291c3a04e354aef13024768982905e0d2`)
@@ -22,11 +21,10 @@ hardware-verified by this project** except where a row says so
   proof.
 - Implemented layouts in this tree rest on the earlier evidence
   recorded in `docs/LOCAL-SUPPORT-INVENTORY.md`: Govee Home 7.5.30
-  serializers/parsers and 7.7.10 catalogue resources from the handoff
-  zip, read as data only. Community evidence is recorded in
+  serializers/parsers and 7.7.10 catalogue resources, read as data only. Community evidence is recorded in
   `docs/SOURCE-INVENTORY.md`.
 
-7.6.21 navigation anchors *(cited, brief §7E; sensor rows verified by direct text search 2026-12-12)*, paths relative to
+7.6.21 navigation anchors *(cited; sensor rows verified by direct text search 2026-12-12)*, paths relative to
 `jadx-per-dex/`:
 
 - `classes10/sources/com/govee/base2light/ble/controller/AbsSingleController.java`
@@ -53,8 +51,8 @@ entities/units; unproven units are called out.
 
 | Family | Registration / transport / controller evidence | Serializer / parser evidence | HA conversion | State |
 |---|---|---|---|---|
-| BLE plugs H5080/H5082/H5083/H5085 (mask) | h5080 package, goods 43/50, FrameV1/V2, SwitchControllerV2 + SecretKeyController; B1/B2 *(7.6.21 cited)* | `plug_protocol.py` mask byte, secret handshake; exact fixtures `tests/test_plug_protocol.py` | Per-outlet switch entities; H5083/H5085 Matter-preferred labelling | Implemented, transport+entities wired, regression tested. **Not hardware verified.** Auth ordering/reconnect/redaction = Batch A. Switch writes confirmed by ack/readback (unconfirmed → error + unknown state); missing/refused/rejected credential raises a Repairs prompt, cleared on successful auth |
-| BLE plug H5086 (plain + electric) | h5086 package, Switch/Secret/DeviceElectric controllers | Plain switch; electric cmd 0x19 BE fields; no PF wire field (derived only, labelled) | Switch + power/voltage/current/energy sensors; energy/runtime units source-derived, unproven | Implemented, wired, regression tested. Not hardware verified |
+| BLE plugs H5080/H5082/H5083/H5085 (mask) | h5080 package, goods 43/50, FrameV1/V2, SwitchControllerV2 + SecretKeyController; B1/B2 *(7.6.21 cited)* | `plug_protocol.py` mask byte, secret handshake; exact fixtures `tests/test_plug_protocol.py` | Per-outlet switch entities; H5083/H5085 Matter-preferred labelling | Implemented, transport+entities wired, regression tested. **Not hardware verified.** Switch writes confirmed by ack/readback (unconfirmed → error + unknown state); missing/refused/rejected credential raises a Repairs prompt, cleared on successful auth |
+| BLE plug H5086 (plain + electric) | h5086 package, Switch/Secret/DeviceElectric controllers | Plain switch; electric cmd 0x19 BE fields; power factor is a wire field in the `ee19` notification (byte 15, percent, encrypted or plaintext form — community port, see SOURCE-INVENTORY); the APK package itself names no PF field, and a derived P/(V·A) value also exists, labelled derived | Switch + power/voltage/current/energy sensors; energy/runtime units source-derived, unproven | Implemented, wired, regression tested. Not hardware verified |
 | BLE plug H5089 (2 outlets + night light) | goods 307 (present in 7.6.21 `KmpGoodsType`); earlier evidence names Controller4NlSwitch cmd 0x00 / Controller4TotalSwitch cmd 0x02 / NL wake-sleep 0x29/0x28, payloads untraced; **7.6.21 text search found no `Controller4NlSwitch`, `Frame4H5089` or `Controller4TotalSwitch` in Java or smali** | Mask switch implemented; night-light builder **refuses** | Two switch entities; night-light entity present but unavailable | Switch: implemented/wired/tested, not hardware verified. Night light: **unsupported locally** (payload not evidenced; community RGB night light is account/AWS path). Settling capture: BLE/HCI capture of the app toggling/colouring the night light over Bluetooth, with firmware |
 | BLE strip H5160/H5161 (3 outlets) | goods 90, FrameV4/BleOpV4, getPlugNum(90)=3, SwitchControllerV2 + Secret (inventory plug section) | Mask writes/read bitfield + secret-key reuse; exact-fixture tests | Wired 0.4.0: discovery, coordinator routing, three outlet switch entities; switch writes ack/readback-confirmed, credential repair prompt as plugs | **Source-derived, hardware-unproven.** Transport+entities wired and regression tested; no real strip has verified discovery/model identification, pairing/token acquisition, B2 auth, each outlet on/off, readback bitfield, ack behaviour, reconnect/re-auth, proxy path, or app-control loss after pairing. Exact owner checks: HARDWARE-TEST.md |
 | BLE plug H5081 | No APK BLE package; cloud listing only | Refusal guard | None | **Unsupported locally** — no BLE evidence |
@@ -71,7 +69,7 @@ entities/units; unproven units are called out.
 | Probes/environment H5055/H5106/H5112/H5140/H5178/H518x/H5191/H5198 | Advertisement layouts in sensor_protocol; govee-ble corroboration | Parsers + rotating-probe merge/freshness | Passive entities | Implemented/wired/tested, not hardware verified |
 | Sensors H5023/H5024/H5026, H5192/H5194/H5196/H5199/H5610, H5210 | Catalogue/classes only, no layout extracted | Refusal guards | None | **Unsupported locally** — insufficient evidence |
 | BLE lights, rich explicit (23) | Per-model grammars in const.py + generated parsers; H613E serializer + hardware | Exact fixtures per grammar | Light entities | Implemented/wired/tested. H613E **hardware verified** (RGB + 5000 K). Siblings (H6076/H1A42/H61F5 etc.) experimental, not hardware verified |
-| BLE lights, basic explicit (11) + legacy-generic (401) | Legacy `33 05 02` RGB, raw brightness; catalogue equivalence, not per-model wire proof | Power/brightness/static only; scene/music/segment/CT/status refused for generic set | Light entities (basic) | Implemented/wired/tested as basic only. 401-model claim is catalogue-level, **not per-model verified** |
+| BLE lights, basic explicit (11) + legacy-generic (398) | Legacy `33 05 02` RGB, raw brightness; catalogue equivalence, not per-model wire proof | Power/brightness/static only; scene/music/segment/CT/status refused for generic set | Light entities (basic) | Implemented/wired/tested as basic only. 398-model claim is catalogue-level, **not per-model verified** |
 | BLE lights H3001 encrypted, H615B alt-characteristic | Named exceptions in const.py | Dedicated session/characteristic | Light entities | Implemented/wired/tested, not hardware verified |
 | BLE lights H1250/H601F zone | Named as needing dedicated work; no layout | Refusal guards | None | **Unsupported locally** — insufficient evidence |
 | LAN whole-light | Official LAN UDP JSON (4001/4002/4003), govee-local-api dependency | Scan/devStatus/turn/brightness/colorwc | Light entities; unknown SKU on/off only | Implemented/wired/tested, not hardware verified here. Revision matters |
@@ -87,7 +85,7 @@ entities/units; unproven units are called out.
    individually traced end-to-end or tested on hardware. Per-model
    state = family state, minus any revision gate the caller cannot
    yet supply.
-2. **401 legacy-generic lights:** same downgrade — catalogue
+2. **398 legacy-generic lights:** same downgrade — catalogue
    equivalence for basic power/RGB/brightness only.
 3. **H5129 climate readings** may be wrong (motion-sensor conflict).
 4. **Pool/status/warning/presence-extra entities** exist from ingested
@@ -98,7 +96,7 @@ entities/units; unproven units are called out.
    guessing a caller.
 5. **7.6.21 anchors**: sensor rows verified by direct text search
    2026-12-12; other rows remain cited. 7.6.21 serializers are not
-   proof the phone-installed 7.8.01 build is unchanged (brief §3).
+   proof a later phone-installed build is unchanged.
 6. **H5160/H5161 strips** are wired but **source-derived and
    hardware-unproven** everywhere; "three outlet entities" is a
    wiring statement, not a works-on-hardware claim.

@@ -68,10 +68,16 @@ Evidence status of that warning:
   exists. Do not upgrade it to a certainty, and do not drop it for the
   other models, without that evidence.
 - The same README describes the H5083 as encrypting its Bluetooth
-  traffic. Our APK evidence found no frame encryption in the plug
-  packages -- plain XOR-checksummed frames behind the secret-key gate
-  (see `plug_protocol.py`) -- so this integration does not claim
-  encryption.
+  traffic. The APK plug packages show plain XOR-checksummed frames
+  behind the secret-key gate for the other plug models; H5083 is the
+  exception and runs the encrypted V1 session described under
+  Credential persistence below (community port, H5083 only). No
+  encryption is claimed for any other plug model.
+
+The warning is shown on every setup path that can trigger a first
+token read: the Bluetooth discovery confirmation, the manual
+Bluetooth setup form (its description carries the same warning for
+plug models), and the reauthentication confirm step.
 
 H5083, H5085 and H5089 are additionally Matter-preferred in the Govee
 app (see `MATTER_PREFERRED_PLUG_MODELS` in `plug_protocol.py`); setup
@@ -84,7 +90,7 @@ those, and the same plug should not be set up in both places.
   Base64), diagnostics, fixtures, issues, or support reports. Transport
   logging redacts B1/B2 credential frames, and the session state's
   `repr` excludes the token.
-- **Current state (0.5.0):** the token is persisted (Base64 storage
+- **Current state:** the token is persisted (Base64 storage
   form, as the app does) in the config entry at pairing time and
   loaded into the session on setup, so a Home Assistant restart or
   entry reload does not lose the credential and does not trigger a
@@ -134,7 +140,7 @@ those, and the same plug should not be set up in both places.
 | Symptom | Meaning | Recovery |
 | --- | --- | --- |
 | B1 refusal / timeout | Plug would not issue a token -- typically not in pairing mode, or another central (phone app) holds it. | Put the plug in pairing mode (for H5083: press its button when prompted, per the verified README above; exact gesture per model is otherwise unverified), close the phone app's connection, and retry pairing deliberately. |
-| B2 negative ack | Held token rejected -- most likely rotated by pairing elsewhere (e.g. in the phone app). | Decide which side owns the plug. To take it back, re-pair deliberately in Home Assistant after the warning; expect the app to lose BLE control. There is no automatic recovery, by design. |
+| B2 negative ack | Held token rejected -- most likely rotated by pairing elsewhere (e.g. in the phone app). | Decide which side owns the plug. To take it back, re-pair deliberately in Home Assistant after the warning; the app may then lose BLE control. There is no automatic recovery, by design. |
 | B2 timeout | No acceptance reply; session readiness unknown. | No command was sent. Retry the operation; if it persists, check range/proxy and whether the app is holding the connection. Do not re-pair as a first resort. |
 | Disconnect mid-handshake | Connection died before confirmation. | No command was sent. The next connection re-presents the held token and awaits a fresh ack. |
 | Works until HA restart, then pairing is needed again | Pre-0.4.0 in-memory token, or stored credential unreadable. | Fixed by config-entry persistence in 0.4.0; if it still happens, re-pair deliberately after the warning. |

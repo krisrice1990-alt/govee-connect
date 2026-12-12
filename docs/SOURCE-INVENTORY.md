@@ -1,14 +1,12 @@
 # Govee Connect — upstream source/fork inventory (code-inspection pass)
 
-Date: 2026-12-12 (second pass; replaces the Batch C README/licence
-survey). Scope: brief §5 leads. This pass **cloned and read code**,
+Date: 2026-12-12. This pass **cloned and read code**,
 diffed it against this tree, and ported missing licensed local work.
-Research clones live outside staging in
-`~/workspace/govee-project/source-research/` (not shipped).
+Research clones are not shipped in this repository.
 
 ## Method and honesty boundary
 
-- 17 of 18 brief leads cloned (shallow, depth 50) and code-read;
+- 17 of 18 leads cloned (shallow, depth 50) and code-read;
   plus rnodern and jurassic-marc resolved from Mezzle's citations.
   Brady-Woods could not be recovered (below). BeauJBurroughs could
   not be resolved to a repository (below).
@@ -45,7 +43,7 @@ Research clones live outside staging in
 | Mezzle/govee-bluetooth `fe954d3ba691` (main, 2026-12-07) | MIT | `models.py` (full), `protocol.py`/`cipher.py`/`probe.py` (greps), docs citations | **Ported:** H6135/H6137 legacy rows (were missing from `const.py`); H6006/H6181 dialect corrections (hardware-verified 0x0D + percent brightness; ours had legacy 0x02/raw). H619Z (0x15 RGBIC) **not** added — no whole-strip 0x15 profile row exists to register it honestly. Consent-gated probing/dialect detection: design lead, coordinator-owned, not ported. Forks: 0 (API) |
 | digital-homesteaders/ha-govee `05b59f3f3e17` (main, 2026-11-24) | MIT | `ble_codec.py` (full), `ble.py` (greps) | **Ported:** fan oscillation/speed captured frames, H60B0 CT/sub-light frames (community "music" label was wrong per 7.6.21 APK: 33 30 02 is side-light power; corrected 0.5.1); H6022/H60B0 const dialect corrections (captured+confirmed). Encrypted V1 fan session corroborates virtuald H5083 scheme. Routing order (LAN→cloud→BLE) still incompatible, not copied. Fan advertises on base MAC+1 — noted, not wired |
 | Jaano/govee_lights `52461db4b583` (master, 2026-11-05) + PR #1 `b841969a7c85` | MIT | models/light structure; PR #1 diff (full) | **Ported:** H7015 profile correction from PR #1 (hardware-verified: segmented 0x15 only, percent brightness; ours had legacy 0x02/raw). Forks: 4 enumerated (chat1410, Wheemer, juukas, MineNights), contents not inspected. Open PRs: 1 (the H7015 one) |
-| teh-hippo/ha-govee-led-ble `7a9b07ae2d57` (master, 2026-12-12) | MIT (notice retained) | `const.py` profile structure (6386 lines vs our 2701), H6181/H6138 profiles | **Major remaining gap, not ported in this pass:** upstream has grown far beyond our snapshot — many explicit per-model profiles/grammars (e.g. H6138 with scene/music/effect grammar) where ours has generic rows. Porting is a multi-batch profile-by-profile job with packet fixtures; claiming parity would be false. Fork/PR enumeration rate-limited |
+| teh-hippo/ha-govee-led-ble `7a9b07ae2d57` (master, 2026-12-12) | MIT (notice retained) | `const.py` profile structure (far larger than ours), H6181/H6138 profiles | **Major remaining gap, not ported in this pass:** upstream has grown far beyond our snapshot — many explicit per-model profiles/grammars (e.g. H6138 with scene/music/effect grammar) where ours has generic rows. Porting is a multi-batch profile-by-profile job with packet fixtures; claiming parity would be false. Fork/PR enumeration rate-limited |
 | Beshelmek/govee_ble_lights `fc13097ef54c` (master, 2025-07-09) | MIT | file listing, jsons/ catalogue | Scene JSON catalogue only; no model in it is missing from our code. No port |
 | Kosztyk/govee_native `a085c3a2e761` (main, 2026-12-03) | MIT | `ble_crypto.py`, `capabilities.py`, `reports.py` (greps) | H7152 pump/ambient + H5192/H5194 probe decoding are **MQTT/cloud report** decoding, not local BLE — not ported as local. H5160/H5161 outlets are account-topic based. V2 BLE crypto already present. Forks: 3 enumerated; open PRs: 0 |
 | borexola/novee2mqtt `e0f852474b3c` (main, 2026-12-11) | MIT | `src/Novee2Mqtt/Ble/BleClient.cs` (greps) | Encrypted BLE (both handshakes, encrypt-version characteristic …2b12) corroborates existing V1/V2 work. No new local family. No port |
@@ -90,8 +88,10 @@ All in `custom_components/govee_connect/community_ports_protocol.py`
    0.5.0**: fan speed is the builder sent for H7101/H7111 (step
    clamped 1..12; byte-identical to the APK gear frame); H60B0
    CT via the light colour-temperature path, ripple flow speed
-   as a number entity, music/mic as a switch entity, all gated
-   to H60B0. Fan **oscillation is deliberately not wired**: the
+   as a number entity, top/side/bottom sub-light switches, all gated
+   to H60B0. There is no H60B0 music switch: the frame previously
+   labelled music is the side-light switch, and the real music
+   payload is not established. Fan **oscillation is deliberately not wired**: the
    captured `33 16` frame was sent inside a V1 encrypted fan
    session whose fan handshake is not in the recorded evidence,
    and it disagrees with the APK `33 1F 01` frame sent today —
@@ -143,8 +143,7 @@ reconnect remain unproven until physical hardware tests.
 
 ## Remaining gaps with exact blockers
 
-- teh-hippo profile parity: upstream const is 6386 lines vs our
-  2701; per-model profile ports with fixtures are the blocker
+- teh-hippo profile parity: upstream const is far larger than ours; per-model profile ports with fixtures are the blocker
   (multi-batch, light-platform ownership).
 - H5083/H5086/advertisement/fan-speed/H60B0 wiring: done in
   0.5.0 (above), offline fake-client tests only. Remaining:
@@ -161,6 +160,6 @@ reconnect remain unproven until physical hardware tests.
   identified, not ported (wiring ownership / no honest profile
   row yet).
 - Pool/status/warning/presence-extra local caller, H5089 night
-  light payload, H5129 layout: unchanged from Batch D — no
+  light payload, H5129 layout: unchanged — no
   source in this pass supplied the missing characteristic/frame.
 - Hardware proof for every family: unchanged, none claimed.
