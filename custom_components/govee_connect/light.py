@@ -97,7 +97,14 @@ from .routing import (
     RouteCommandError,
     RoutedCommand,
 )
-from .unified_routing import async_dispatch_local, local_adapter, peek_registry
+from .unified_routing import (
+    async_dispatch_local,
+    get_registry,
+    local_adapter,
+    peek_registry,
+    projected_state,
+    subscribe_state,
+)
 from .scenes import MODEL_SCENES
 from .video_applicability import (
     CameraUnavailableError,
@@ -246,6 +253,43 @@ def _light_command(power: bool, kwargs: Mapping[str, Any]) -> RoutedCommand:
     )
 
 
+def _projection_color_mode(
+    projection: Mapping[str, Any] | None, supported: Any
+) -> ColorMode | None:
+    """Colour mode from the fresher of projected rgb/kelvin, if any."""
+    if not projection:
+        return None
+    provenance = projection.get("provenance") or {}
+    rgb_at = (provenance.get("colorRgb") or {}).get("observed_at")
+    kelvin_at = (provenance.get("colorTemperatureK") or {}).get("observed_at")
+    if (
+        projection.get("kelvin") is not None
+        and ColorMode.COLOR_TEMP in supported
+        and (rgb_at is None or (kelvin_at is not None and kelvin_at >= rgb_at))
+    ):
+        return ColorMode.COLOR_TEMP
+    if projection.get("rgb") is not None and ColorMode.RGB in supported:
+        return ColorMode.RGB
+    return None
+
+
+def _subscribe_projection(entity: Any, identity: DeviceIdentity) -> None:
+    """Subscribe a retained entity to projection changes (R2)."""
+    hass = getattr(entity, "hass", None)
+    if hass is None:
+        return
+
+    def _changed() -> None:
+        write = getattr(entity, "async_write_ha_state", None)
+        if write is not None:
+            write()
+
+    unsubscribe = subscribe_state(hass, identity, _changed)
+    on_remove = getattr(entity, "async_on_remove", None)
+    if on_remove is not None:
+        on_remove(unsubscribe)
+
+
 def _routed_lan_light_class() -> type:
     from .lan_light import GoveeLight
 
@@ -253,10 +297,14 @@ def _routed_lan_light_class() -> type:
         """LAN light whose commands route when merged/Cloud only.
 
         Unique ID and device info are inherited unchanged.  Without a
-        merged cloud device (and not Cloud only) the existing LAN
-        entity behaviour, including fades, runs untouched.  Routed
-        commands use coordinator-level local calls so outcomes can be
-        classified; fades/transitions are not applied on that path.
+        merged cloud device, a second local path, or Cloud only, the
+        existing LAN entity behaviour, including fades, runs
+        untouched.  Routed commands use coordinator-level local calls
+        so outcomes can be classified; fades/transitions are not
+        applied on that path.  State reads the common projection
+        (R2) so cloud commands/polls are visible here, and LAN
+        reports (including delayed-verification reverts from the
+        coordinator's ``_expect`` check) feed back into it.
         """
 
         def __init__(self, hub: Any, config_entry: Any) -> None:
@@ -266,10 +314,18 @@ def _routed_lan_light_class() -> type:
             ) or DeviceIdentity(
                 source="lan", identifier=hub.unique_device_id
             )
+            self._last_noted_local: dict[str, Any] = {}
 
         @property
         def _identity(self) -> DeviceIdentity:
             return self._routing_identity
+
+        @property
+        def _adapter_source_id(self) -> tuple[str, str]:
+            return ("lan-light", self._identity.identifier)
+
+        def _projection(self) -> Mapping[str, Any] | None:
+            return projected_state(getattr(self, "hass", None), self._identity)
 
         @property
         def available(self) -> bool:
@@ -280,6 +336,123 @@ def _routed_lan_light_class() -> type:
                 registry is not None
                 and registry.cloud_route_usable(self._identity)
             )
+
+        @property
+        def is_on(self) -> bool | None:
+            projection = self._projection()
+            if projection is not None and "power" in projection:
+                return projection["power"]
+            return self._attr_is_on
+
+        @property
+        def brightness(self) -> int | None:
+            projection = self._projection()
+            if projection is not None and "brightness_pct" in projection:
+                return round(projection["brightness_pct"] * 255 / 100)
+            return self._attr_brightness
+
+        @property
+        def color_mode(self) -> ColorMode | None:
+            mode = _projection_color_mode(
+                self._projection(), self._attr_supported_color_modes or set()
+            )
+            return mode if mode is not None else super().color_mode
+
+        @property
+        def rgb_color(self) -> tuple[int, int, int] | None:
+            projection = self._projection()
+            if (
+                projection is not None
+                and projection.get("rgb") is not None
+                and self.color_mode == ColorMode.RGB
+            ):
+                return projection["rgb"]
+            return self._attr_rgb_color
+
+        @property
+        def color_temp_kelvin(self) -> int | None:
+            projection = self._projection()
+            if (
+                projection is not None
+                and projection.get("kelvin") is not None
+                and self.color_mode == ColorMode.COLOR_TEMP
+            ):
+                return projection["kelvin"]
+            return self._attr_color_temp_kelvin
+
+        @property
+        def assumed_state(self) -> bool:
+            projection = self._projection()
+            if projection is not None and "power" in projection:
+                entry = (projection.get("provenance") or {}).get(
+                    "powerSwitch"
+                ) or {}
+                return bool(entry.get("expectation"))
+            return False
+
+        async def async_added_to_hass(self) -> None:
+            await super().async_added_to_hass()
+            _subscribe_projection(self, self._identity)
+            hass = getattr(self, "hass", None)
+            if hass is not None:
+                registry = get_registry(hass)
+                adapter = local_adapter(
+                    Route.LAN,
+                    self._local_execute,
+                    available=lambda: bool(self._coordinator.available),
+                    supports=self._lan_supports,
+                    source_id=self._adapter_source_id,
+                )
+                registry.register_local_adapter(self._identity, adapter)
+                self.async_on_remove(
+                    lambda: registry.unregister_local_adapter(
+                        self._identity, adapter
+                    )
+                )
+            self._note_local_report()
+
+        def _handle_coordinator_update(self) -> None:
+            super()._handle_coordinator_update()
+            self._note_local_report()
+
+        def _note_local_report(self) -> None:
+            hub = self._coordinator
+            if not getattr(hub, "available", False):
+                return
+            registry = peek_registry(getattr(self, "hass", None))
+            if registry is None:
+                return
+            values: dict[str, Any] = {
+                "powerSwitch": 1 if hub.is_on else 0,
+            }
+            if getattr(hub, "brightness_raw", None):
+                values["brightness"] = int(hub.brightness_raw)
+            if getattr(hub, "color_temp_kelvin", None):
+                values["colorTemperatureK"] = int(hub.color_temp_kelvin)
+            elif getattr(hub, "rgb_color", None) is not None:
+                red, green, blue = hub.rgb_color
+                values["colorRgb"] = (red << 16) | (green << 8) | blue
+            registry.note_local_report(
+                self._identity,
+                values,
+                route=Route.LAN,
+                last_noted=self._last_noted_local,
+            )
+
+        def _lan_supports(self, command: RoutedCommand) -> bool:
+            """Capability-qualify the LAN path per operation (R5)."""
+            modes = self._attr_supported_color_modes or set()
+            if command.brightness_pct is not None and modes == {ColorMode.ONOFF}:
+                return False
+            if command.rgb is not None and ColorMode.RGB not in modes:
+                return False
+            if command.kelvin is not None and ColorMode.COLOR_TEMP not in modes:
+                return False
+            if command.effect is not None:
+                effects = getattr(self._coordinator, "effect_list", None)
+                if not effects or command.effect not in effects:
+                    return False
+            return True
 
         async def _local_execute(self, command: RoutedCommand) -> None:
             hub = self._coordinator
@@ -305,6 +478,8 @@ def _routed_lan_light_class() -> type:
                 Route.LAN,
                 self._local_execute,
                 available=lambda: bool(self._coordinator.available),
+                supports=self._lan_supports,
+                source_id=self._adapter_source_id,
             )
             try:
                 routed = await async_dispatch_local(
@@ -313,15 +488,9 @@ def _routed_lan_light_class() -> type:
             except RouteCommandError as err:
                 raise HomeAssistantError(str(err)) from err
             if routed:
-                self._attr_is_on = power
-                if command.brightness_pct is not None:
-                    self._attr_brightness = round(
-                        command.brightness_pct * 255 / 100
-                    )
-                if command.rgb is not None:
-                    self._attr_rgb_color = command.rgb
-                if command.kelvin is not None:
-                    self._attr_color_temp_kelvin = command.kelvin
+                # The projection expectation (unconfirmed) or confirmed
+                # state now drives is_on/brightness/colour; no local
+                # optimistic assignment is layered on top.
                 self.async_write_ha_state()
             return routed
 
@@ -399,6 +568,7 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
             else ColorMode.ONOFF
         )
         self._config_entry_id = config_entry_id
+        self._last_noted_local: dict[str, Any] = {}
         self._effect_backend = effect_backend
         self._library_snapshot = (
             effect_backend.application.library_snapshot() if effect_backend is not None else LibrarySnapshot(())
@@ -467,23 +637,37 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
             ) from err
 
     @property
+    def _identity(self) -> DeviceIdentity:
+        return DeviceIdentity(
+            source="bluetooth", identifier=self.coordinator.address
+        )
+
+    @property
+    def _adapter_source_id(self) -> tuple[str, str]:
+        return ("ble-light", self.coordinator.address)
+
+    def _hass(self) -> Any:
+        return getattr(self, "hass", None) or getattr(
+            self.coordinator, "hass", None
+        )
+
+    def _projection(self) -> Mapping[str, Any] | None:
+        return projected_state(self._hass(), self._identity)
+
+    @property
     def available(self) -> bool:
         if super().available:
             return True
-        registry = peek_registry(
-            getattr(self, "hass", None) or getattr(self.coordinator, "hass", None)
-        )
+        registry = peek_registry(self._hass())
         return bool(
-            registry is not None
-            and registry.cloud_route_usable(
-                DeviceIdentity(
-                    source="bluetooth", identifier=self.coordinator.address
-                )
-            )
+            registry is not None and registry.cloud_route_usable(self._identity)
         )
 
     @property
     def is_on(self) -> bool:
+        projection = self._projection()
+        if projection is not None and "power" in projection:
+            return projection["power"]
         return self.coordinator.is_on
 
     @property
@@ -502,12 +686,24 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
 
     @property
     def assumed_state(self) -> bool:
+        projection = self._projection()
+        if projection is not None and "power" in projection:
+            entry = (projection.get("provenance") or {}).get(
+                "powerSwitch"
+            ) or {}
+            if entry.get("expectation"):
+                # Shown from an unconfirmed command expectation, not
+                # from a device report.
+                return True
         return not self.coordinator.profile.can_read(ReadDomain.POWER)
 
     @property
     def brightness(self) -> int | None:
         if self.supported_color_modes == {ColorMode.ONOFF}:
             return None
+        projection = self._projection()
+        if projection is not None and "brightness_pct" in projection:
+            return round(projection["brightness_pct"] * 255 / 100)
         return round(self.coordinator.brightness_pct * 255 / 100)
 
     @property
@@ -517,6 +713,11 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
             return ColorMode.ONOFF
         if self.supported_color_modes == {ColorMode.BRIGHTNESS}:
             return ColorMode.BRIGHTNESS
+        projected_mode = _projection_color_mode(
+            self._projection(), self.supported_color_modes
+        )
+        if projected_mode is not None:
+            return projected_mode
         if coordinator.color_mode in (None, ParsedMode.COLOUR):
             if coordinator.color_temp_kelvin is not None and coordinator.color_temp_kelvin_source != "initial":
                 return ColorMode.COLOR_TEMP
@@ -526,7 +727,12 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
 
     @property
     def rgb_color(self) -> tuple[int, int, int] | None:
-        return self.coordinator.rgb_color if self.color_mode == ColorMode.RGB else None
+        if self.color_mode != ColorMode.RGB:
+            return None
+        projection = self._projection()
+        if projection is not None and projection.get("rgb") is not None:
+            return projection["rgb"]
+        return self.coordinator.rgb_color
 
     @property
     def min_color_temp_kelvin(self) -> int:
@@ -538,7 +744,12 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
 
     @property
     def color_temp_kelvin(self) -> int | None:
-        return self.coordinator.color_temp_kelvin if self.color_mode == ColorMode.COLOR_TEMP else None
+        if self.color_mode != ColorMode.COLOR_TEMP:
+            return None
+        projection = self._projection()
+        if projection is not None and projection.get("kelvin") is not None:
+            return projection["kelvin"]
+        return self.coordinator.color_temp_kelvin
 
     @property
     def effect(self) -> str | None:
@@ -614,8 +825,35 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
             return _StaticColorRestoreData(ColorMode.RGB, rgb_color=self.coordinator.rgb_color)
         return None
 
+    def _note_local_report(self) -> None:
+        coordinator = self.coordinator
+        if not getattr(coordinator, "available", False):
+            return
+        registry = peek_registry(self._hass())
+        if registry is None:
+            return
+        values: dict[str, Any] = {
+            "powerSwitch": 1 if coordinator.is_on else 0,
+            "brightness": int(coordinator.brightness_pct),
+        }
+        if (
+            coordinator.color_temp_kelvin is not None
+            and coordinator.color_temp_kelvin_source != "initial"
+        ):
+            values["colorTemperatureK"] = int(coordinator.color_temp_kelvin)
+        elif coordinator.rgb_color_source != "initial":
+            red, green, blue = coordinator.rgb_color
+            values["colorRgb"] = (red << 16) | (green << 8) | blue
+        registry.note_local_report(
+            self._identity,
+            values,
+            route=Route.BLUETOOTH,
+            last_noted=self._last_noted_local,
+        )
+
     @callback
     def _handle_coordinator_update(self) -> None:
+        self._note_local_report()
         if self.coordinator.color_mode is ParsedMode.COLOUR:
             supported = self.supported_color_modes
             if self.coordinator.color_temp_kelvin is not None and ColorMode.COLOR_TEMP in supported:
@@ -626,6 +864,24 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        _subscribe_projection(self, self._identity)
+        hass = self._hass()
+        if hass is not None:
+            registry = get_registry(hass)
+            adapter = local_adapter(
+                Route.BLUETOOTH,
+                self._execute_routed_command,
+                available=lambda: bool(self.coordinator.available),
+                supports=self._ble_supports,
+                source_id=self._adapter_source_id,
+            )
+            registry.register_local_adapter(self._identity, adapter)
+            self.async_on_remove(
+                lambda: registry.unregister_local_adapter(
+                    self._identity, adapter
+                )
+            )
+        self._note_local_report()
         if self._effect_backend is not None:
             application = self._effect_backend.application
             self.async_on_remove(
@@ -1117,6 +1373,33 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
         else:
             await self._async_prepare_turn_on(**kwargs)
 
+    def _ble_supports(self, command: RoutedCommand) -> bool:
+        """Capability-qualify the Bluetooth path per operation (R5)."""
+        modes = self.supported_color_modes
+        if command.brightness_pct is not None and modes == {ColorMode.ONOFF}:
+            return False
+        if command.rgb is not None and ColorMode.RGB not in modes:
+            return False
+        if command.kelvin is not None and ColorMode.COLOR_TEMP not in modes:
+            return False
+        return True
+
+    async def _execute_routed_command(self, command: RoutedCommand) -> None:
+        """Execute a routed command arriving via another entity/path."""
+        if command.power is False:
+            await self._async_turn_off_local()
+            return
+        kwargs: dict[str, Any] = {}
+        if command.brightness_pct is not None:
+            kwargs[ATTR_BRIGHTNESS] = round(command.brightness_pct * 255 / 100)
+        if command.rgb is not None:
+            kwargs[ATTR_RGB_COLOR] = command.rgb
+        elif command.kelvin is not None:
+            kwargs[ATTR_COLOR_TEMP_KELVIN] = command.kelvin
+        if command.effect is not None:
+            kwargs[ATTR_EFFECT] = command.effect
+        await self._async_turn_on_local(**kwargs)
+
     async def _dispatch_light(self, power: bool, kwargs: dict[str, Any]) -> bool:
         command = _light_command(power, kwargs)
         adapter = local_adapter(
@@ -1127,19 +1410,18 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
                 else self._async_turn_off_local(**kwargs)
             ),
             available=lambda: bool(self.coordinator.available),
+            supports=self._ble_supports,
+            source_id=self._adapter_source_id,
         )
         try:
-            return await async_dispatch_local(
-                getattr(self, "hass", None)
-                or getattr(self.coordinator, "hass", None),
-                DeviceIdentity(
-                    source="bluetooth", identifier=self.coordinator.address
-                ),
-                command,
-                adapter,
+            routed = await async_dispatch_local(
+                self._hass(), self._identity, command, adapter
             )
         except RouteCommandError as err:
             raise HomeAssistantError(str(err)) from err
+        if routed:
+            self.async_write_ha_state()
+        return routed
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         if not await self._dispatch_light(True, kwargs):

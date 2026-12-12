@@ -483,7 +483,24 @@ class GoveeLANCoordinator(GoveeCoordinator):
         self.controller._send_message(message, device)  # type: ignore[attr-defined]
 
     async def _paced(self, send: Callable[[], Awaitable[None] | None]) -> None:
-        """Run one device write, at least LAN_COMMAND_SPACING after the last."""
+        """Run one device write, at least LAN_COMMAND_SPACING after the last.
+
+        R4 shared boundary: every LAN command write refuses under
+        Cloud only.  Status queries bypass _paced (passive).
+        """
+        from .routing import DeviceIdentity
+        from .unified_routing import enforce_not_cloud_only
+
+        enforce_not_cloud_only(
+            self.hass,
+            DeviceIdentity(
+                source="lan",
+                identifier=self._unique_id,
+                verified_id=self._unique_id,
+                sku=self.sku,
+            ),
+            "local LAN command",
+        )
         async with self._send_lock:
             wait = self._last_send + LAN_COMMAND_SPACING - time.monotonic()
             if wait > 0:

@@ -16,10 +16,13 @@ Product rules implemented here (see docs/ROUTING.md):
   of flapping to a marginally preferred route, and a failing route
   backs off exponentially before it is retried.
 * Fallback safety: command outcomes are classified as
-  definitely-not-sent / rejected / confirmed-applied / uncertain.  An
-  uncertain non-idempotent command (appliance start, heating, timer,
-  toggle, relative adjustment) must never be blindly resent through
-  another transport; idempotent absolute commands may be retried.
+  definitely-not-sent / rejected / sent-unconfirmed /
+  confirmed-applied / uncertain.  Sent-unconfirmed means a transport
+  accepted the command but no device acknowledgement/readback proved
+  it was applied; it is never recorded as confirmed.  An uncertain
+  non-idempotent command (appliance start, heating, timer, toggle,
+  relative adjustment) must never be blindly resent through another
+  transport; idempotent absolute commands may be retried.
 * State provenance: a stale observation (e.g. an old cloud poll) never
   overwrites a newer confirmed state.
 * Identity: devices are only treated as the same physical device when
@@ -55,6 +58,7 @@ __all__ = [
     "IdentityDecision",
     "MergeResult",
     "Operation",
+    "PreSendError",
     "RetryDecision",
     "Route",
     "RouteCandidate",
@@ -250,6 +254,9 @@ class _RouteHealth:
     consecutive_failures: int = 0
     backoff_until: float = 0.0
     last_success_at: float | None = None
+    # Transport accepted a command, but the device never confirmed
+    # it.  Kept separate from last_success_at on purpose (R3).
+    last_sent_at: float | None = None
 
 
 @dataclass
@@ -275,6 +282,19 @@ class RouteSelector:
         health.consecutive_failures = 0
         health.backoff_until = 0.0
         health.last_success_at = now
+
+    def record_sent(self, route: Route, *, now: float) -> None:
+        """Record a sent-but-unconfirmed command (R3).
+
+        The transport accepted the write, so the route is not put in
+        failure backoff; but nothing proved the device applied it, so
+        this is not a success: ``last_success_at`` and the failure
+        count are left untouched.  A later delayed-verification
+        failure still lands via :meth:`record_failure`.
+        """
+        health = self._health.setdefault(route, _RouteHealth())
+        health.backoff_until = 0.0
+        health.last_sent_at = now
 
     def record_failure(self, route: Route, *, now: float) -> float:
         """Register a failure; returns the backoff-until timestamp."""
@@ -459,8 +479,18 @@ def select_route(
 
 
 class CommandOutcome(StrEnum):
+    """Honest outcome of one command attempt (R3).
+
+    ``SENT_UNCONFIRMED`` is the outcome for the common case where a
+    transport accepted/sent the command (BLE write accepted, LAN
+    datagram sent, cloud HTTP success) but no device acknowledgement
+    or matching readback proved the device applied it.  Only an
+    explicit ack/readback may return ``CONFIRMED_APPLIED``.
+    """
+
     DEFINITELY_NOT_SENT = "definitely_not_sent"
     REJECTED = "rejected"
+    SENT_UNCONFIRMED = "sent_unconfirmed"
     CONFIRMED_APPLIED = "confirmed_applied"
     UNCERTAIN = "uncertain"
 
@@ -483,9 +513,13 @@ def classify_outcome(
         return CommandOutcome.CONFIRMED_APPLIED
     if not dispatched:
         return CommandOutcome.DEFINITELY_NOT_SENT
-    # Dispatched with no acknowledgement (timeout or silent transport).
-    _ = timed_out  # same classification either way; kept for call-site clarity
-    return CommandOutcome.UNCERTAIN
+    if timed_out:
+        # We waited for a reply and none came: the command may or
+        # may not have landed.
+        return CommandOutcome.UNCERTAIN
+    # Dispatched and the transport accepted it, but the protocol
+    # gave no acknowledgement/readback to confirm application.
+    return CommandOutcome.SENT_UNCONFIRMED
 
 
 @dataclass(frozen=True)
@@ -506,6 +540,25 @@ def may_retry_via_other_transport(
     """
     if outcome is CommandOutcome.CONFIRMED_APPLIED:
         return RetryDecision(False, "Already confirmed applied; do not resend")
+    if outcome is CommandOutcome.SENT_UNCONFIRMED:
+        # The router treats this as terminal (no automatic backup
+        # send for a command a transport already accepted).  This
+        # answers only whether a resend *would* be safe if a caller
+        # later decides one is needed: absolute values yes, unsafe
+        # kinds never (the first send may have applied).
+        if operation.is_idempotent:
+            return RetryDecision(
+                True,
+                "Sent but unconfirmed; the command is idempotent "
+                "(absolute value), so a resend would be safe",
+            )
+        return RetryDecision(
+            False,
+            f"Sent but unconfirmed {operation.kind.value} command may "
+            "have applied; do not resend via another transport — "
+            "reconcile by state readback",
+            requires_readback=True,
+        )
     if outcome is CommandOutcome.DEFINITELY_NOT_SENT:
         return RetryDecision(True, "Command was definitely not sent")
     if outcome is CommandOutcome.REJECTED:
@@ -545,6 +598,11 @@ class StateObservation:
     observed_at: float
     source: Route
     confirmed: bool = False
+    # True when this is a command expectation (what we asked the
+    # device to become, explicitly unconfirmed), not an observation
+    # of what the device reported.  Expectations are shown in the
+    # state projection labelled as such (R2/R3).
+    expectation: bool = False
 
 
 @dataclass(frozen=True)
@@ -563,18 +621,38 @@ def merge_state(
     """Merge one observation; stale data never overwrites fresher state.
 
     ``confirmed_protection_seconds`` guards the delayed-poll case: a
-    cloud poll whose *value* predates a confirmed local result can
-    still arrive (and be timestamped) after it.  Within the window an
-    unconfirmed observation never overwrites confirmed state, however
-    new its receipt timestamp looks; after the window a newer poll
-    wins again, so genuine external changes are not masked forever.
+    cloud poll whose *value* predates a confirmed local result (or a
+    command expectation, or a fresh local report) can still arrive
+    (and be timestamped) after it.  Within the window an unconfirmed
+    cloud observation never overwrites that state, however new its
+    receipt timestamp looks; after the window a newer poll wins
+    again, so genuine external changes are not masked forever.
+
+    A command expectation is newer user intent, not a stale poll: it
+    replaces older state (labelled unconfirmed) but never newer
+    state.  A local report contradicting an expectation is device
+    truth (delayed verification) and wins by timestamp.
     """
     if current is None:
         return MergeResult(incoming, True, "No prior state")
+    if incoming.expectation:
+        if incoming.observed_at >= current.observed_at:
+            return MergeResult(
+                incoming, True,
+                "Command expectation (unconfirmed) replaces older state",
+            )
+        return MergeResult(
+            current, False, "Stale command expectation ignored"
+        )
     if (
         confirmed_protection_seconds > 0
-        and current.confirmed
+        and incoming.source is Route.CLOUD
         and not incoming.confirmed
+        and (
+            current.confirmed
+            or current.expectation
+            or current.source.is_local
+        )
         and incoming.observed_at < current.observed_at + confirmed_protection_seconds
         and incoming.value != current.value
     ):
@@ -582,7 +660,7 @@ def merge_state(
             current,
             False,
             f"Unconfirmed {incoming.source.label} state ignored inside "
-            f"the confirmed-{current.source.label} protection window",
+            f"the {current.source.label} protection window",
         )
     if incoming.observed_at > current.observed_at:
         return MergeResult(incoming, True, "Incoming state is newer")
@@ -860,20 +938,43 @@ class RouteCommandError(Exception):
         self.outcome = outcome
 
 
+class PreSendError(Exception):
+    """Typed pre-send marker (R7): nothing was sent, provably.
+
+    Raise this (or a subclass) only at a genuine preflight site where
+    the code can prove no frame/write/request for the command has
+    left yet -- validation, capability gating, a policy refusal
+    checked before dispatch.  Exception type or message text alone
+    (``ValueError``, "unreachable", "not sent", ...) never proves a
+    compound operation did not already send a frame, so classifiers
+    treat everything without this marker (or an explicit
+    ``RouteCommandError`` outcome) as uncertain.  Pure protocol
+    modules that cannot import this file set ``pre_send = True`` on
+    their preflight exception class instead; classifiers honour
+    that attribute as the same explicit marker.
+    """
+
+    pre_send = True
+
+
 def classify_exception(
     err: BaseException, *, dispatched: bool | None = None
 ) -> CommandOutcome:
-    """Classify a transport exception conservatively.
+    """Classify a transport exception conservatively (R7).
 
-    Validation/refusal errors raised before anything was sent are
-    definitely-not-sent.  Timeouts and connection failures after a
-    possible dispatch are uncertain: the device may have applied the
-    command.  When dispatch is unknown, uncertainty wins -- that is
-    what stops an unsafe command being resent.
+    Only explicit pre-send evidence is definitely-not-sent: a
+    :class:`RouteCommandError` carrying that outcome, a
+    :class:`PreSendError` raised at a proven preflight site, or a
+    caller that tracked its own send boundary and passes
+    ``dispatched=False``.  Exception type/text alone (ValueError,
+    TypeError, KeyError, "unreachable", "not sent", an authentication
+    error name) proves nothing about a compound operation that may
+    already have sent a frame, so it is uncertain -- which is what
+    stops an unsafe command being resent through another transport.
     """
     if isinstance(err, RouteCommandError):
         return err.outcome
-    if isinstance(err, (ValueError, TypeError, KeyError)):
+    if isinstance(err, PreSendError) or getattr(type(err), "pre_send", False):
         return CommandOutcome.DEFINITELY_NOT_SENT
     if dispatched is False:
         return CommandOutcome.DEFINITELY_NOT_SENT
@@ -899,26 +1000,59 @@ class RoutedCommand:
     effect: str | None = None
     instance: str | None = None
     value: Any = None
-    # State keys this command confirms on success, instance -> value,
-    # recorded as confirmed provenance so stale polls cannot undo it.
+    # Explicit instance -> target value map for this command.  The
+    # name is historical: the router records these as *confirmed*
+    # provenance only on CONFIRMED_APPLIED (explicit ack/readback),
+    # and as explicitly unconfirmed expectations on
+    # SENT_UNCONFIRMED / UNCERTAIN.  See expected_state().
     confirmed_state: Mapping[str, Any] = field(default_factory=dict)
+
+    def expected_state(self) -> dict[str, Any]:
+        """Instance -> target value this command asks for.
+
+        Derived from the semantic fields, with ``confirmed_state``
+        entries winning.  This is what the state projection shows
+        (labelled by outcome) after a routed command.
+        """
+        state: dict[str, Any] = {}
+        if self.power is not None:
+            state["powerSwitch"] = 1 if self.power else 0
+        if self.brightness_pct is not None:
+            state["brightness"] = int(self.brightness_pct)
+        if self.rgb is not None:
+            red, green, blue = self.rgb
+            state["colorRgb"] = (int(red) << 16) | (int(green) << 8) | int(blue)
+        if self.kelvin is not None:
+            state["colorTemperatureK"] = int(self.kelvin)
+        if self.instance is not None:
+            state[self.instance] = self.value
+        state.update(self.confirmed_state)
+        return state
 
 
 @dataclass
 class TransportAdapter:
     """One real transport's side of a routed command.
 
-    ``execute`` returns CONFIRMED_APPLIED when the transport accepted
-    the command (GATT write accepted, LAN datagram sent, cloud HTTP
-    success) and raises :class:`RouteCommandError` with the classified
-    outcome otherwise.  Returning UNCERTAIN is also accepted and is
-    treated exactly like raising it.
+    ``execute`` returns CONFIRMED_APPLIED only when the device
+    acknowledged or a matching readback proved application;
+    SENT_UNCONFIRMED when the transport accepted the command
+    (GATT write accepted, LAN datagram sent, cloud HTTP success)
+    without such proof; and raises :class:`RouteCommandError` with
+    the classified outcome otherwise.  Returning UNCERTAIN is also
+    accepted and is treated exactly like raising it.
+
+    ``source_id`` identifies the concrete adapter instance (entity /
+    coordinator / entry) so dispatch can de-duplicate the caller's
+    own adapter against the same adapter registered for the device
+    (R5), while still offering genuinely different local paths.
     """
 
     route: Route
     execute: Callable[[RoutedCommand], Awaitable[CommandOutcome]]
     available: Callable[[], bool] | bool = True
     supports: Callable[[RoutedCommand], bool] | bool = True
+    source_id: Any = None
 
     def is_available(self) -> bool:
         try:
@@ -960,6 +1094,11 @@ class UnifiedDeviceRouter:
     last_attempts: tuple[tuple[Route, CommandOutcome], ...] = ()
     merged: bool = False
     identity_reason: str | None = None
+    # Called after an accepted state change (projection subscribers).
+    # Set by the registry; the router itself stays HA-free.
+    on_state_change: Callable[["UnifiedDeviceRouter"], None] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     # -- state provenance ---------------------------------------------------
     def note_state(
@@ -970,57 +1109,89 @@ class UnifiedDeviceRouter:
         observed_at: float,
         source: Route,
         confirmed: bool = False,
+        expectation: bool = False,
     ) -> MergeResult:
         result = merge_state(
             self.state.get(instance),
-            StateObservation(value, observed_at, source, confirmed=confirmed),
+            StateObservation(
+                value, observed_at, source,
+                confirmed=confirmed, expectation=expectation,
+            ),
             confirmed_protection_seconds=CONFIRMED_STATE_PROTECTION_SECONDS,
         )
         self.state[instance] = result.observation
+        if result.accepted_incoming and self.on_state_change is not None:
+            self.on_state_change(self)
         return result
 
     def state_value(self, instance: str) -> Any:
         observation = self.state.get(instance)
         return observation.value if observation is not None else None
 
+    def note_verification_failure(self, route: Route, *, now: float) -> None:
+        """Delayed verification contradicted a sent command (R3).
+
+        A device report arriving after the settle window showed the
+        command did not apply.  That is a real route failure (backoff
+        applies) even though the original send was only ever recorded
+        as sent-unconfirmed, never as confirmed success.
+        """
+        self.selector.record_failure(route, now=now)
+        self.last_fallback_reason = (
+            f"Delayed verification failed on {route.label}: the device "
+            "reported a different state after the command was sent"
+        )
+
     # -- execution ----------------------------------------------------------
     async def async_execute(
         self,
         command: RoutedCommand,
-        adapters: Mapping[Route, TransportAdapter],
+        adapters: Mapping[Route, TransportAdapter] | Iterable[TransportAdapter],
         *,
         now: float | None = None,
     ) -> ExecutionResult:
         """Execute via the selected route, with safe fallback only.
 
-        Preference is enforced by the selector on every attempt, so
-        Local only can never fall back to cloud and Cloud only can
-        never fall back to local.  An uncertain non-idempotent command
-        is never resent through another transport.
+        ``adapters`` may be a route->adapter mapping (historical) or
+        an iterable of adapters, which is how several capability-
+        qualified local paths (LAN and Bluetooth, R5) plus cloud are
+        offered for one operation.  Preference is enforced by the
+        selector on every attempt, so Local only can never fall back
+        to cloud and Cloud only can never fall back to local.  An
+        uncertain non-idempotent command is never resent through
+        another transport.  SENT_UNCONFIRMED is terminal: a transport
+        accepted the command, so no backup send happens, but the
+        outcome, health and state provenance all stay unconfirmed.
         """
+        adapter_list = (
+            list(adapters.values())
+            if isinstance(adapters, Mapping)
+            else list(adapters)
+        )
         attempts: list[tuple[Route, CommandOutcome]] = []
-        tried: set[Route] = set()
+        tried: set[int] = set()
         last_error: RouteCommandError | None = None
         while True:
             stamp = time.monotonic() if now is None else now
+            untried = [a for a in adapter_list if id(a) not in tried]
             candidates = [
                 RouteCandidate(
                     route=adapter.route,
                     available=adapter.is_available(),
                     supports_operation=adapter.supports_command(command),
                 )
-                for route, adapter in adapters.items()
-                if route not in tried
+                for adapter in untried
             ]
-            self.last_availability = {
-                candidate.route.value: bool(
-                    candidate.available and candidate.supports_operation
+            availability: dict[str, bool] = {}
+            for candidate in candidates:
+                availability[candidate.route.value] = availability.get(
+                    candidate.route.value, False
+                ) or bool(candidate.available and candidate.supports_operation)
+            for route in {a.route for a in adapter_list if id(a) in tried}:
+                availability.setdefault(
+                    route.value, self.last_availability.get(route.value, False)
                 )
-                for candidate in candidates
-            } | {
-                route.value: self.last_availability.get(route.value, False)
-                for route in tried
-            }
+            self.last_availability = availability
             decision = self.selector.decide(
                 self.preference,
                 command.operation,
@@ -1037,7 +1208,14 @@ class UnifiedDeviceRouter:
                 raise RouteCommandError(
                     CommandOutcome.DEFINITELY_NOT_SENT, decision.reason
                 )
-            adapter = adapters[decision.route]
+            adapter = next(
+                a
+                for a in untried
+                if a.route is decision.route
+                and a.is_available()
+                and a.supports_command(command)
+            )
+            tried.add(id(adapter))
             try:
                 outcome = await adapter.execute(command)
             except RouteCommandError as err:
@@ -1050,11 +1228,20 @@ class UnifiedDeviceRouter:
                     outcome, f"{decision.route.label} command failed: {err}"
                 )
                 last_error.__cause__ = err
+            if not isinstance(outcome, CommandOutcome):
+                # An adapter that returns nothing proved no ack.
+                outcome = CommandOutcome.SENT_UNCONFIRMED
             attempts.append((decision.route, outcome))
             self.last_attempts = tuple(attempts)
             self.last_outcome = outcome
-            if outcome is CommandOutcome.CONFIRMED_APPLIED:
-                self.selector.record_success(decision.route, now=stamp)
+            if outcome in (
+                CommandOutcome.CONFIRMED_APPLIED,
+                CommandOutcome.SENT_UNCONFIRMED,
+            ):
+                if outcome is CommandOutcome.CONFIRMED_APPLIED:
+                    self.selector.record_success(decision.route, now=stamp)
+                else:
+                    self.selector.record_sent(decision.route, now=stamp)
                 fallback_reason = None
                 if len(attempts) > 1:
                     first_route, first_outcome = attempts[0]
@@ -1065,13 +1252,14 @@ class UnifiedDeviceRouter:
                 elif decision.is_fallback:
                     fallback_reason = decision.reason
                 self.last_fallback_reason = fallback_reason
-                for instance, value in command.confirmed_state.items():
+                for instance, value in command.expected_state().items():
                     self.note_state(
                         instance,
                         value,
                         observed_at=time.time(),
                         source=decision.route,
-                        confirmed=decision.route.is_local,
+                        confirmed=outcome is CommandOutcome.CONFIRMED_APPLIED,
+                        expectation=outcome is CommandOutcome.SENT_UNCONFIRMED,
                     )
                 return ExecutionResult(
                     decision=decision,
@@ -1080,19 +1268,31 @@ class UnifiedDeviceRouter:
                     fallback_reason=fallback_reason,
                 )
             self.selector.record_failure(decision.route, now=stamp)
+            if outcome is CommandOutcome.UNCERTAIN:
+                # It may have applied: show the target as an explicit
+                # unconfirmed expectation until a report reconciles
+                # it.  A successful fallback below overwrites this.
+                for instance, value in command.expected_state().items():
+                    self.note_state(
+                        instance,
+                        value,
+                        observed_at=time.time(),
+                        source=decision.route,
+                        confirmed=False,
+                        expectation=True,
+                    )
             if last_error is None:
                 last_error = RouteCommandError(
                     outcome,
                     f"{decision.route.label} command outcome was {outcome.value}",
                 )
             retry = may_retry_via_other_transport(command.operation, outcome)
-            remaining = [route for route in adapters if route not in tried | {decision.route}]
+            remaining = [a for a in adapter_list if id(a) not in tried]
             if not retry.allowed or not remaining:
                 self.last_fallback_reason = (
                     retry.reason if not retry.allowed else None
                 )
                 raise last_error
-            tried.add(decision.route)
             self.last_fallback_reason = (
                 f"Retrying via another transport: {retry.reason}"
             )
@@ -1119,6 +1319,7 @@ class UnifiedDeviceRouter:
                 instance: {
                     "source": observation.source.value,
                     "confirmed": observation.confirmed,
+                    "expectation": observation.expectation,
                     "observed_at": observation.observed_at,
                 }
                 for instance, observation in sorted(self.state.items())

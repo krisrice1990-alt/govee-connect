@@ -14,6 +14,21 @@ from .low_blue_light import Setting
 
 PARALLEL_UPDATES = 0
 
+def _enforce_not_cloud_only(entity, feature: str) -> None:
+    """Refuse this local-only control under Cloud only (R4).
+
+    Zero local writes: raised before any coordinator setter runs.
+    """
+    from .coordinator import enforce_local_command_allowed
+    from .routing import RouteCommandError
+
+    hass = getattr(entity, "hass", None) or getattr(entity.coordinator, "hass", None)
+    try:
+        enforce_local_command_allowed(hass, entity.coordinator.address, feature)
+    except RouteCommandError as err:
+        raise HomeAssistantError(str(err)) from err
+
+
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: GoveeBLEConfigEntry, async_add_entities: AddEntitiesCallback
@@ -66,6 +81,7 @@ class GoveeBLELowBlueLightLevel(GoveeBLEEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         if not self.native_min_value <= value <= self.native_max_value or int(value) != value:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="invalid_control_request")
+        _enforce_not_cloud_only(self, "low-blue-light level")
         try:
             await self.coordinator.async_set_low_blue_light(level=int(value))
         except (BleakError, ValueError, TimeoutError) as error:
@@ -109,6 +125,7 @@ class GoveeH60B0RippleFlowSpeed(GoveeBLEEntity, NumberEntity):
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="invalid_control_request")
+        _enforce_not_cloud_only(self, "H60B0 ripple flow speed")
         try:
             await self.coordinator.async_set_h60b0_ripple_flow(int(value))
         except (BleakError, ValueError, TimeoutError) as error:
