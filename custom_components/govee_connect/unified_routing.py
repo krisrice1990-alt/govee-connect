@@ -35,6 +35,12 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .const import DOMAIN
+from .effect_names import (
+    EFFECT_OFF,
+    effect_value_mode,
+    is_effect_off,
+    normalise_effect_name,
+)
 from .routing import (
     CONFIRMED_STATE_PROTECTION_SECONDS,
     CommandOutcome,
@@ -119,41 +125,16 @@ LIGHT_MODE_BY_INSTANCE = {
 }
 
 
-# The local effect selector's clear/off sentinel (W1).  Its exact
-# spelling/normalisation mirrors effect_selector.EFFECT_OFF +
-# normalise_effect_name (strip, strip surrounding quotes, collapse
-# whitespace, casefold); it is duplicated here because
-# effect_selector imports the effect compiler/catalogue, which this
-# duck-typed routing module must not pull in.  An effect operation
-# or report carrying this value means "clear the effect, repaint
-# static colour" -- the opposite of selecting a scene -- so mode
-# classification must key on the value's meaning, never merely on
-# an effect string being present.
-EFFECT_OFF = "off"
-_EFFECT_QUOTE_CHARS = "\"'\u201c\u201d\u2018\u2019"
-
-
-def normalise_effect_name(effect_name: Any) -> str | None:
-    """Normalise an effect name exactly as the selector does."""
-    if not isinstance(effect_name, str):
-        return None
-    stripped = effect_name.strip().strip(_EFFECT_QUOTE_CHARS).strip()
-    return " ".join(stripped.split()).casefold()
-
-
-def is_effect_off(effect_name: Any) -> bool:
-    """True only for the clear/off sentinel, in any accepted alias."""
-    return normalise_effect_name(effect_name) == EFFECT_OFF
-
-
-def effect_value_mode(effect_name: Any) -> str | None:
-    """Active mode an effect value means: clear -> static, a named
-    effect/scene/music/video/custom -> scene (non-static), an
-    empty/non-string value -> no mode evidence at all."""
-    normalised = normalise_effect_name(effect_name)
-    if not normalised:
-        return None
-    return "static" if normalised == EFFECT_OFF else "scene"
+# Effect clear/off classification (W1) is shared, not duplicated:
+# EFFECT_OFF / normalise_effect_name / is_effect_off /
+# effect_value_mode are imported from effect_names (dependency-
+# light, so this duck-typed routing module still pulls in no
+# compiler/catalogue machinery) and re-exported here for existing
+# callers.  An effect operation or report carrying the off
+# sentinel means "clear the effect, repaint static colour" -- the
+# opposite of selecting a scene -- so mode classification must
+# key on the value's meaning, never merely on an effect string
+# being present.
 
 
 def instance_value_mode(instance: Any, value: Any) -> str | None:
@@ -1563,6 +1544,7 @@ __all__ = [
     "COLOR_DOMAIN_BY_INSTANCE",
     "COLOR_DOMAIN_INSTANCE",
     "CONFIRMED_STATE_PROTECTION_SECONDS",
+    "EFFECT_OFF",
     "LIGHT_MODE_BY_INSTANCE",
     "LIGHT_MODE_INSTANCE",
     "LocalRegistration",
@@ -1581,6 +1563,7 @@ __all__ = [
     "enforce_not_cloud_only",
     "get_registry",
     "local_adapter",
+    "normalise_effect_name",
     "note_local_report",
     "note_local_state",
     "note_local_unknown",

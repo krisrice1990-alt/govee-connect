@@ -285,5 +285,58 @@ class ReleaseConsistencyTests(unittest.TestCase):
             self.assertIn(b"IEND", data[-12:], name)
 
 
+class SceneCataloguePackagingTests(unittest.TestCase):
+    """Every declared scene catalogue must exist in the checkout.
+
+    scenes.py loads each profile's catalogue at import time, so a
+    scene_catalogue_sku naming a missing file crashes the whole
+    integration in Home Assistant, not just that model.  That is
+    exactly what H618C did (no H618C.json shipped); offline tests
+    stubbed the module and never saw it.  Pure file checks, no HA
+    import, so this runs on a clean checkout too.
+    """
+
+    def _declared_catalogue_skus(self):
+        tree = ast.parse((PKG / "const.py").read_text())
+        skus = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.keyword) and node.arg in (
+                "scene_catalogue_sku",
+                "legacy_scene_catalogue_sku",
+            ):
+                if isinstance(node.value, ast.Constant) and isinstance(
+                    node.value.value, str
+                ):
+                    skus.add(node.value.value)
+        return skus
+
+    def test_every_declared_scene_catalogue_exists(self):
+        declared = self._declared_catalogue_skus()
+        self.assertTrue(declared, "no scene_catalogue_sku found in const.py")
+        catalogue_dir = PKG / "scene_catalogues"
+        for sku in sorted(declared):
+            path = catalogue_dir / f"{sku}.json"
+            self.assertTrue(
+                path.is_file(),
+                f"scene_catalogue_sku={sku!r} but {path} is missing; "
+                "scenes.py would crash on import",
+            )
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data.get("schema_version"), 1, sku)
+            self.assertEqual(data.get("sku"), sku, sku)
+
+    def test_no_orphan_scene_catalogue_files(self):
+        declared = self._declared_catalogue_skus()
+        shipped = {
+            path.stem for path in (PKG / "scene_catalogues").glob("*.json")
+        }
+        self.assertEqual(
+            shipped - declared,
+            set(),
+            "catalogue files no profile declares (dead weight or a "
+            "profile pointing at the wrong sku)",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

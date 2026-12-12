@@ -369,10 +369,17 @@ _stub(
 _stub("effect_scenes", scene_default_for=_dummy_fn)
 
 # Real effect-name normalisation/resolution, AST-extracted from
-# production effect_selector.py (its catalogue imports are stubbed
-# above); selector entries themselves are test data.
+# production effect_names.py (the shared core) and
+# effect_selector.py (its catalogue imports are stubbed above);
+# selector entries themselves are test data.
+_names_tree = ast.parse((PKG / "effect_names.py").read_text())
 _selector_tree = ast.parse((PKG / "effect_selector.py").read_text())
 _selector_fns = [
+    node
+    for node in _names_tree.body
+    if isinstance(node, ast.FunctionDef)
+    and node.name == "normalise_effect_name"
+] + [
     node
     for node in _selector_tree.body
     if isinstance(node, ast.FunctionDef)
@@ -380,6 +387,7 @@ _selector_fns = [
 ]
 _selector_ns = {
     "_EFFECT_QUOTE_CHARS": "\"'“”‘’",
+    "Any": object,
     "EffectValidationError": _EffectValidationError,
 }
 _selector_ast = ast.Module(
@@ -393,6 +401,7 @@ _selector_ast = ast.Module(
     ],
     type_ignores=[],
 )
+_selector_fns[0].name = "_normalise_effect_name"
 ast.fix_missing_locations(_selector_ast)
 exec(compile(_selector_ast, "effect_selector_extract", "exec"), _selector_ns)
 SELECTOR_ENTRIES = {"entries": ()}
@@ -491,7 +500,20 @@ class _LanLightBase(_CoordinatorEntity):
         self._attr_available = True
         self._attr_min_color_temp_kelvin = hub.min_color_temp_kelvin
         self._attr_max_color_temp_kelvin = hub.max_color_temp_kelvin
+        self._attr_effect = None
+        self._attr_effect_list = list(hub.effect_list or [])
+        self._attr_rgb_color = (10, 20, 30)
+        self._attr_is_on = hub.is_on
         self.hass = hub.hass
+
+    def _resume_target_rgb(self):
+        # Mirrors lan_light.GoveeLight._resume_target_rgb.
+        return self._attr_rgb_color or (255, 255, 255)
+
+    async def _async_commit_rgb(self, color):
+        # Mirrors lan_light.GoveeLight._async_commit_rgb.
+        await self._coordinator.async_set_rgb_color(*color, verify=True)
+        self._attr_rgb_color = color
 
     async def async_added_to_hass(self):
         pass
@@ -693,7 +715,7 @@ class FakeLanHub:
     async def async_set_brightness(self, brightness):
         self.calls.append(("LAN:brightness", brightness))
 
-    async def async_set_rgb_color(self, red, green, blue):
+    async def async_set_rgb_color(self, red, green, blue, *, verify=True):
         self.calls.append(("LAN:rgb", red, green, blue))
 
     async def async_set_color_temp(self, kelvin):
@@ -726,6 +748,9 @@ class FakeBleCoordinator:
             can_read=lambda domain: False,
         )
         self.h60b0_side_light_on = None
+        # Retained static colour the clear/off selector repaints.
+        self.color_temp_kelvin = None
+        self.rgb_color = (255, 255, 255)
 
     async def async_set_h60b0_sub_light(self, zone, enabled):
         self.calls.append(("BLE:sub_light", zone, enabled))
@@ -1106,10 +1131,15 @@ class SupportsContractTests(S1Fixture):
         self.assertFalse(self.lan_light._lan_supports(ble_effect))
         self.assertFalse(self.lan_light._lan_supports(unknown))
         self.assertFalse(self.ble_light._ble_supports(unknown))
-        # BLE implements effect-off (clear); the LAN routed executor
-        # does not, so it must not claim it.
+        # Both BLE and LAN implement effect-off (clear repaints
+        # static colour), in every accepted alias.
         self.assertTrue(self.ble_light._ble_supports(effect_off))
-        self.assertFalse(self.lan_light._lan_supports(effect_off))
+        self.assertTrue(self.lan_light._lan_supports(effect_off))
+        for alias in ("Off", " OFF ", '"off"', "“off”"):
+            alias_command = _command(
+                "light_turn_on", power=True, effect=alias)
+            self.assertTrue(self.ble_light._ble_supports(alias_command))
+            self.assertTrue(self.lan_light._lan_supports(alias_command))
 
     def test_onoff_only_modes_reject_colour_and_brightness(self):
         hub = FakeLanHub(self.hass, modes={_ColorMode.ONOFF})

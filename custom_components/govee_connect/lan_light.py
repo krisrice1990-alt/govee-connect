@@ -27,6 +27,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 import voluptuous as vol
 
 from .const import CONF_FADE, CONF_FADE_OFF, CONF_FADE_ON, CONF_LAN_SKU, DEFAULT_FADE, DOMAIN
+from .effect_names import is_effect_off
 from .lan_fade import FADE_INTERVAL, run_fade
 from .lan_protocol import GoveeBLE
 from .routing import RouteCommandError
@@ -408,8 +409,11 @@ class GoveeLight(LightEntity, RestoreEntity):
         was_off = from_black or self._fading_off > 0
         effect_name: str | None = kwargs.get(ATTR_EFFECT)
         # Cloud scenes power the device on themselves (their ptReal burst ends
-        # in a POWER packet); everything else needs it here.
-        cloud_effect = ATTR_EFFECT in kwargs and effect_name != EFFECT_OFF
+        # in a POWER packet); everything else needs it here.  The
+        # clear/off selector is recognised in every accepted alias
+        # (shared effect_names normalisation, as on Bluetooth), not
+        # only the exact "off" spelling.
+        cloud_effect = ATTR_EFFECT in kwargs and not is_effect_off(effect_name)
         transition = kwargs.get(ATTR_TRANSITION)
         was_on = self._attr_is_on
         self._attr_is_on = True
@@ -452,7 +456,7 @@ class GoveeLight(LightEntity, RestoreEntity):
             elif ATTR_EFFECT not in kwargs and was_off:
                 await self._async_bare_turn_on(transition, from_black)
 
-            if effect_name == EFFECT_OFF:
+            if is_effect_off(effect_name):
                 # Leaving an effect: repaint the last solid colour so the
                 # pattern is actually cleared.
                 await self._async_commit_rgb(self._resume_target_rgb())

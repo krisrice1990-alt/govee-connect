@@ -59,6 +59,7 @@ from .effect_contracts import CapabilityWorkflow, require_effect_route
 from .effect_deployments import DeploymentRecord
 from .effect_diagnostics import DiagnosticOutcome, DiagnosticStage
 from .effect_domain import EffectValidationError, LibraryItem, effect_content_to_dict
+from .effect_names import is_effect_off
 from .effect_runtime import (
     active_workspace_matches,
     async_apply_compiled_profile,
@@ -95,6 +96,7 @@ from .routing import (
     CommandOutcome,
     DeviceIdentity,
     Operation,
+    PreSendError,
     local_identity,
     Route,
     RouteCommandError,
@@ -712,6 +714,13 @@ def _routed_lan_light_class() -> type:
             """
 
             def _effect_supported(effect: str) -> bool:
+                if is_effect_off(effect):
+                    # Clear repaints the retained static RGB
+                    # colour (see _local_execute); claim it only
+                    # where that repaint is a real capability, in
+                    # every accepted alias, as on Bluetooth.
+                    return ColorMode.RGB in (
+                        self._attr_supported_color_modes or set())
                 effects = getattr(self._coordinator, "effect_list", None)
                 return bool(effects) and effect in effects
 
@@ -756,7 +765,16 @@ def _routed_lan_light_class() -> type:
             if command.power is False:
                 await hub.async_turn_off()
                 return
-            if command.effect is not None:
+            if command.effect is not None and is_effect_off(command.effect):
+                # Clear/off: repaint the last solid colour so the
+                # pattern is actually cleared, exactly as the
+                # direct LAN path does.  The hub scene-apply path
+                # has no off entry and must not receive the alias.
+                if not hub.is_on:
+                    await hub.async_turn_on()
+                await self._async_commit_rgb(self._resume_target_rgb())
+                self._attr_effect = EFFECT_OFF
+            elif command.effect is not None:
                 await hub.async_apply_effect(command.effect)
             elif not hub.is_on:
                 await hub.async_turn_on()
@@ -947,7 +965,13 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
                 setattr(self.coordinator, f, v)
             if not mode_updated:
                 self._attr_color_mode = mode_snap
-            if isinstance(err, HomeAssistantError):
+            if isinstance(err, (HomeAssistantError, RouteCommandError, PreSendError)):
+                # Typed routing outcomes keep their classification:
+                # wrapping a definitely-not-sent refusal (Cloud
+                # only, pre-send transport failure) as a generic
+                # HA error would make the router treat it as
+                # uncertain -- no backup route, and a clear/static
+                # expectation noted for a command never sent.
                 raise
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
@@ -1592,6 +1616,21 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
         key = normalise_effect_name(effect_name)
         coordinator = self.coordinator
         if key == EFFECT_OFF:
+            # Validate the clear/static serializer now, before any
+            # power/brightness write in turn-on: a model whose
+            # retained static colour cannot be repainted must fail
+            # with zero writes, not after a partial turn-on.
+            try:
+                self._clear_effect_packet()
+            except Exception as exc:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="unsupported_model",
+                    translation_placeholders={
+                        "service": "effect off",
+                        "model": coordinator.model,
+                    },
+                ) from exc
             return self._async_clear_effect
         try:
             selected = resolve_effect_selector(self._selector_entries(), effect_name)
@@ -1714,22 +1753,36 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
             translation_placeholders={"effect": key},
         )
 
+    def _clear_effect_packet(self) -> tuple[bytes, ColorMode]:
+        """Static repaint packet that clears an effect, and its mode.
+
+        The retained colour temperature wins when one is known,
+        otherwise the retained RGB colour is repainted.  Building
+        the packet is pure validation as well as serialisation:
+        callers that must fail before any write build it first.
+        """
+        coordinator = self.coordinator
+        if coordinator.color_temp_kelvin is not None:
+            return (
+                build_color_temp(
+                    coordinator.color_temp_kelvin, coordinator.model, profile=coordinator.profile
+                ),
+                ColorMode.COLOR_TEMP,
+            )
+        return (
+            build_color_rgb(
+                *coordinator.rgb_color,
+                coordinator.model,
+                profile=coordinator.profile,
+            ),
+            ColorMode.RGB,
+        )
+
     async def _async_clear_effect(self) -> None:
         coordinator = self.coordinator
         async with coordinator.async_mask_transaction():
             with self._rollback():
-                if coordinator.color_temp_kelvin is not None:
-                    packet = build_color_temp(
-                        coordinator.color_temp_kelvin, coordinator.model, profile=coordinator.profile
-                    )
-                    self._attr_color_mode = ColorMode.COLOR_TEMP
-                else:
-                    packet = build_color_rgb(
-                        *coordinator.rgb_color,
-                        coordinator.model,
-                        profile=coordinator.profile,
-                    )
-                    self._attr_color_mode = ColorMode.RGB
+                packet, self._attr_color_mode = self._clear_effect_packet()
                 await coordinator.send_command(packet)
 
     def _validate_basic_request(self, kwargs: Mapping[str, Any]) -> None:
@@ -1766,6 +1819,14 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
         then failing -- or being ignored -- inside turn-on.
         """
         if normalise_effect_name(effect) == EFFECT_OFF:
+            # Clear repaints the retained static colour; claim it
+            # only when that serializer actually builds for this
+            # model/state, so an unsupported clear is rejected
+            # before any write instead of failing mid-turn-on.
+            try:
+                self._clear_effect_packet()
+            except Exception:  # noqa: BLE001 - unbuildable means unsupported
+                return False
             return True
         if (
             normalise_effect_name(effect) == normalise_effect_name("Custom")
@@ -1867,7 +1928,13 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
                     "Transition is not supported by this Bluetooth "
                     "light; nothing was sent"
                 )
-            await self._async_turn_on_local(**kwargs)
+            try:
+                await self._async_turn_on_local(**kwargs)
+            except RouteCommandError as err:
+                # Direct (unrouted) boundary: HA callers see an HA
+                # error; the typed outcome already did its work
+                # inside the executor/rollback path.
+                raise HomeAssistantError(str(err)) from err
             # W1: direct BLE clear-effect repaints static colour;
             # note static (not scene) in any merged projection.
             note_direct_light_mode(
@@ -2220,7 +2287,10 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
                     "Transition is not supported by this Bluetooth "
                     "light; nothing was sent"
                 )
-            await self._async_turn_off_local(**kwargs)
+            try:
+                await self._async_turn_off_local(**kwargs)
+            except RouteCommandError as err:
+                raise HomeAssistantError(str(err)) from err
 
     async def _async_turn_off_local(self, **kwargs: Any) -> None:
         clear_workspace = self._matching_active_workspace() is not None

@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.6.3 beta. Devices that
+**Local first, cloud second.** Version 0.6.4 beta. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -34,6 +34,23 @@ is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 > works on real hardware. If you try it, please report your exact
 > model, how it connects (Bluetooth or LAN), and what worked or
 > failed, with debug logs if you can.
+
+Version 0.6.4 is a maintenance release: effect-name
+normalisation is now one shared implementation used by the
+effect selector, Bluetooth and LAN lights, and routing state,
+so the clear/off selector is recognised in the same aliases
+everywhere, including direct and routed LAN clear; a clear the
+serializer cannot build is refused before any write, and a
+definitely-not-sent outcome (for example a Cloud only refusal)
+no longer clears the active scene in the projection. The
+H618C profile now uses the sibling-inherited H617A scene
+catalogue instead of naming a catalogue file that is not
+shipped, which previously broke the scene import. Production-
+path tests join the real clear selector, serializers,
+recording transports and state projection, with added
+causality/provenance regression coverage. It is still beta
+and hardware-unproven, and the brand PNG packaging gap below
+is unchanged.
 
 ## What is in this release
 

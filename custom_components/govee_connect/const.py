@@ -1797,7 +1797,12 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         support_quality=SupportQuality.SOURCE_DERIVED,
         status_grammar="H617C",
         physical_ic_count=30,
-        scene_catalogue_sku="H618C",
+        # No exact H618C scene catalogue is shipped; the scene list
+        # is sibling-inherited from H617A like the grammar/effects
+        # above (source-derived, not exact-SKU evidence).  Pointing
+        # this at "H618C" named a file that does not exist, which
+        # crashed the scenes import for every user.
+        scene_catalogue_sku="H617A",
     ),
     "H617F": replace(
         _H617A_PROFILE,

@@ -1,6 +1,6 @@
 # Connection routing: Automatic / Local only / Cloud only
 
-Version 0.6.0. Govee Connect prefers local control. Cloud is optional: local setup and
+Version 0.6.4. Govee Connect prefers local control. Cloud is optional: local setup and
 control never require an API key, and configuring cloud never silently
 turns it into the command path.
 
@@ -154,7 +154,14 @@ command supersedes a prior scene's active presentation without
 sending any scene-off value; the last scene stays recorded as
 history. Brightness-only changes do not end a scene. The local
 effect clear/off selector is static mode, not a scene selection,
-in commands and reports alike. A command expectation is shown
+in commands and reports alike. Effect-name normalisation is one
+shared implementation (`effect_names.py`) used by the selector,
+the Bluetooth and LAN lights and this routing state, so every
+accepted clear/off alias (case, surrounding quotes, whitespace)
+means the same thing on every path. A typed definitely-not-sent
+local failure keeps that classification through the Bluetooth
+entity, so it does not note a clear/static expectation or block
+a backup route the way an uncertain outcome does. A command expectation is shown
 as assumed/unconfirmed until a report reconciles it or a newer
 opposite-mode command/report supersedes it; superseded targets
 (including the synthetic colour-domain target after a scene)

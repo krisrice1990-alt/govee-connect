@@ -1,6 +1,6 @@
 # Govee Connect support matrix
 
-Version 0.6.3 beta. **Nothing in this matrix is claimed hardware-proven
+Version 0.6.4 beta. **Nothing in this matrix is claimed hardware-proven
 by this project yet.** "Listed" means the model or category appears in
 upstream catalogues, the Govee app, or protocol research. A row only
 becomes "hardware-proven" after it works on a real device in a real

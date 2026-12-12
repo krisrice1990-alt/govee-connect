@@ -23,10 +23,9 @@ from .const import (
 )
 from .effect_compiler import CompatibilityState, compatibility
 from .effect_domain import EffectValidationError, LibraryItem, effect_content_to_dict
+from .effect_names import EFFECT_OFF
+from .effect_names import normalise_effect_name as _normalise_effect_name
 from .scenes import MODEL_SCENE_LABELS, MODEL_SCENES, scene_aliases, scene_supported
-
-EFFECT_OFF = "off"
-_EFFECT_QUOTE_CHARS = "\"'“”‘’"
 
 EffectSelectorSource = Literal["scene", "video", "music", "saved"]
 SavedEffectNameKind = Literal["available", "reserved", "same_item", "saved"]
@@ -78,8 +77,20 @@ class _SelectorCandidate:
 
 
 def normalise_effect_name(effect_name: str) -> str:
-    stripped = effect_name.strip().strip(_EFFECT_QUOTE_CHARS).strip()
-    return " ".join(stripped.split()).casefold()
+    """Normalise a selector effect name (see ``effect_names``).
+
+    Selector call sites always hold a real string, so this keeps
+    the historical ``str -> str`` contract (empty stays ``""``)
+    and rejects a non-string instead of silently treating it as
+    no name; the shared core in ``effect_names`` is the one
+    implementation every caller classifies by.
+    """
+    normalised = _normalise_effect_name(effect_name)
+    if normalised is None:
+        raise TypeError(
+            f"effect name must be a string, got {type(effect_name).__name__}"
+        )
+    return normalised
 
 
 def effect_selector_entries(
