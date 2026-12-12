@@ -31,7 +31,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .const import DOMAIN
@@ -119,6 +119,55 @@ LIGHT_MODE_BY_INSTANCE = {
 }
 
 
+# The local effect selector's clear/off sentinel (W1).  Its exact
+# spelling/normalisation mirrors effect_selector.EFFECT_OFF +
+# normalise_effect_name (strip, strip surrounding quotes, collapse
+# whitespace, casefold); it is duplicated here because
+# effect_selector imports the effect compiler/catalogue, which this
+# duck-typed routing module must not pull in.  An effect operation
+# or report carrying this value means "clear the effect, repaint
+# static colour" -- the opposite of selecting a scene -- so mode
+# classification must key on the value's meaning, never merely on
+# an effect string being present.
+EFFECT_OFF = "off"
+_EFFECT_QUOTE_CHARS = "\"'\u201c\u201d\u2018\u2019"
+
+
+def normalise_effect_name(effect_name: Any) -> str | None:
+    """Normalise an effect name exactly as the selector does."""
+    if not isinstance(effect_name, str):
+        return None
+    stripped = effect_name.strip().strip(_EFFECT_QUOTE_CHARS).strip()
+    return " ".join(stripped.split()).casefold()
+
+
+def is_effect_off(effect_name: Any) -> bool:
+    """True only for the clear/off sentinel, in any accepted alias."""
+    return normalise_effect_name(effect_name) == EFFECT_OFF
+
+
+def effect_value_mode(effect_name: Any) -> str | None:
+    """Active mode an effect value means: clear -> static, a named
+    effect/scene/music/video/custom -> scene (non-static), an
+    empty/non-string value -> no mode evidence at all."""
+    normalised = normalise_effect_name(effect_name)
+    if not normalised:
+        return None
+    return "static" if normalised == EFFECT_OFF else "scene"
+
+
+def instance_value_mode(instance: Any, value: Any) -> str | None:
+    """Mode evidence for one instance+value pair (W1).
+
+    Every scene/static instance maps by name except ``effect``,
+    whose value decides: the off sentinel is static evidence, a
+    named effect is scene evidence.
+    """
+    if instance == "effect":
+        return effect_value_mode(value)
+    return LIGHT_MODE_BY_INSTANCE.get(instance)
+
+
 def active_color_domain(
     state: Mapping[str, StateObservation],
 ) -> tuple[str | None, StateObservation | None, str]:
@@ -204,8 +253,19 @@ def active_light_mode(
     scene and the retained colour at once) is honestly unknown,
     never a confident historical scene.
     """
-    scene_obs = _newest_observation(state, SCENE_INSTANCES)
+    # W1: an effect observation carrying the off sentinel is
+    # static (cleared) evidence, never scene evidence, however
+    # fresh it is; a named effect is scene evidence.
+    effect_obs = state.get("effect")
+    scene_obs = _newest_observation(
+        state, [i for i in SCENE_INSTANCES if i != "effect"])
+    if effect_obs is not None and effect_value_mode(effect_obs.value) == "scene":
+        if scene_obs is None or effect_obs.observed_at > scene_obs.observed_at:
+            scene_obs = effect_obs
     static_obs = _newest_observation(state, STATIC_INSTANCES)
+    if effect_obs is not None and is_effect_off(effect_obs.value):
+        if static_obs is None or effect_obs.observed_at > static_obs.observed_at:
+            static_obs = effect_obs
     mode_obs = state.get(LIGHT_MODE_INSTANCE)
     if mode_obs is not None and mode_obs.value in ("scene", "static"):
         opposing = static_obs if mode_obs.value == "scene" else scene_obs
@@ -273,17 +333,71 @@ def note_light_mode(
         expectation=expectation,
         command_generation=command_generation,
     )
-    if expectation and result.accepted_incoming:
-        # The opposite mode's pending field expectations are
-        # superseded history now; retiring them lets a later
-        # external change to that field be recognised instead of
-        # rejected as a stale poll contradicting a dead target.
-        opposite = STATIC_INSTANCES if mode == "scene" else SCENE_INSTANCES
+    if result.accepted_incoming:
+        # The opposite mode's pending expectations are superseded
+        # history now; retiring them lets a later external change
+        # to that field be recognised instead of rejected as a
+        # stale poll contradicting a dead target, and stops an
+        # inactive target keeping the entity assumed forever.
+        # This covers the synthetic fields too (W2): scene mode
+        # retires the colour-domain intent, static mode retires a
+        # pending scene/workMode target.  Retirement never
+        # promotes the retired target to confirmed and never
+        # erases its historical value.  Report-evidence notes
+        # retire too: an external scene/static change equally
+        # obsoletes the opposing pending target.  A rejected
+        # (stale/protected) note retires nothing.
+        if mode == "scene":
+            opposite = (*STATIC_INSTANCES, COLOR_DOMAIN_INSTANCE)
+        else:
+            opposite = (*SCENE_INSTANCES, "workMode")
         for instance in opposite:
             router.supersede_expectation(instance)
-        if mode == "static":
-            router.supersede_expectation("workMode")
     return result
+
+
+def retire_superseded_mode_expectation(router: Any) -> bool:
+    """Retire a mode expectation fresher evidence superseded (W2).
+
+    An external change inside the protection window can resolve
+    the active mode by freshness while the opposing command
+    expectation (``lightMode`` itself, plus the colour-domain
+    target when scene wins) is still marked pending; repeated
+    unchanged reports then never touch it and the entity stays
+    assumed forever.  When the resolver's freshness basis
+    contradicts a pending mode expectation, retire that
+    expectation -- history retained, nothing promoted to
+    confirmed.  Intent-basis resolution retires nothing.
+    """
+    mode, opposing, basis = active_light_mode(router.state)
+    if mode is None or basis != "freshness" or opposing is None:
+        return False
+    mode_obs = router.state.get(LIGHT_MODE_INSTANCE)
+    if mode_obs is None or not mode_obs.expectation:
+        return False
+    if mode_obs.value == mode:
+        return False
+    # Replace (not merely unflag) the expectation with the
+    # resolved mode as unconfirmed report evidence at the
+    # opposing field's timestamp: unflagging alone would let the
+    # stale intent win the freshness tie-break again on the next
+    # read.  Confirmed stays False -- this is inference from
+    # field-change evidence, not a device acknowledgement.
+    router.state[LIGHT_MODE_INSTANCE] = replace(
+        mode_obs, value=mode, expectation=False, confirmed=False,
+        observed_at=opposing.observed_at, source=opposing.source,
+    )
+    if router.on_state_change is not None:
+        router.on_state_change(router)
+    retired = True
+    if mode == "scene":
+        router.supersede_expectation(COLOR_DOMAIN_INSTANCE)
+        for instance in STATIC_INSTANCES:
+            router.supersede_expectation(instance)
+    else:
+        for instance in (*SCENE_INSTANCES, "workMode"):
+            router.supersede_expectation(instance)
+    return retired
 
 
 def classify_local_exception(err: BaseException) -> CommandOutcome:
@@ -781,7 +895,12 @@ class RoutingRegistry:
         if light_mode is not None:
             projection["light_mode"] = light_mode
         effect = instances.get("effect")
-        if light_mode == "scene" and isinstance(effect, str) and effect:
+        if (
+            light_mode == "scene"
+            and isinstance(effect, str)
+            and effect
+            and not is_effect_off(effect)
+        ):
             projection["effect"] = effect
         elif light_mode == "static":
             projection["effect"] = None
@@ -905,7 +1024,9 @@ class RoutingRegistry:
                 command_generation=causal,
             )
             results[instance] = result
-            mode = LIGHT_MODE_BY_INSTANCE.get(instance)
+            # W1: classify by value meaning -- an effect report
+            # of the off sentinel is static evidence, not scene.
+            mode = instance_value_mode(instance, value)
             if mode is not None and result.accepted_incoming:
                 prior = prior_state.get(instance)
                 other_instances = (
@@ -941,6 +1062,7 @@ class RoutingRegistry:
             )
         # Both sides evidencing in one report: order is unknowable,
         # prior mode intent is retained rather than flipped.
+        retire_superseded_mode_expectation(router)
         if verification_failed:
             router.note_verification_failure(route, now=time.monotonic())
         return results
@@ -1337,6 +1459,35 @@ async def async_dispatch_local(
     return True
 
 
+def note_direct_light_mode(
+    hass: Any, identity: DeviceIdentity, mode: str | None, route: Route
+) -> None:
+    """Note mode intent for a direct (unrouted) local command (W1).
+
+    When dispatch finds no second route the entity runs its own
+    local path; a merged projection may still exist (e.g. from a
+    cloud poll), and without this note a direct clear-effect /
+    static / scene command would leave the projection advertising
+    the prior mode.  The write was accepted/sent, not device-
+    confirmed, so it is an expectation exactly like the routed
+    post-dispatch hook.  No registry / no mode is a no-op and
+    never creates routing state for a purely local device.
+    """
+    if mode not in ("scene", "static"):
+        return
+    registry = peek_registry(hass)
+    if registry is None:
+        return
+    router = registry._router_for_identity(identity)
+    if router is None:
+        return
+    note_light_mode(
+        router, mode, observed_at=time.time(), source=route,
+        expectation=True,
+        command_generation=router.command_generation or None,
+    )
+
+
 def _note_uncertain_light_mode(
     router: Any, command: RoutedCommand, err: RouteCommandError
 ) -> None:
@@ -1368,16 +1519,30 @@ def _note_command_light_mode(router: Any, command: RoutedCommand, result: Any) -
     coordinator; re-noting the same intent here keeps local-route
     commands (whose expected state carries no effect field)
     consistent with cloud-route ones.
+
+    W1: effect semantics are normalised before noting -- the
+    clear/off selector (any accepted alias/casing) repaints a
+    static frame, so it is static mode, not a scene selection;
+    a named effect is scene mode; an empty effect value is no
+    evidence.  An instance command likewise classifies by its
+    value (``effect`` = off is static).  Unknown effect names
+    never reach here: adapter supports predicates reject them
+    before any write, so an accepted named effect is a real
+    selection, not a guess.
     """
-    if getattr(command, "effect", None) is not None:
-        mode = "scene"
+    effect = getattr(command, "effect", None)
+    if effect is not None:
+        mode = effect_value_mode(effect)
     elif (
         getattr(command, "rgb", None) is not None
         or getattr(command, "kelvin", None) is not None
     ):
         mode = "static"
     else:
-        mode = LIGHT_MODE_BY_INSTANCE.get(getattr(command, "instance", None))
+        mode = instance_value_mode(
+            getattr(command, "instance", None),
+            getattr(command, "value", None),
+        )
     if mode is None:
         return
     outcome = getattr(result, "outcome", None)
@@ -1403,6 +1568,10 @@ __all__ = [
     "LocalRegistration",
     "active_color_domain",
     "active_light_mode",
+    "effect_value_mode",
+    "instance_value_mode",
+    "is_effect_off",
+    "note_direct_light_mode",
     "note_light_mode",
     "ReportToken",
     "RoutingRegistry",
@@ -1417,6 +1586,7 @@ __all__ = [
     "note_local_unknown",
     "peek_registry",
     "projected_state",
+    "retire_superseded_mode_expectation",
     "report_token",
     "subscribe_state",
 ]

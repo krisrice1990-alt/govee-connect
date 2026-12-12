@@ -104,6 +104,7 @@ from .unified_routing import (
     active_light_mode,
     note_light_mode,
     peek_registry,
+    retire_superseded_mode_expectation,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -995,6 +996,11 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 expectation=False,
                 command_generation=causal_generation,
             )
+        # W2: if the protection window rejected that mode note
+        # but fresher field evidence resolves the opposing mode,
+        # retire the superseded pending expectation instead of
+        # leaving the entity assumed on unchanged re-polls.
+        retire_superseded_mode_expectation(router)
 
     def _note_translated_projection(
         self, device, router, instance, value, *, observed_at,

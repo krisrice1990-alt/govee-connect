@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.6.2 beta. Devices that
+**Local first, cloud second.** Version 0.6.3 beta. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account

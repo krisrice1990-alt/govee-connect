@@ -104,8 +104,10 @@ from .routing import (
 from .unified_routing import (
     LIGHT_MODE_INSTANCE,
     async_dispatch_local,
+    effect_value_mode,
     get_registry,
     local_adapter,
+    note_direct_light_mode,
     peek_registry,
     projected_state,
     subscribe_state,
@@ -797,6 +799,19 @@ def _routed_lan_light_class() -> type:
                         "nothing was sent"
                     )
                 await super().async_turn_on(**kwargs)
+                # W1: direct LAN clear/static/scene still moves
+                # the merged projection's active mode.
+                note_direct_light_mode(
+                    getattr(self, "hass", None), self._identity,
+                    effect_value_mode(kwargs.get(ATTR_EFFECT))
+                    if ATTR_EFFECT in kwargs else (
+                        "static" if (
+                            ATTR_RGB_COLOR in kwargs
+                            or ATTR_COLOR_TEMP_KELVIN in kwargs
+                        ) else None
+                    ),
+                    Route.LAN,
+                )
 
         async def async_turn_off(self, **kwargs: Any) -> None:
             if not await self._dispatch(False, kwargs):
@@ -1853,6 +1868,19 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
                     "light; nothing was sent"
                 )
             await self._async_turn_on_local(**kwargs)
+            # W1: direct BLE clear-effect repaints static colour;
+            # note static (not scene) in any merged projection.
+            note_direct_light_mode(
+                self._hass(), self._identity,
+                effect_value_mode(kwargs.get(ATTR_EFFECT))
+                if ATTR_EFFECT in kwargs else (
+                    "static" if (
+                        ATTR_RGB_COLOR in kwargs
+                        or ATTR_COLOR_TEMP_KELVIN in kwargs
+                    ) else None
+                ),
+                Route.BLUETOOTH,
+            )
 
     async def _async_prepare_turn_on(self, **kwargs: Any) -> None:
         active_workspace = self._matching_active_workspace()

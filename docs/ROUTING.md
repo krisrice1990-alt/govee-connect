@@ -152,9 +152,14 @@ scene/static mode are tracked as explicit provenance, separate
 from the retained historical values. An accepted static colour
 command supersedes a prior scene's active presentation without
 sending any scene-off value; the last scene stays recorded as
-history. Brightness-only changes do not end a scene. A command
-expectation is shown as assumed/unconfirmed until a report
-reconciles it, and a first report that only shows retained scene
+history. Brightness-only changes do not end a scene. The local
+effect clear/off selector is static mode, not a scene selection,
+in commands and reports alike. A command expectation is shown
+as assumed/unconfirmed until a report reconciles it or a newer
+opposite-mode command/report supersedes it; superseded targets
+(including the synthetic colour-domain target after a scene)
+are retired without being marked confirmed, so they cannot keep
+an entity assumed. A first report that only shows retained scene
 and colour values together leaves the active mode unknown rather
 than guessing.
 

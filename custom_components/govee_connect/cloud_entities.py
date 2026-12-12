@@ -337,14 +337,23 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
 
     @property
     def assumed_state(self) -> bool:
-        """True while any shown target is an unconfirmed expectation."""
+        """True while any shown target is an unconfirmed expectation.
+
+        W2: the synthetic colour-domain target only counts while
+        static colour is (or may be) the active mode.  Scene mode
+        retires that expectation when it is noted, and this scope
+        is the second line of defence: an inactive, superseded
+        domain target must never keep the entity assumed after
+        the scene itself has reconciled.
+        """
         device = self.device
         if device is None:
             return False
         router = self.coordinator.router_for(device)
         instances = ["powerSwitch", "brightness", "colorRgb",
-                     "colorTemperatureK", "colorDomain",
-                     LIGHT_MODE_INSTANCE]
+                     "colorTemperatureK", LIGHT_MODE_INSTANCE]
+        if self._light_mode()[0] != "scene":
+            instances.append("colorDomain")
         if self._scene_capability is not None:
             instances.append(self._scene_capability.instance)
         return any(
