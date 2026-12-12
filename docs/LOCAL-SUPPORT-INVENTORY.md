@@ -1,17 +1,33 @@
 # Govee Connect — missing local support inventory
 
-Date: 2026-12-12. Version 0.4.0 beta. Update 0.4.0: plug auth
+Date: 2026-12-12. Version 0.5.0 beta. Update 0.5.0: unified
+routing (verified-identity merge into one entity set, per-device
+Automatic/Local only/Cloud only preference, verified Bluetooth
+link picker, uncertain outcomes never blindly resent — see
+docs/ROUTING.md); community ports wired, each gated to exactly
+the evidenced models (H5083 encrypted session, H5086 ee19
+electric incl. power factor, plug advertisement state,
+H7101/H7111 fan speed, H60B0 native CT/ripple/music — see
+docs/SOURCE-INVENTORY.md; fan oscillation's captured frame is
+deliberately not sent, reason recorded there); scene library
+download is explicit one-shot only. All of it is offline-tested
+with fake transports and **hardware-unproven**. Update 0.4.0: plug auth
 ordering/reconnect invalidation/secret-log redaction fixed with
 stateful tests; LAN scene encoder wired into the real helper
-(parameter-less scenes kept); H5160/H5161 strips wired; routing
-preferences + safe-fallback engine added (docs/ROUTING.md);
-per-family evidence states now in docs/EVIDENCE-LEDGER.md and
-community sources in docs/SOURCE-INVENTORY.md. 7.6.21 decompiled
-reference archive SHA-256 verified against the brief before use;
-anchors confirmed present in the archive listing. Pool/status/
-warning/presence-extra GATT caller, H5129 and H5089 night light
-remain labelled gaps — no evidenced local caller/payload, none
-invented. Owner direction: Bluetooth first,
+(parameter-less scenes kept); H5160/H5161 strips wired
+(**source-derived, hardware-unproven** — exact checks in
+docs/HARDWARE-TEST.md); routing preferences + safe-fallback engine
+added (docs/ROUTING.md); per-family evidence states now in
+docs/EVIDENCE-LEDGER.md and community sources in
+docs/SOURCE-INVENTORY.md. Scene library is cache-only by default,
+downloaded only via the explicit one-shot LAN option; plug switch
+writes are ack/readback-confirmed and a missing/refused credential
+raises a Repairs prompt (docs/PAIRING.md). 7.6.21 decompiled
+reference archive SHA-256 verified; sensor text searched directly
+2026-12-12 (merged jadx, per-dex Java, apktool smali; read-only).
+Pool/status/warning caller found but **gateway-bound** (below);
+H5127 extras, H5129 and H5089 night light remain labelled gaps — no
+evidenced local caller/payload, none invented. Owner direction: Bluetooth first,
 then local Wi-Fi/LAN where a real local path exists. Cloud is not a
 substitute for missing local support; cloud-only paths are labelled
 **unsupported locally**. No protocol equivalence is inferred from a model
@@ -25,22 +41,22 @@ nothing from the zip was run or installed.
 | Family | Verdict summary |
 |---|---|
 | BLE plugs H5080/H5082/H5083/H5089 | Implementable local switch (wired: per-outlet switch entities, secret-key handshake) |
-| BLE plug H5086 | Implementable local switch + electric reading (wired: switch + power/voltage/current/energy sensors; units source-derived, unproven) |
+| BLE plug H5086 | Implementable local switch + electric reading (wired: switch + power/voltage/current/energy/power-factor sensors; ee19 notifications decode encrypted or plaintext; units source-derived, unproven) |
 | BLE plug H5085 | Implementable layout, wired 0.3.1 (discovery + switch); Matter-preferred in app (version-gated intercept), labelled as such; BLE acceptance on a Matter-paired unit unproven |
 | BLE plug H5081 | Insufficient evidence (no APK BLE package) — unsupported locally |
 | BLE appliances H710x–H717x | 54/57 models in 25 family groups implementable beyond power (mode/gear/temp/humidity/timer/lock/etc in `appliance_family_protocol.py`); H7106/H7112/H7149 insufficient beyond power (H7149 rhythm write only). Entity wiring for mode controls done 0.3.1 (`appliance_control_entities.py`); gated variants refuse rather than guess |
 | BLE climate sensors | Added H5053, H5111, H5171, H5220 advertisement parsing (wired into passive climate entities) |
-| BLE gateway/pool/presence | H5107 sub-sensors, H5109/H5310 pool frames, H5127 presence status fields implemented as parsers (`sensor_family_protocol.py`); coordinator/entity wiring done 0.3.1; pool/status/warning/presence-extra frames still need a GATT/IoT transport caller (ingest APIs tested, no transport invented) |
+| BLE gateway/pool/presence | H5107 advertisement sub-sensor slots + H5127 occupancy/motion live; H5109/H5310 pool, H5107 status/warning, H5127 extras parsers + ingest tested. 7.6.21 caller for pool/status/warning is BLE **to an H5042/H5043/H5044 gateway** during sub-device binding (`Compose4ReadH5107/H5109/H5310`, read cmd 0x04 `[sno]`, warning cmd 0x08); no gateway entry/discovery/coordinator or GATT UUID evidence here, so live acquisition is refused by guard, not invented; H5127 extras IoT/source-only |
 | Buttons | Complete: H5122/H5125/H5126 + H5130 already parsed; no other button SKU in evidence |
 | Leak H5054/H5058/H5059/H5830 | Cloud/gateway-only in evidence — **unsupported locally**, no layout invented |
-| LAN ptReal | Envelope/segment/scene/music layouts implemented (`lan_ptreal_protocol.py`), incl. parameter-less library scenes the old helper dropped; per-model acceptance still gated/unproven; raw-hex wire variant not present in APK — not implemented |
+| LAN ptReal | Envelope/segment/scene/music layouts implemented (`lan_ptreal_protocol.py`), incl. parameter-less library scenes; scene library cache-only by default with explicit one-shot download/refresh option, no-cache/corrupt-cache cold start graceful, cached scenes offline, failed refresh preserves cache; per-model acceptance still gated/unproven; raw-hex wire variant not present in APK — not implemented |
 | BLE lights | No remaining gap with exact per-model layout not already implemented; H1250/H601F zone, generic-401 scene/music/segment/CT: insufficient evidence, guard refuses invented frames (`light_family_protocol.py`) |
 | Water timer H5901/H5044, cameras, Matter-only | Insufficient evidence / use HA Matter — unsupported locally in this integration |
 | Gateway/Wi-Fi sensors (cloud values) | Cloud-only — unsupported locally |
 
 Counts: plugs 6 implementable wired (H5085 Matter-preferred) + 1 insufficient;
 appliances 25/28 groups implementable, 3 models insufficient beyond
-power; sensors 4 climate models wired + H5107/H5109/H5310/H5127 coordinator/entity wiring (transport caller for GATT/IoT frames still needed);
+power; sensors 4 climate models wired + H5107/H5127 advertisement wiring live, H5109/H5310/H5107-status/H5127-extras ingest-only (gateway-bound/IoT caller, see summary);
 lights/rest 21 family rows: 10 implementable (already), 2 cloud-only,
 9 insufficient (rows overlap; plug/appliance rows superseded by the
 plug/appliance sections below).
@@ -211,11 +227,17 @@ Implementation: `custom_components/govee_connect/plug_protocol.py`
   Frame4H5089/`adjust/h5089/BleOp4H5089.smali`, which still uses
   `SwitchControllerV2` (mask byte) + `SecretKeyController`.
   Matter intercept returns true for goods 307 unconditionally.
-- Extra controllers exist but payloads not traced/not implemented:
-  total switch cmd `0x02` (`Controller4TotalSwitch`), night-light
-  switch cmd `0x00` (`Controller4NlSwitch`), child lock `0x1F`,
-  NL wake/sleep `0x29`/`0x28`. Per-outlet mask writes cover the
-  switch entities; do not invent the total-switch payload.
+- Extra controllers named in earlier evidence but payloads not
+  traced/not implemented: total switch cmd `0x02`
+  (`Controller4TotalSwitch`), night-light switch cmd `0x00`
+  (`Controller4NlSwitch`), child lock `0x1F`, NL wake/sleep
+  `0x29`/`0x28`. Per-outlet mask writes cover the switch entities;
+  do not invent the total-switch or night-light payload. 7.6.21
+  Java+smali text search (2026-12-12) found **no**
+  `Controller4NlSwitch`, `Frame4H5089` or `Controller4TotalSwitch`
+  (goods type 307 is present in `KmpGoodsType`); night light stays
+  unavailable/refused until a BLE capture of the app toggling it
+  over Bluetooth settles the payload.
 
 ### H5081 — insufficient evidence (do not wire local)
 - No `com/govee/h5081` package and no H5081 string in the targeted
@@ -224,10 +246,15 @@ Implementation: `custom_components/govee_connect/plug_protocol.py`
   ≠ BLE layout; `plug_protocol` refuses it. Needs APK evidence from a
   build that contains it, or a hardware capture.
 
-### Also in the h5080 package (out of family scope, for the record)
+### H5160/H5161 strips — wired, source-derived, hardware-unproven
 H5160/H5161 (goodsType 90, 3 outlets, FrameV4/BleOpV4) share the
-mask-switch + secret layout; not in `MODEL_CAPABILITIES` because the
-task family is H508x.
+mask-switch + secret layout and are wired in 0.4.0 with three outlet
+switch entities, ack/readback-confirmed writes and the credential
+repair prompt. That is a wiring statement only: discovery/model
+identification, pairing/token acquisition, B2 auth, each outlet
+on/off, readback bitfield, ack behaviour, reconnect/re-auth,
+Bluetooth-proxy path and app-control loss after pairing are all
+**hardware-unproven** until a real strip passes docs/HARDWARE-TEST.md.
 
 ## Mask switch byte (h5080 package models)
 
@@ -667,7 +694,7 @@ That list — not model-name similarity — is the equivalence evidence.
 | `parse_h5107_slot` | H5107 sub | 10-byte frame, type byte 0xF1 | `BcInfo4Th`/`H5107BroadParseImp.a`: [0] sno, [1] 0xF1, [2] online bit7 + battery low7, [3:6] packed temp/hum, [6:10] BE epoch; all-FF/zero epoch ⇒ battery/epoch unknown |
 | `parse_h5107_advertisement` | H5107 | name, payload ≥24 | Two slots at payload [4:14] and [14:24] (APK offsets 6/16 in the self-protocol AD value, company id included); header [0:4] uninterpreted |
 | `parse_h5107_scan_record` + `extract_self_protocol_payload` | H5107 | raw scan record | `BleUtils.parseScanRecord4SelfProtocols` (first AD len≥6 type 0xFF) then slots at 6/16, ≥27 bytes |
-| `parse_h5107_status_frame` | H5107 | 17-byte valid-bytes, [1]=0xF1 | `Info4ThWithCali`: slot fields + signal [12], calibration pair [13:16] (`BleUtils.m0`, returned raw — scale unproven), flags [16] bit0/1 inverted enables, bit7 power-save |
+| `parse_h5107_status_frame` | H5107 | 17-byte valid-bytes, [1]=0xF1 | `Info4ThWithCali`: slot fields + signal [12], calibration pair [13:16] (`BleUtils.n0`, returned raw — scale unproven), flags [16] bit0/1 inverted enables, bit7 power-save |
 | `parse_pool_subdevice_frame` | H5109 H5310 | 17-byte frame, [1]=1/8 | `ParseUtils4H5109`/`4H5310`, `ThSubCons` type map 1=H5109, 241=H5107, 8=H5310. Shared header sno/type/online/battery/version nibbles/signal/BE epoch. H5109 temp+calibration LE int16 hundredths [11:15], power-save [15], flags [16]. H5310 battery low7, packed LE word [11:15] (temp bits0-10, calibration bits11-21, third bits22-31; /10, −40 offset, 2047/1023 null), flags [15] |
 | `parse_pool_scan_record` | H5109 H5310 | ≥62-byte scan record, optional sno | Frame at bytes 31..47 (`H5109BroadParseImp`, `ParseUtils4H5310.b`). No manufacturer-payload mapping is claimed — evidence does not state it |
 | `parse_warning_range` | H5107 H5109 | 7-byte frame, sno match | `ParseUtils4H5107`/`4H5109.b`, dispatched in `thnew.ui.op.IotOpManager`: [1] kind (H5107 3=temp, 4=humidity; H5109 0=temp), [2] enabled, [3:5]/[5:7] BE int16 min/max, max>min required. Raw values, scale unproven |
@@ -677,6 +704,26 @@ That list — not model-name similarity — is the equivalence evidence.
 Packed temperature/humidity (`IThBroadParse.parseThValue`,
 `BleUtils.parseTemHumBy3Bytes`): 3 bytes big-endian, top bit = negative,
 rest = temp_tenths×1000 + humidity_tenths.
+
+**Gateway caller (7.6.21, searched 2026-12-12):** the status/pool/
+warning frames above are elicited over BLE **to a gateway**, during
+sub-device binding — `com.govee.h5043.ble.controller.Compose4ReadH5107`
+(cmd 0x04 `[sno]`; warning cmd 0x08 `[sno,3]`/`[sno,4]`),
+`com.govee.h5042.ble.controller.Compose4ReadH5109` (cmd 0x04 `[sno]`;
+warning cmd 0x08 `[sno,0]`), `com.govee.h5043.ble.controller.
+Compose4ReadH5310` (cmd 0x04 `[sno]`). Envelope: read pro 0xAA,
+20-byte zero-padded XOR frame, reply valid bytes at [2:19]. Exact
+request builders + reply extraction are implemented in
+`sensor_family_protocol.py` and fixture-tested, but **not wired to
+transport**: this integration has no H5042/H5043/H5044 gateway entry,
+discovery or coordinator; no GATT service/characteristic UUID
+literals exist in the h5042/h5043/gwcommon/gateway packages (shared
+app BLE manager); binding-flow reads are not proven steady-state
+polling; bound-sub-sensor sno enumeration is unavailable. Live
+acquisition is refused via the `SOURCE_ONLY_BOUNDARIES` registry.
+Settling capture: app reading a sub-sensor through its gateway
+outside binding (HCI/proxy), gateway model/firmware, GATT UUIDs,
+notification registration, exact request/reply frames.
 
 ### 1.4 Leak detectors — cloud/gateway-only in this evidence
 
@@ -707,6 +754,13 @@ prefix `GVH5127`. The current parser gates on name + 6-byte prefix
 extras are the status-frame fields behind the advertisement (1.3);
 they arrive over GATT/IoT, so wiring them needs a connection path the
 passive coordinator does not have — parser only, no transport claim.
+7.6.21 Java+smali search (2026-12-12) found zero occurrences of
+`H5127ParseUtils`, `parseIotStatus4Detail`, `onlyIdentifyHuman`,
+`radarSensitivity`, `checkDistance`, `noHumanJudge` or
+`BleBroadcast4H5127`; the status-extra parser rests on earlier APK
+evidence and IoT dispatch. Settling capture: app opening H5127
+settings/detail over Bluetooth (GATT UUIDs, writes, notifications,
+firmware; radar sensitivity gate BLE software ≥ 1.00.10).
 
 ### 1.6 Uncertainties and conflicts
 
@@ -728,8 +782,12 @@ passive coordinator does not have — parser only, no transport claim.
   ids + raw hex, service UUIDs/data, scan-response hex, timestamps)
   across idle, motion-in-dark, motion-in-light with light sensor on/off,
   repeated triggers, plus hardware/firmware versions and gateway
-  binding state. Until then H5129 climate readings are unverified and
-  may be wrong; do not present H5129 as a proven climate or motion
+  binding state. 7.6.21 occurrences are only `Constant4L5`,
+  `DgwRouterRuler` (`/h5121/h5129/…` detail route) and
+  `ThDbgwLinkageSupport` trigger list — no climate parser and no
+  motion advertisement layout. Climate entities are now renamed
+  "(unverified)" and placed in the diagnostic category; readings may
+  still be wrong. Do not present H5129 as a proven climate or motion
   sensor.
 - H5053 payload length and H5111/H5171/H5220 payload lengths are not
   stated by the widget parsers (scan-record windows); offsets are exact.
@@ -756,10 +814,14 @@ passive coordinator does not have — parser only, no transport claim.
   15-bit mask frame `33 05 15 01 R G B 00*5 maskLE`, grouped by colour,
   sent as one `PtRealMessage(..., do_checksum=False)` datagram.
 - Scenes: `lan_govee_helper.GoveeHelper.build_ptreal_cmds` — 0xA3
-  parameter frames + `33 05 04` activation, from the downloaded scene
-  library. Gaps: scenes without a parameter blob are dropped
-  (`if not param: continue`), and an empty blob would still emit a
-  parameter frame.
+  parameter frames + `33 05 04` activation, from the cached scene
+  library; parameter-less scenes are kept (activation only). The
+  library is **cache-only by default**: startup/local control never
+  download; the explicit one-shot "Download/refresh scene library
+  now" LAN option downloads once (internet) and caches atomically.
+  No cache or a corrupt cache = basic control works, scenes
+  unavailable, no crash/hang; cached scenes work offline; a failed
+  or malformed refresh leaves the previous cache untouched.
 - Music: `supports_music_modes` is False on LAN; no music frame builder.
 - No ptReal parser, no status-reply (`pt`) parser, no hex input form.
 - Capabilities come from govee-local-api (272 models in
@@ -800,7 +862,7 @@ passive coordinator does not have — parser only, no transport claim.
 | `encode_hex_command` | HexMessage semantics: hex → bytes → base64, no checksum appended |
 | `build_ptreal_envelope` / `parse_ptreal_envelope` | Full `{"msg":{"cmd":"ptReal","data":{"command":[…]}}}` datagram |
 | `segment_mask_frame`, `build_segment_frames`, `parse_segment_frame` | `33 05 15 01 R G B 00*5 mask_lo mask_hi 00*5 xor`; grouped by colour; mask ≤15 segments (covers every SUPPORTED_DEVICES model; no wider LAN layout proven) |
-| `scene_frame`, `parse_scene_frame` | `33 05 04 code_lo code_hi 00*14 xor` — firmware scenes, incl. parameter-less library scenes the current helper drops |
+| `scene_frame`, `parse_scene_frame` | `33 05 04 code_lo code_hi 00*14 xor` — firmware scenes, incl. parameter-less library scenes (kept by the helper) |
 | `scene_code_frames` | 0xA3 parameter frames (`a3 00 01 <count> 02 …`, last index 0xFF) + activation; empty param = single frame. Matches the govee2mqtt Forest vector in govee-local-api tests byte-for-byte |
 | `SceneParamReassembler` | Stateful inverse: feed frames in wire order, returns `(scene_code, param)` on activation; trailing-zero padding ambiguity documented |
 | `music_frame`, `parse_music_frame` | `33 05 13 mode sensitivity [style flag R G B]`; caller must gate per model (LAN acceptance unproven) |

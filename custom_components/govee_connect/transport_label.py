@@ -13,12 +13,14 @@ TRANSPORT_LOCAL_BLUETOOTH = "local_bluetooth"
 TRANSPORT_LOCAL_LAN = "local_lan"
 TRANSPORT_CLOUD = "cloud"
 TRANSPORT_CLOUD_FALLBACK = "cloud_fallback"
+TRANSPORT_CLOUD_MERGED = "cloud_merged"
 
 TRANSPORT_LABELS = {
     TRANSPORT_LOCAL_BLUETOOTH: "Local — Bluetooth",
     TRANSPORT_LOCAL_LAN: "Local — LAN (Wi-Fi)",
     TRANSPORT_CLOUD: "Cloud — Govee Developer API",
     TRANSPORT_CLOUD_FALLBACK: "Cloud fallback — Govee Developer API (local device also exists)",
+    TRANSPORT_CLOUD_MERGED: "Cloud — merged into the local device (one entity set, routed commands)",
 }
 
 UNKNOWN_MODEL_EXPLANATION = (
@@ -68,18 +70,33 @@ def partition_cloud_devices(
     local_ids: set[str],
     *,
     cloud_fallback_enabled: bool,
+    verified_merged_ids: Iterable[str] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Split cloud devices into (to_create, skipped_as_local_duplicates).
 
     Local wins: a cloud device whose id matches a locally configured
     device is skipped unless the user explicitly enabled cloud fallback,
     in which case it is created and labelled as fallback — never silent.
+
+    A *verified-identical* device (``verified_merged_ids``, decided by
+    routing.same_device, never by look-alike ids) is always skipped as a
+    separate cloud entity set, even with fallback enabled or Cloud
+    only: its single local entity set routes commands to the cloud
+    adapter instead.  Skipped items carry ``merged``/``transport`` so
+    the coordinator can keep them as routing targets.
     """
+    merged_ids = {normalize_device_id(device_id) for device_id in verified_merged_ids}
     create: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     for device in devices:
         item = dict(device)
-        matched = normalize_device_id(item.get("device")) in local_ids
+        normalized = normalize_device_id(item.get("device"))
+        if normalized in merged_ids:
+            item["transport"] = TRANSPORT_CLOUD_MERGED
+            item["merged"] = True
+            skipped.append(item)
+            continue
+        matched = normalized in local_ids
         if matched and not cloud_fallback_enabled:
             item["transport"] = "local (cloud duplicate skipped)"
             skipped.append(item)
@@ -95,6 +112,7 @@ def reconcile_cloud_devices(
     *,
     cloud_fallback_enabled: bool,
     current_ids: Iterable[str],
+    verified_merged_ids: Iterable[str] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[str]]:
     """Re-run the local-wins partition and diff against the current set.
 
@@ -105,7 +123,10 @@ def reconcile_cloud_devices(
     added account devices are picked up without a reload.
     """
     create, skipped = partition_cloud_devices(
-        account_devices, local_ids, cloud_fallback_enabled=cloud_fallback_enabled
+        account_devices,
+        local_ids,
+        cloud_fallback_enabled=cloud_fallback_enabled,
+        verified_merged_ids=verified_merged_ids,
     )
     create_ids = [str(item.get("device")) for item in create]
     current = {str(device_id) for device_id in current_ids}

@@ -74,6 +74,14 @@ __all__ = [
     "FamilyEntityDescriptor",
     "family_entity_descriptors",
     "family_state_value",
+    "SourceOnlyBoundary",
+    "SOURCE_ONLY_BOUNDARIES",
+    "SourceOnlyAcquisitionError",
+    "source_only_boundary",
+    "require_live_acquisition",
+    "build_gateway_subdevice_info_request",
+    "build_gateway_warning_request",
+    "extract_gateway_reply_valid_bytes",
 ]
 
 # ---------------------------------------------------------------------------
@@ -335,7 +343,7 @@ class H5107StatusFrame:
 
 
 def _calibration_pair(data: bytes) -> tuple[int, int]:
-    """BleUtils.m0: top two bits are the two signs, rest packs two values."""
+    """BleUtils.n0: top two bits are the two signs, rest packs two values."""
     value = int.from_bytes(
         bytes((data[0] & 0x3F, data[1], data[2])), "big"
     )
@@ -1133,3 +1141,256 @@ def family_state_value(state: FamilySensorState | None, value_key: tuple[object,
             return status.state_values[index]
         return None
     return None
+
+
+# ---------------------------------------------------------------------------
+# Source-only boundary registry + evidenced gateway request frames
+#
+# 7.6.21 text search (jadx-per-dex Java + apktool smali, read as data
+# only) settled where the pool/status/warning frames are actually
+# elicited in the app -- and it is NOT from the sensor itself:
+#
+# * ``com.govee.h5043.ble.controller.Compose4ReadH5107`` composes
+#   ``Controller4H5107Info`` (read cmd 0x04, payload [sno]) with
+#   ``Controller4TemWarning`` / ``Controller4HumWarning`` (read cmd
+#   0x08, payload [sno, 3] / [sno, 4]).  Its only callers are the
+#   sub-device binding flow
+#   (``addsubdevice/configSubDevice/H5107SubDeviceConfigKt``), which
+#   sends it over a BLE session to the *gateway*
+#   (``GWDeviceInfo.getGwInfo()``), with the sno from the sub-device
+#   settings.  ``Compose4ReadH5310`` is the same shape (h5043
+#   ``ControllerInfo``, cmd 0x04, [sno]); ``Compose4ReadH5109`` is the
+#   h5042-gateway twin (``Controller4SubDeviceInfo4Bind`` cmd 0x04
+#   [sno] + ``Controller4TemWarning`` cmd 0x08 [sno, 0]).
+# * Frame grammar is the shared one: read pro 0xAA
+#   (``AbsControllerNoEvent4Single.getProType``: write 0x33, read
+#   -86), 20-byte ``BleUtils.generate20Bytes`` envelope with XOR
+#   checksum at [19], reply valid bytes are frame[2:19] (17 bytes;
+#   warning parsers read the first 7).
+# * No gateway (H5042/H5043/H5044) config entry, discovery matcher or
+#   coordinator exists in this integration, no GATT service/
+#   characteristic UUID literal appears in the h5042/h5043/gwcommon
+#   packages (the app's shared BLE manager owns it), and the compose
+#   readers are binding-flow reads, not a steady-state poll.  Wiring
+#   live acquisition therefore needs a gateway entry type first --
+#   it cannot be bolted onto the passive H5107/H5109/H5310 entries,
+#   whose BLE address is the sensor/gateway advertisement, not a
+#   proven GATT endpoint for these commands.  The pure request
+#   builders below are the evidenced frames a future gateway caller
+#   would send; nothing here opens a connection.
+# * H5127 presence extras: ``H5127ParseUtils`` /
+#   ``parseIotStatus4Detail`` / ``onlyIdentifyHuman`` /
+#   ``radarSensitivity`` do not occur anywhere in the 7.6.21 Java or
+#   smali text; the status-frame layout rests on the earlier APK
+#   evidence recorded above, and its transport there is IoT.  No
+#   local GATT caller is evidenced in either archive.
+# * H5129: in 7.6.21 the SKU occurs only in ``Constant4L5``, the
+#   ``/h5121/h5129/`` router path and a linkage trigger list with
+#   H5121-H5126/H5130 -- no climate parser lists it and no motion
+#   advertisement layout is present.  The climate reading stays
+#   reference-only and unverified.
+# * H5089 night light: ``Controller4NlSwitch`` / ``Frame4H5089`` /
+#   ``Controller4TotalSwitch`` do not occur in 7.6.21 text at all;
+#   goods type 307 is present (``KmpGoodsType``) and
+#   ``SwitchControllerConfig`` covers switch/total only.  The
+#   night-light payload remains untraced (see plug_protocol's
+#   refusal guard, which is unchanged).
+#
+# The registry below is the machine-readable form of that boundary:
+# callers that want live acquisition must go through
+# require_live_acquisition(), which refuses with exactly what is
+# missing and what capture would settle it.  Ingest of exact frames
+# (FamilySensorTracker / passive coordinator) stays available for a
+# future evidenced caller; cloud is never substituted.
+# ---------------------------------------------------------------------------
+
+
+class SourceOnlyAcquisitionError(ValueError):
+    """Live local acquisition is not evidenced for this feature."""
+
+
+@dataclass(frozen=True, slots=True)
+class SourceOnlyBoundary:
+    model: str
+    feature: str
+    evidenced: str
+    missing: str
+    capture_needed: str
+    live_acquisition: bool = False
+
+
+SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
+    ("H5107", "status_warning"): SourceOnlyBoundary(
+        "H5107", "status_warning",
+        "17-byte status frame + 7-byte warning ranges parsed; 7.6.21 "
+        "Compose4ReadH5107 (h5043 gateway BLE, cmd 0x04 [sno] info, "
+        "cmd 0x08 [sno, 3/4] warnings) in the sub-device binding flow",
+        "a gateway (H5042/H5043/H5044) config entry/coordinator in "
+        "this integration, the gateway GATT service/characteristic "
+        "UUIDs, sno enumeration for bound sub-sensors, and proof the "
+        "binding-flow read is safe/repeatable as a steady-state poll",
+        "BLE capture (HCI snoop or proxy log) of the app reading an "
+        "H5107 sub-sensor through its gateway outside binding: GATT "
+        "service/characteristic UUIDs, notification registration, "
+        "exact request/reply frames, gateway model + firmware",
+    ),
+    ("H5109", "pool"): SourceOnlyBoundary(
+        "H5109", "pool",
+        "17-byte pool frame + scan-record window parsed; 7.6.21 "
+        "Compose4ReadH5109 (h5042 gateway BLE, cmd 0x04 [sno], "
+        "cmd 0x08 [sno, 0] temperature warning) in the binding flow; "
+        "widget scan-record form bytes 31..47",
+        "gateway entry/coordinator + GATT UUIDs as for H5107, and "
+        "the manufacturer-payload mapping of the scan-record window "
+        "(which AD structure/company id carries bytes 31..47 in a "
+        "scanner-reported advertisement)",
+        "gateway BLE capture as for H5107, plus a raw advertisement/"
+        "scan-response capture of a standalone H5109 with name, "
+        "company ids and full hex so the window can be mapped",
+    ),
+    ("H5310", "pool"): SourceOnlyBoundary(
+        "H5310", "pool",
+        "17-byte pool frame parsed; 7.6.21 Compose4ReadH5310 "
+        "(h5043 gateway BLE, cmd 0x04 [sno]) in the binding flow",
+        "gateway entry/coordinator + GATT UUIDs as for H5107; "
+        "meaning of the packed third value and warning scales",
+        "gateway BLE capture as for H5107, with the pool sensor's "
+        "displayed temperature/warning state recorded alongside",
+    ),
+    ("H5127", "presence_extras"): SourceOnlyBoundary(
+        "H5127", "presence_extras",
+        "occupancy/motion advertisement parsed and wired; status-"
+        "frame fields parsed from earlier APK evidence "
+        "(H5127ParseUtils.parseIotStatus4Detail, IoT dispatch); "
+        "none of those class/field names occur in 7.6.21 text",
+        "any evidenced local transport caller: GATT service/"
+        "characteristic, request frame or notification registration "
+        "that elicits the status frames from the sensor itself",
+        "BLE capture of the app opening H5127 settings/detail over "
+        "Bluetooth (not Wi-Fi/IoT): GATT UUIDs, writes, notification "
+        "frames, firmware version (radar gate is BLE SW >= 1.00.10)",
+    ),
+    ("H5129", "motion"): SourceOnlyBoundary(
+        "H5129", "motion",
+        "APK catalogue/router/linkage lists place H5129 in the "
+        "H5121 motion family (Outdoor Motion Sensor); a community "
+        "reference parses a 6-byte climate payload reusing the "
+        "H5075 fixture; 7.6.21 contains no H5129 parser or layout",
+        "the motion advertisement layout, and proof whether the "
+        "climate payload is real or a reference error",
+        "raw advertisement + scan-response captures (name, company "
+        "ids, service UUIDs/data, full hex, timestamps) across idle, "
+        "motion in dark/light, light-sensor on/off, repeated "
+        "triggers, with hardware/firmware versions",
+    ),
+    ("H5089", "night_light"): SourceOnlyBoundary(
+        "H5089", "night_light",
+        "two-outlet mask switch + secret handshake implemented; "
+        "earlier evidence names night-light cmd 0x00 (payload "
+        "untraced); 7.6.21 text has no NlSwitch/Frame4H5089 class",
+        "the night-light payload layout (on/off, colour, "
+        "brightness, wake/sleep 0x29/0x28 semantics) and its "
+        "readback/state frame",
+        "BLE capture of the app toggling/colouring the H5089 night "
+        "light over Bluetooth: exact write frames + any reply/"
+        "notification, plug firmware version",
+    ),
+}
+
+
+def source_only_boundary(model: str, feature: str) -> SourceOnlyBoundary | None:
+    return SOURCE_ONLY_BOUNDARIES.get((model.strip().upper(), feature))
+
+
+def require_live_acquisition(model: str, feature: str) -> None:
+    """Refuse live acquisition for a source-only feature, honestly.
+
+    Raises SourceOnlyAcquisitionError naming the evidenced part, the
+    missing part and the capture that would settle it.  Returns None
+    only when no boundary is registered (the caller then owns its
+    own evidence check).
+    """
+    boundary = source_only_boundary(model, feature)
+    if boundary is not None and not boundary.live_acquisition:
+        raise SourceOnlyAcquisitionError(
+            f"{boundary.model} {boundary.feature}: live local "
+            f"acquisition is not evidenced. Evidenced: "
+            f"{boundary.evidenced}. Missing: {boundary.missing}. "
+            f"Capture that would settle it: {boundary.capture_needed}."
+        )
+
+
+def _gateway_frame(command: int, payload: bytes) -> bytes:
+    """20-byte read frame: [0xAA, cmd, payload..., 0-pad, XOR]."""
+    frame = bytearray(20)
+    frame[0] = 0xAA
+    frame[1] = command
+    frame[2 : 2 + len(payload)] = payload
+    checksum = 0
+    for byte in frame[:19]:
+        checksum ^= byte
+    frame[19] = checksum
+    return bytes(frame)
+
+
+def _check_sno(sno: int) -> int:
+    if not isinstance(sno, int) or isinstance(sno, bool) or not 0 <= sno <= 0xFF:
+        raise ValueError(f"sub-device sno must be one byte, got {sno!r}")
+    return sno
+
+
+def build_gateway_subdevice_info_request(sno: int) -> bytes:
+    """Evidenced gateway-BLE info read: cmd 0x04, payload [sno].
+
+    H5107 via h5043 Controller4H5107Info, H5310 via h5043
+    ControllerInfo, H5109 via h5042 Controller4SubDeviceInfo4Bind --
+    all AbsMustController4Read (read pro 0xAA) in the binding flow.
+    The reply's valid bytes (frame[2:19]) are the 17-byte status/
+    pool frame the parsers above consume.  Pure builder only: no
+    gateway transport is wired (see SOURCE_ONLY_BOUNDARIES).
+    """
+    return _gateway_frame(0x04, bytes([_check_sno(sno)]))
+
+
+_GATEWAY_WARNING_KINDS = {
+    ("H5107", "temperature"): 3,
+    ("H5107", "humidity"): 4,
+    ("H5109", "temperature"): 0,
+}
+
+
+def build_gateway_warning_request(model: str, sno: int, kind: str) -> bytes:
+    """Evidenced gateway-BLE warning-range read: cmd 0x08.
+
+    Payload [sno, kind byte]: H5107 temperature 3 / humidity 4
+    (h5043 Controller4TemWarning/HumWarning), H5109 temperature 0
+    (h5042 Controller4TemWarning).  Any other model/kind refuses
+    rather than guessing a kind byte.  Reply valid bytes' first 7
+    are the warning-range frame parse_warning_range consumes.
+    """
+    kind_byte = _GATEWAY_WARNING_KINDS.get((model.strip().upper(), kind))
+    if kind_byte is None:
+        raise SourceOnlyAcquisitionError(
+            f"{model} {kind} warning: no evidenced gateway warning "
+            "kind byte; refusing to guess"
+        )
+    return _gateway_frame(0x08, bytes([_check_sno(sno), kind_byte]))
+
+
+def extract_gateway_reply_valid_bytes(
+    frame: bytes, *, command: int
+) -> bytes | None:
+    """Valid bytes (frame[2:19]) of a gateway read reply, or None.
+
+    Validates the 20-byte envelope, read pro 0xAA, the expected
+    command byte and the XOR checksum; a frame that fails any check
+    is not partially trusted.
+    """
+    if len(frame) != 20 or frame[0] != 0xAA or frame[1] != command:
+        return None
+    checksum = 0
+    for byte in frame[:19]:
+        checksum ^= byte
+    if checksum != frame[19]:
+        return None
+    return bytes(frame[2:19])

@@ -10,7 +10,12 @@ before it ever triggers a first token read.
 
 Nothing here is a hardware claim: the frame layouts are APK-derived
 (see `plug_protocol.py` for the evidence trail) and no plug has been
-paired against this code yet.
+paired against this code yet. The same applies to the H5160/H5161
+three-outlet strips: wired with the same secret-key/mask layout, but
+**source-derived and hardware-unproven** — discovery, pairing, B2
+auth, each outlet, readback bitfield, reconnect and proxy behaviour
+still need a real strip (exact checks in
+[HARDWARE-TEST.md](HARDWARE-TEST.md)).
 
 ## The three stages (kept separate in code)
 
@@ -79,18 +84,36 @@ those, and the same plug should not be set up in both places.
   Base64), diagnostics, fixtures, issues, or support reports. Transport
   logging redacts B1/B2 credential frames, and the session state's
   `repr` excludes the token.
-- **Current state (0.4.0):** the token is persisted (Base64 storage
+- **Current state (0.5.0):** the token is persisted (Base64 storage
   form, as the app does) in the config entry at pairing time and
   loaded into the session on setup, so a Home Assistant restart or
   entry reload does not lose the credential and does not trigger a
-  silent re-pair. Diagnostics redact it. Remaining gap: a missing
-  stored token on an existing entry is not yet surfaced as an explicit
-  "not paired, prompt the user" repair flow; first acquisition still
-  happens on first control/poll after setup, after the pairing warning
-  shown in the setup confirm step.
+  silent re-pair. Diagnostics redact it.
+- **Repair prompt:** a missing or unreadable stored token, a refused
+  token read, or a rejected (negative-ack) credential raises a Home
+  Assistant Repairs issue ("Govee {model} plug needs pairing") with
+  plain instructions: close the Govee app, check power/range, press
+  the plug's button if it flashes, retry the switch; if the
+  credential was rotated elsewhere, re-pair deliberately. The issue
+  never contains the token and clears itself after a successful
+  authentication (and on entry shutdown, so removed entries leave no
+  stale prompt; setup re-raises it if the credential is still
+  missing). Transient timeouts/disconnects do not raise it.
+- **Reauthentication:** starting reauthentication for a plug entry
+  shows a confirm step with the pairing warning above; confirming
+  discards the stored token and reloads the entry, and the next
+  poll/control performs the deliberate re-pair. Cancelling changes
+  nothing. There is still no automatic re-pair after a negative B2.
 - Retaining the credential across connections is correct and required;
   retaining *authentication* is not. Auth proof is per-connection and
   is reset on every connect and disconnect.
+- **H5083 encrypted session (0.5.0):** H5083 additionally runs a V1
+  encrypted session (community port): an `e7` handshake before B1/B2
+  on every connection, all plug frames wrapped, session key
+  invalidated on disconnect. During pairing it answers `AA B1 00`
+  until its button is pressed, so B1 is retried about once a second
+  for up to ~30 seconds; other plug models keep single-attempt
+  pairing and plaintext frames. Hardware-unproven here.
 
 ## Rotation
 
@@ -120,3 +143,22 @@ In every failure case the plug's physical state is left untouched by
 this integration: no switch frame is sent without confirmed session
 readiness, and failure is reported as failure rather than masked by
 optimistic state.
+
+## Switch-write confirmation
+
+After authentication, a switch write is not assumed to have worked.
+The coordinator waits for the plug's write acknowledgement or a
+readback/heartbeat showing the requested outlet state:
+
+| Outcome | Meaning | Published state |
+| --- | --- | --- |
+| `confirmed_ack` | Write ack success received | Requested state |
+| `confirmed_readback` | Readback matches the request | Requested state |
+| `rejected` | Write ack failure | Previous state kept; error surfaced |
+| `readback_mismatch` | Readback shows the opposite state and no ack arrived | Readback truth (switch visibly flips back), warning logged |
+| `uncertain` | No ack/readback in time, or disconnect mid-write | **Unknown** (`None`); error surfaced — never the requested state |
+
+The outcome is recorded on the coordinator snapshot
+(`plug_switch_outcome`) for diagnostics. Whether every plug model
+actually sends the write ack is hardware-unproven; readback
+confirmation covers models that only report state.

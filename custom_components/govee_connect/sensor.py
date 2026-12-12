@@ -77,11 +77,22 @@ async def async_setup_entry(
             add_family_entities()
             entry.async_on_unload(coordinator.async_add_listener(add_family_entities))
         elif coordinator.model in PASSIVE_CLIMATE_SENSOR_MODELS:
-            async_add_entities([
+            entities = [
                 GoveePassiveTemperatureSensor(coordinator),
                 GoveePassiveHumiditySensor(coordinator),
                 GoveePassiveBatterySensor(coordinator),
-            ])
+            ]
+            if coordinator.model == "H5129":
+                # H5129 conflict (inventory 1.6): the APK calls it an
+                # Outdoor Motion Sensor and no 7.6.21 parser lists it;
+                # the climate payload is community-reference-only and
+                # may be wrong.  Keep the entities (existing installs
+                # keep their IDs) but label them unverified/diagnostic
+                # until a real advertisement capture settles it.
+                for entity in entities:
+                    entity._attr_name = f"{entity._attr_name} (unverified)"
+                    entity._attr_entity_category = EntityCategory.DIAGNOSTIC
+            async_add_entities(entities)
         elif coordinator.model in PASSIVE_ENCRYPTED_EVENT_SENSOR_MODELS:
             async_add_entities([GoveeEncryptedEventBatterySensor(coordinator)])
         elif coordinator.model in PASSIVE_PROBE_SENSOR_MODELS:
@@ -128,6 +139,11 @@ async def async_setup_entry(
                 GoveePlugElectricSensor(coordinator, "plug_voltage_v", "Voltage", "V"),
                 GoveePlugElectricSensor(coordinator, "plug_current_a", "Current", "A"),
                 GoveePlugElectricSensor(coordinator, "plug_energy_kwh", "Energy", "kWh"),
+                # Wire PF percent from the ee19 notification
+                # (community decoder); unknown until one arrives.
+                GoveePlugElectricSensor(
+                    coordinator, "plug_power_factor_pct",
+                    "Power Factor", "%"),
             ])
         async_add_entities(entities)
         return

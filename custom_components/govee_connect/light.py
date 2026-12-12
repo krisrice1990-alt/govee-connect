@@ -88,6 +88,16 @@ from .music_semantics import music_variant
 from .native_profile_controls import _send_video_setting, async_require_video_controls, prepare_video_mode
 from .native_profile_controls import apply_active_video_mode as apply_active_video_mode
 from .native_scenes import build_native_scene_packets
+from .routing import (
+    CommandKind,
+    DeviceIdentity,
+    Operation,
+    local_identity,
+    Route,
+    RouteCommandError,
+    RoutedCommand,
+)
+from .unified_routing import async_dispatch_local, local_adapter, peek_registry
 from .scenes import MODEL_SCENES
 from .video_applicability import (
     CameraUnavailableError,
@@ -204,6 +214,138 @@ _STATE_FIELDS = (
 ).split()
 
 
+
+def _light_command(power: bool, kwargs: Mapping[str, Any]) -> RoutedCommand:
+    brightness_pct = None
+    if ATTR_BRIGHTNESS in kwargs:
+        brightness_pct = max(1, min(100, round(kwargs[ATTR_BRIGHTNESS] * 100 / 255)))
+    rgb = tuple(kwargs[ATTR_RGB_COLOR]) if ATTR_RGB_COLOR in kwargs else None
+    kelvin = (
+        int(kwargs[ATTR_COLOR_TEMP_KELVIN])
+        if ATTR_COLOR_TEMP_KELVIN in kwargs
+        else None
+    )
+    effect = str(kwargs[ATTR_EFFECT]) if ATTR_EFFECT in kwargs else None
+    confirmed: dict[str, Any] = {"powerSwitch": 1 if power else 0}
+    if brightness_pct is not None:
+        confirmed["brightness"] = brightness_pct
+    if rgb is not None:
+        confirmed["colorRgb"] = (rgb[0] << 16) | (rgb[1] << 8) | rgb[2]
+    if kelvin is not None:
+        confirmed["colorTemperatureK"] = kelvin
+    return RoutedCommand(
+        operation=Operation(
+            "light_turn_on" if power else "light_turn_off", CommandKind.ABSOLUTE
+        ),
+        power=power,
+        brightness_pct=brightness_pct if power else None,
+        rgb=rgb if power else None,
+        kelvin=kelvin if power else None,
+        effect=effect if power else None,
+        confirmed_state=confirmed,
+    )
+
+
+def _routed_lan_light_class() -> type:
+    from .lan_light import GoveeLight
+
+    class RoutedLANLight(GoveeLight):  # type: ignore[valid-type,misc]
+        """LAN light whose commands route when merged/Cloud only.
+
+        Unique ID and device info are inherited unchanged.  Without a
+        merged cloud device (and not Cloud only) the existing LAN
+        entity behaviour, including fades, runs untouched.  Routed
+        commands use coordinator-level local calls so outcomes can be
+        classified; fades/transitions are not applied on that path.
+        """
+
+        def __init__(self, hub: Any, config_entry: Any) -> None:
+            super().__init__(hub, config_entry)
+            self._routing_identity = local_identity(
+                config_entry.unique_id, config_entry.data
+            ) or DeviceIdentity(
+                source="lan", identifier=hub.unique_device_id
+            )
+
+        @property
+        def _identity(self) -> DeviceIdentity:
+            return self._routing_identity
+
+        @property
+        def available(self) -> bool:
+            if self._attr_available:
+                return True
+            registry = peek_registry(getattr(self, "hass", None))
+            return bool(
+                registry is not None
+                and registry.cloud_route_usable(self._identity)
+            )
+
+        async def _local_execute(self, command: RoutedCommand) -> None:
+            hub = self._coordinator
+            if command.power is False:
+                await hub.async_turn_off()
+                return
+            if command.effect is not None:
+                await hub.async_apply_effect(command.effect)
+            elif not hub.is_on:
+                await hub.async_turn_on()
+            if command.brightness_pct is not None:
+                await hub.async_set_brightness(
+                    round(command.brightness_pct * 255 / 100)
+                )
+            if command.rgb is not None:
+                await hub.async_set_rgb_color(*command.rgb)
+            elif command.kelvin is not None:
+                await hub.async_set_color_temp(command.kelvin)
+
+        async def _dispatch(self, power: bool, kwargs: dict[str, Any]) -> bool:
+            command = _light_command(power, kwargs)
+            adapter = local_adapter(
+                Route.LAN,
+                self._local_execute,
+                available=lambda: bool(self._coordinator.available),
+            )
+            try:
+                routed = await async_dispatch_local(
+                    getattr(self, "hass", None), self._identity, command, adapter
+                )
+            except RouteCommandError as err:
+                raise HomeAssistantError(str(err)) from err
+            if routed:
+                self._attr_is_on = power
+                if command.brightness_pct is not None:
+                    self._attr_brightness = round(
+                        command.brightness_pct * 255 / 100
+                    )
+                if command.rgb is not None:
+                    self._attr_rgb_color = command.rgb
+                if command.kelvin is not None:
+                    self._attr_color_temp_kelvin = command.kelvin
+                self.async_write_ha_state()
+            return routed
+
+        async def async_turn_on(self, **kwargs: Any) -> None:
+            if not await self._dispatch(True, kwargs):
+                await super().async_turn_on(**kwargs)
+
+        async def async_turn_off(self, **kwargs: Any) -> None:
+            if not await self._dispatch(False, kwargs):
+                await super().async_turn_off(**kwargs)
+
+    return RoutedLANLight
+
+
+_RoutedLANLightClass: type | None = None
+
+
+def _RoutedLANLight(hub: Any, config_entry: Any) -> Any:
+    global _RoutedLANLightClass
+    if _RoutedLANLightClass is None:
+        _RoutedLANLightClass = _routed_lan_light_class()
+    return _RoutedLANLightClass(hub, config_entry)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: ConfigEntry,
@@ -215,9 +357,14 @@ async def async_setup_entry(
         async_setup_cloud_platform("light", hass, config_entry, async_add_entities)
         return
     if "lan_ip" in config_entry.data:
-        from .lan_light import async_setup_entry as async_setup_lan_entry
+        from .lan_light import GoveeSegmentLight
 
-        await async_setup_lan_entry(hass, config_entry, async_add_entities)
+        hub = config_entry.runtime_data
+        entities: list[Any] = [_RoutedLANLight(hub, config_entry)]
+        entities.extend(
+            GoveeSegmentLight(hub, index) for index in range(hub.segment_count)
+        )
+        async_add_entities(entities)
         return
     async_add_entities(
         [
@@ -318,6 +465,22 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
                 if isinstance(err, CameraUnavailableError)
                 else "device_command_failed",
             ) from err
+
+    @property
+    def available(self) -> bool:
+        if super().available:
+            return True
+        registry = peek_registry(
+            getattr(self, "hass", None) or getattr(self.coordinator, "hass", None)
+        )
+        return bool(
+            registry is not None
+            and registry.cloud_route_usable(
+                DeviceIdentity(
+                    source="bluetooth", identifier=self.coordinator.address
+                )
+            )
+        )
 
     @property
     def is_on(self) -> bool:
@@ -947,12 +1110,40 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
                     build_color_temp(kwargs[ATTR_COLOR_TEMP_KELVIN], model, profile=profile), profile
                 )
 
-    async def async_turn_on(self, **kwargs: Any) -> None:
+    async def _async_turn_on_local(self, **kwargs: Any) -> None:
         if ATTR_RGB_COLOR in kwargs or ATTR_COLOR_TEMP_KELVIN in kwargs:
             async with self.coordinator.async_mask_transaction():
                 await self._async_prepare_turn_on(**kwargs)
         else:
             await self._async_prepare_turn_on(**kwargs)
+
+    async def _dispatch_light(self, power: bool, kwargs: dict[str, Any]) -> bool:
+        command = _light_command(power, kwargs)
+        adapter = local_adapter(
+            Route.BLUETOOTH,
+            lambda _command: (
+                self._async_turn_on_local(**kwargs)
+                if power
+                else self._async_turn_off_local(**kwargs)
+            ),
+            available=lambda: bool(self.coordinator.available),
+        )
+        try:
+            return await async_dispatch_local(
+                getattr(self, "hass", None)
+                or getattr(self.coordinator, "hass", None),
+                DeviceIdentity(
+                    source="bluetooth", identifier=self.coordinator.address
+                ),
+                command,
+                adapter,
+            )
+        except RouteCommandError as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        if not await self._dispatch_light(True, kwargs):
+            await self._async_turn_on_local(**kwargs)
 
     async def _async_prepare_turn_on(self, **kwargs: Any) -> None:
         active_workspace = self._matching_active_workspace()
@@ -1282,6 +1473,10 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
         self._notify_state_changed()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
+        if not await self._dispatch_light(False, kwargs):
+            await self._async_turn_off_local(**kwargs)
+
+    async def _async_turn_off_local(self, **kwargs: Any) -> None:
         clear_workspace = self._matching_active_workspace() is not None
         await self._async_supersede_preview()
         async with async_control_intent(

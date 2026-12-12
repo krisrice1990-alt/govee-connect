@@ -16,6 +16,56 @@ from .const import CONF_SUPPRESS_BASIC_SWITCH, ICE_MAKER_MODELS, PLUG_MODELS
 from .plug_protocol import build_night_light_write_frame, capability_for, plug_entity_keys
 from .const import DOMAIN
 from .entity import GoveeBLEEntity
+from .routing import (
+    CommandKind,
+    DeviceIdentity,
+    Operation,
+    Route,
+    RouteCommandError,
+    RoutedCommand,
+)
+from .unified_routing import async_dispatch_local, local_adapter, peek_registry
+
+
+def _identity(coordinator: Any) -> DeviceIdentity:
+    return DeviceIdentity(source="bluetooth", identifier=coordinator.address)
+
+
+def _cloud_available(entity: Any) -> bool:
+    registry = peek_registry(
+        getattr(entity, "hass", None) or getattr(entity.coordinator, "hass", None)
+    )
+    return bool(
+        registry is not None
+        and registry.cloud_route_usable(_identity(entity.coordinator))
+    )
+
+
+async def _dispatch(entity: Any, command: RoutedCommand, local_fn: Any) -> bool:
+    """Route via UnifiedDeviceRouter when merged/Cloud only.
+
+    Returns False when the caller should run its direct local path
+    (no merged cloud device, preference not Cloud only).
+    """
+    coordinator = entity.coordinator
+    adapter = local_adapter(
+        Route.BLUETOOTH,
+        lambda _command: local_fn(),
+        available=lambda: bool(
+            getattr(coordinator, "available", None)
+            if isinstance(getattr(coordinator, "available", None), bool)
+            else getattr(coordinator, "last_update_success", True)
+        ),
+    )
+    try:
+        return await async_dispatch_local(
+            getattr(entity, "hass", None) or getattr(coordinator, "hass", None),
+            _identity(coordinator),
+            command,
+            adapter,
+        )
+    except RouteCommandError as err:
+        raise HomeAssistantError(str(err)) from err
 
 PARALLEL_UPDATES = 0
 
@@ -67,6 +117,8 @@ async def async_setup_entry(
 
     add_qualified()
     entry.async_on_unload(entry.runtime_data.async_add_listener(add_qualified))
+    if entry.runtime_data.profile.supports_h60b0_native_frames:
+        async_add_entities([GoveeH60B0MusicSwitch(entry)])
 
 
 class GoveeBLEControlSwitch(GoveeBLEEntity, SwitchEntity):
@@ -89,7 +141,7 @@ class GoveeBLEControlSwitch(GoveeBLEEntity, SwitchEntity):
             if self._control == "low_blue_light"
             else self._control in self.coordinator.profile.boolean_controls
         )
-        return supported and super().available
+        return supported and (super().available or _cloud_available(self))
 
     @property
     def is_on(self) -> bool | None:
@@ -104,12 +156,23 @@ class GoveeBLEControlSwitch(GoveeBLEEntity, SwitchEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._set(False)
 
+    async def _set_local(self, enabled: bool) -> None:
+        if self._control == "low_blue_light":
+            await self.coordinator.async_set_low_blue_light(enabled=enabled)
+        else:
+            await self.coordinator.async_set_boolean_control(self._control, enabled)
+
     async def _set(self, enabled: bool) -> None:
+        command = RoutedCommand(
+            operation=Operation(f"switch_{self._control}", CommandKind.ABSOLUTE),
+            instance=self._control,
+            value=1 if enabled else 0,
+            confirmed_state={self._control: 1 if enabled else 0},
+        )
+        if await _dispatch(self, command, lambda: self._set_local(enabled)):
+            return
         try:
-            if self._control == "low_blue_light":
-                await self.coordinator.async_set_low_blue_light(enabled=enabled)
-            else:
-                await self.coordinator.async_set_boolean_control(self._control, enabled)
+            await self._set_local(enabled)
         except (BleakError, ValueError, TimeoutError) as error:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="device_command_failed") from error
 
@@ -129,14 +192,34 @@ class GoveeIceMakerSwitch(GoveeApplianceEntity, SwitchEntity):
         self._attr_device_info = coordinator.device_info
 
     @property
+    def available(self) -> bool:
+        return super().available or _cloud_available(self)
+
+    @property
     def is_on(self) -> bool | None:
         return self.coordinator.is_on
 
+    async def _set_power(self, enabled: bool) -> None:
+        # Turning an appliance on is a start: an uncertain outcome
+        # must never be resent via cloud.  Turning off is absolute.
+        command = RoutedCommand(
+            operation=Operation(
+                "appliance_power_on" if enabled else "appliance_power_off",
+                CommandKind.APPLIANCE_START if enabled else CommandKind.ABSOLUTE,
+            ),
+            power=enabled,
+            confirmed_state={"powerSwitch": 1 if enabled else 0},
+        )
+        if not await _dispatch(
+            self, command, lambda: self.coordinator.async_set_power(enabled)
+        ):
+            await self.coordinator.async_set_power(enabled)
+
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self.coordinator.async_set_power(True)
+        await self._set_power(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self.coordinator.async_set_power(False)
+        await self._set_power(False)
 
 
 class GoveePlugSwitch(GoveeApplianceEntity, SwitchEntity):
@@ -159,11 +242,32 @@ class GoveePlugSwitch(GoveeApplianceEntity, SwitchEntity):
             return states[self._outlet]
         return self.coordinator.is_on if self._outlet == 0 else None
 
+    @property
+    def available(self) -> bool:
+        return super().available or _cloud_available(self)
+
+    async def _set_power(self, enabled: bool) -> None:
+        command = RoutedCommand(
+            operation=Operation("plug_power", CommandKind.ABSOLUTE),
+            power=enabled if self._outlet == 0 else None,
+            instance=None if self._outlet == 0 else f"outlet_{self._outlet}",
+            value=1 if enabled else 0,
+            confirmed_state={"powerSwitch": 1 if enabled else 0}
+            if self._outlet == 0
+            else {},
+        )
+        if not await _dispatch(
+            self,
+            command,
+            lambda: self.coordinator.async_set_power(enabled, self._outlet),
+        ):
+            await self.coordinator.async_set_power(enabled, self._outlet)
+
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self.coordinator.async_set_power(True, self._outlet)
+        await self._set_power(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self.coordinator.async_set_power(False, self._outlet)
+        await self._set_power(False)
 
 
 class GoveePlugTotalSwitch(GoveeApplianceEntity, SwitchEntity):
@@ -191,13 +295,26 @@ class GoveePlugTotalSwitch(GoveeApplianceEntity, SwitchEntity):
             return None
         return all(states[: self._outlets])
 
-    async def async_turn_on(self, **kwargs: Any) -> None:
+    async def _set_all_local(self, enabled: bool) -> None:
         for outlet in range(self._outlets):
-            await self.coordinator.async_set_power(True, outlet)
+            await self.coordinator.async_set_power(enabled, outlet)
+
+    async def _set_all(self, enabled: bool) -> None:
+        command = RoutedCommand(
+            operation=Operation("plug_total_power", CommandKind.ABSOLUTE),
+            instance="plug_total",
+            value=1 if enabled else 0,
+        )
+        if not await _dispatch(
+            self, command, lambda: self._set_all_local(enabled)
+        ):
+            await self._set_all_local(enabled)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._set_all(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        for outlet in range(self._outlets):
-            await self.coordinator.async_set_power(False, outlet)
+        await self._set_all(False)
 
 
 class GoveePlugNightLightSwitch(GoveeApplianceEntity, SwitchEntity):
@@ -239,3 +356,58 @@ class GoveePlugNightLightSwitch(GoveeApplianceEntity, SwitchEntity):
             build_night_light_write_frame(self.coordinator.model, on)
         except ValueError as error:
             raise HomeAssistantError(str(error)) from error
+
+
+
+class GoveeH60B0MusicSwitch(GoveeBLEEntity, SwitchEntity):
+    """H60B0 music/mic mode (native frame, source-derived).
+
+    No readback layout is evidenced, so state is unknown until
+    set from here.  Routed like other BLE control switches when
+    the device is merged/Cloud only.
+    """
+
+    _attr_name = "Music mode"
+
+    def __init__(self, entry: GoveeBLEConfigEntry) -> None:
+        super().__init__(entry.runtime_data)
+        self._attr_unique_id = (
+            f"{self.coordinator.address.replace(':', '').lower()}"
+            "_h60b0_music_mode"
+        )
+        self._attr_device_info = self.coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        return (
+            self.coordinator.profile.supports_h60b0_native_frames
+            and (super().available or _cloud_available(self))
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.coordinator.h60b0_music_on
+
+    async def _set(self, enabled: bool) -> None:
+        command = RoutedCommand(
+            operation=Operation("h60b0_music", CommandKind.ABSOLUTE),
+            instance="h60b0_music",
+            value=1 if enabled else 0,
+        )
+        if await _dispatch(
+            self, command,
+            lambda: self.coordinator.async_set_h60b0_music(enabled),
+        ):
+            return
+        try:
+            await self.coordinator.async_set_h60b0_music(enabled)
+        except (BleakError, ValueError, TimeoutError) as error:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="device_command_failed") from error
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._set(False)

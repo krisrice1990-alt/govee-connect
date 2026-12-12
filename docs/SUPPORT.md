@@ -1,6 +1,6 @@
 # Govee Connect support matrix
 
-Version 0.4.0 beta. **Nothing in this matrix is claimed hardware-proven
+Version 0.5.0 beta. **Nothing in this matrix is claimed hardware-proven
 by this project yet.** "Listed" means the model or category appears in
 upstream catalogues, the Govee app, or protocol research. A row only
 becomes "hardware-proven" after it works on a real device in a real
@@ -10,22 +10,34 @@ Home Assistant, with the model, transport and date recorded.
 
 Local first, cloud second. Every device is labelled with how it
 connects: **Local — Bluetooth**, **Local — LAN (Wi-Fi)**, or
-**Cloud — Govee Developer API**. If a device can do both, local wins
-and the cloud copy is skipped, unless the user turns on cloud
-fallback in the cloud entry's options (then it is labelled
-**Cloud fallback**). The local/cloud split is reconciled
-continuously: adding a local device later makes its cloud copy
-yield (its entities become unavailable), removing the local device
-or enabling fallback brings the cloud copy back, and devices newly
-added to the Govee account are discovered on a periodic refresh
-(about every 15 minutes) — no reload needed. **Cloud fallback is
-not automatic command failover**: it is a separately labelled cloud
-entity, and commands go to whichever entity is targeted. Connection
-preference (Automatic / Local only / Cloud only) is in the cloud
-entry options; Local only refuses cloud device-control commands
-(read-only polling for cloud-only devices continues if a cloud entry
-exists) and is not a blanket no-internet guarantee — scene-library
-downloads are a separate dependency (see ROUTING.md). Diagnostics
+**Cloud — Govee Developer API**. A device verified as the same
+physical device locally and in the cloud (LAN device-id match, or
+a user-confirmed Bluetooth link; look-alikes never merge) is
+merged into one entity set, and commands route per that device's
+own connection preference — **Automatic** (prefer local; cloud
+backup only with cloud fallback on), **Local only** (never send
+cloud commands to that device), or **Cloud only** (that device
+only; others keep their own setting) — set per device in the
+cloud entry's options or on a local entry's own options. An
+unmerged look-alike keeps the older behaviour: local wins and the
+cloud copy is skipped, unless cloud fallback is on, in which case
+it gets a separately labelled **Cloud fallback** entity. The
+split is reconciled continuously: adding a local device later
+merges/yields its cloud copy, removing it brings the cloud
+entities back with the same IDs, and devices newly added to the
+Govee account are discovered on a periodic refresh (about every
+15 minutes) — no reload needed. Uncertain command outcomes are
+never blindly resent through another transport. Local only
+refuses cloud device-control commands (read-only polling for
+cloud-only devices continues if a cloud entry exists) and is not
+a blanket no-internet guarantee. The LAN scene
+library is **cache-only by default**: startup and local control never
+download anything. Scenes are downloaded only when the user checks
+"Download/refresh scene library now" in the LAN device's options and
+saves (one-shot, uses the internet once); they are then cached and
+work offline. With no cache, basic LAN control still works and
+scenes are simply unavailable; a failed refresh keeps the previous
+cache (see ROUTING.md). Diagnostics
 report preference, active route and fallback reason. Cloud is
 never silent and never uses a Govee
 account password — only an optional Developer API key.
@@ -37,8 +49,8 @@ account password — only an optional Developer API key.
 | Wi-Fi lights with LAN Control | LAN whole-light; scenes/segments/music per model where listed | Full capability set where reported | Listed upstream, not proven here |
 | Wi-Fi lights without LAN | Matter via Home Assistant's Matter integration (basic), Bluetooth where listed | Full capability set where reported | Listed, not proven here |
 | Bluetooth-only lights | Bluetooth, model by model where listed | Not in cloud API | Listed/protocol-derived, not proven here |
-| Bluetooth sensors/buttons (thermo/hygro, motion, presence, window, vibration, pressure, buttons, meat probes, CO2/AQI) | Passive Bluetooth advertisements where listed, incl. APK-derived H5053/H5111/H5171/H5220 climate; H5107/H5109/H5310/H5127 coordinator/entity wiring done; pool/status/warning/presence-extra frames need a GATT/IoT transport caller (ingest tested, transport not invented). H5129 listed as climate from reference only — APK says Outdoor Motion Sensor, layout unresolved, needs capture (see inventory 1.6) | Gateway/Wi-Fi models only where reported | Source-derived/listed, not proven here |
-| Smart plugs | Bluetooth switch H5080/H5082/H5083/H5086/H5089 + H5160/H5161 three-outlet strips (wired 0.4.0, three outlet entities); plug control now waits for confirmed B2 authentication, auth resets every reconnect, credential frames redacted from logs and token persisted in config entry (PAIRING.md) (APK layouts, secret-key handshake); H5086 electric reading (power/voltage/current/energy, units source-derived); H5085 wired over Bluetooth and labelled Matter-preferred (app version-gated intercept); H5089 night-light entity present but unavailable — payload untraced, never guessed; H5081 unsupported locally (no BLE evidence) | On/off and reported properties | Source-derived, not proven here |
+| Bluetooth sensors/buttons (thermo/hygro, motion, presence, window, vibration, pressure, buttons, meat probes, CO2/AQI) | Passive Bluetooth advertisements where listed, incl. APK-derived H5053/H5111/H5171/H5220 climate; H5107 advertisement sub-sensor slots and H5127 occupancy/motion wired live; H5107 status/warning and H5109/H5310 pool frames are gateway-BLE frames in the 7.6.21 app (read during sub-device binding through an H5042/H5043/H5044 gateway) — parsers/ingest tested, but no gateway entry or direct-sensor GATT caller exists here, so they are not live (transport not invented, no cloud substitution); H5127 presence extras are IoT/source-only in available evidence. H5129 climate entities are labelled "(unverified)" diagnostic from reference only — APK says Outdoor Motion Sensor, motion layout unresolved, needs capture (see inventory 1.6) | Gateway/Wi-Fi models only where reported | Source-derived/listed, not proven here |
+| Smart plugs | Bluetooth switch H5080/H5082/H5083/H5086/H5089 + H5160/H5161 three-outlet strips (wired 0.4.0, three outlet entities) — **H5160/H5161 are source-derived and hardware-unproven**: discovery/model identification, pairing/token acquisition, B2 auth, each outlet on/off, readback bitfield, ack behaviour, reconnect/re-auth, Bluetooth-proxy path and app-control loss after pairing all still need a real strip (exact checks in [HARDWARE-TEST.md](HARDWARE-TEST.md)); plug control waits for confirmed B2 authentication, auth resets every reconnect, credential frames redacted from logs and token persisted in config entry (PAIRING.md) (APK layouts, secret-key handshake); switch writes are confirmed by ack/readback — unconfirmed writes surface an error and state goes unknown rather than falsely optimistic; a missing/refused/rejected pairing credential raises a Repairs prompt with plain instructions and clears after successful authentication; H5083 encrypted BLE session wired 0.5.0 (community port, H5083 only; handshake before B1/B2, pairing retry ~1 s, session key invalidated on disconnect — hardware-unproven here); H5086 electric reading (power/voltage/current/energy/power factor; ee19 notifications decode encrypted or plaintext, units source-derived); plug advertisement on/off state seeds passive state for H5080/H5082/H5083/H5086 while disconnected (H5082 recorded in upstream left/right order, not folded into outlet state); H5085 wired over Bluetooth and labelled Matter-preferred (app version-gated intercept); H5089 night-light entity present but unavailable — payload untraced, never guessed; H5081 unsupported locally (no BLE evidence) | On/off and reported properties | Source-derived, not proven here |
 | Fans, heaters, purifiers, humidifiers, dehumidifiers | Bluetooth power wired; mode/gear/temperature/humidity/timer/lock layouts implemented in shared family protocol for 54/57 appliance models (mode-control entities wired 0.3.1, gated variants refuse rather than guess); H7106/H7112/H7149 insufficient beyond power | Capability-based control where reported | Source-derived, not proven here |
 | Kettles, ice makers, diffusers | Bluetooth power/temperature on some listed models | Capability-based where reported; ice-maker capability dump still needed | Listed, not proven here |
 | Thermometers/hygrometers (Wi-Fi/gateway), pool thermometer | Bluetooth models listed | Where reported by the API | Listed, not proven here |
@@ -70,12 +82,15 @@ account password — only an optional Developer API key.
 Report the exact model, transport label, Home Assistant version, what
 worked and what failed, plus debug logs / diagnostics (identifiers and
 the API key are redacted). The matrix is updated from real-device
-reports only.
+reports only. Owners with real hardware: follow
+[HARDWARE-TEST.md](HARDWARE-TEST.md) — plain step-by-step checks for
+plugs, H5160/H5161 strips, LAN scenes, BLE sensors, proxy and
+reconnect, with a recording table.
 
-## Source-derived vs physically tested (0.4.0)
+## Source-derived vs physically tested (0.5.0)
 
 Full per-family evidence: [LOCAL-SUPPORT-INVENTORY.md](LOCAL-SUPPORT-INVENTORY.md).
-Layouts added in 0.3.0-0.4.0 are **source-derived** from Govee Home decompiled
+Layouts added in 0.3.0-0.5.0 are **source-derived** from Govee Home decompiled
 serializers/parsers (7.6.21 reference archive hash-verified 2026-12-12;
 per-family states in [EVIDENCE-LEDGER.md](EVIDENCE-LEDGER.md), sources in
 [SOURCE-INVENTORY.md](SOURCE-INVENTORY.md)) with exact packet fixtures in

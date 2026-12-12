@@ -116,7 +116,7 @@
           "transport": "Connection type"
         },
         "data_description": {
-          "transport": "Local devices are labelled Local. Cloud devices are labelled Cloud. If a device can do both, local wins and the cloud copy is skipped unless you turn on cloud fallback."
+          "transport": "Local devices are labelled Local. Cloud devices are labelled Cloud. If a device is verified as the same physical device on both, it is merged into one entity set and local wins; cloud backup for a merged device needs cloud fallback on."
         }
       },
       "manual_ble": {
@@ -165,7 +165,7 @@
       },
       "cloud": {
         "title": "Govee cloud (API key)",
-        "description": "Only for devices with no local path. Paste a Govee Developer API key from the Govee Home app (About \u2192 Apply for API Key). Never enter your Govee account password here \u2014 it is not asked for and not used. Warning: asking Govee for a new API key cancels older keys. Devices already set up locally will be skipped (local wins) unless cloud fallback is on.",
+        "description": "Only for devices with no local path. Paste a Govee Developer API key from the Govee Home app (About \u2192 Apply for API Key). Never enter your Govee account password here \u2014 it is not asked for and not used. Warning: asking Govee for a new API key cancels older keys. A device verified as the same physical device locally and in the cloud is merged into one entity set (local wins); cloud backup for it needs cloud fallback on.",
         "data": {
           "api_key": "Govee Developer API key",
           "connection_preference": "Connection preference",
@@ -174,7 +174,7 @@
         "data_description": {
           "api_key": "Stored only in this Home Assistant config entry and hidden in diagnostics.",
           "connection_preference": "Automatic (recommended) prefers a healthy local route and permits cloud backup only when it is configured and enabled. Local only never sends cloud device-control commands (separate optional downloads such as scene libraries are not device control). Cloud only uses cloud control explicitly.",
-          "cloud_fallback": "Off by default. When on, cloud copies of local devices are also added and labelled Cloud fallback. Never silent."
+          "cloud_fallback": "Off by default. When on, a device verified as the same physical device locally and in the cloud is merged into one entity set and the cloud route may act as backup under Automatic; an unmerged look-alike instead gets a separately labelled Cloud fallback entity. Local still wins by default; never silent."
         }
       },
       "reauth_confirm": {
@@ -183,6 +183,10 @@
         "data": {
           "api_key": "Govee Developer API key"
         }
+      },
+      "reauth_plug_confirm": {
+        "title": "Re-pair Govee {model} plug",
+        "description": "This discards the stored pairing credential and pairs the plug with Home Assistant again on the next connection. Close the Govee app first, and press the plug's button if it flashes or pairing does not complete. Warning: each pairing can issue a new key, so the Govee app may lose Bluetooth control of this plug (verified on H5083; may apply to other plug models). Only continue if you accept that trade-off for this plug."
       },
       "matter": {
         "title": "Matter devices",
@@ -201,7 +205,8 @@
       "invalid_api_key": "That API key was rejected by Govee. Check the key, or ask Govee for a new one (a new key cancels older keys).",
       "cannot_connect_cloud": "Could not reach Govee cloud. Check internet access and try again.",
       "rate_limited": "Govee cloud rate limit reached. Wait a few minutes and try again.",
-      "matter_duplicate": "This device is already in Home Assistant through Matter."
+      "matter_duplicate": "This device is already in Home Assistant through Matter.",
+      "scene_download_failed": "Could not download the scene library. Check internet access and try again. Local control and any previously downloaded scenes still work."
     },
     "abort": {
       "already_configured": "Device is already configured",
@@ -255,6 +260,10 @@
     "unsupported_model": {
       "title": "Unsupported Govee model",
       "description": "This config entry identifies model \"{model}\", which this integration cannot safely control. Reconfigure the device with a supported model."
+    },
+    "plug_pairing_required": {
+      "title": "Govee {model} plug needs pairing",
+      "description": "Local Bluetooth control of this plug is not paired: {reason}. Close the Govee app (it can hold the plug's only Bluetooth connection), make sure the plug is powered and in range, press its button if it flashes, then turn the switch on or off in Home Assistant to retry. If the credential was rotated by pairing in the Govee app, re-pair deliberately: start reauthentication for this device if Home Assistant offers it, or remove and re-add the plug, accepting that the Govee app may then lose Bluetooth control of it. This message clears itself after a successful pairing/authentication. The credential is never shown here or in logs."
     }
   },
   "services": {
@@ -368,7 +377,10 @@
           "fade_on": "Power-on fade-in",
           "fade_off": "Power-off fade-to-black",
           "cloud_fallback": "Cloud fallback for local devices",
-          "connection_preference": "Connection preference"
+          "connection_preference": "Connection preference",
+          "device_connection_preferences": "Per-device connection preference",
+          "verified_device_links": "Verified local link",
+          "download_scene_library": "Download/refresh scene library now"
         },
         "data_description": {
           "connection_mode": "Release disconnects after use so the Govee app can connect. Hold keeps the BLE connection open and may prevent the app from connecting.",
@@ -377,8 +389,11 @@
           "fade": "Crossfade duration for an ordinary colour or colour-temperature change while the light is already on.",
           "fade_on": "Ramp-up duration when the light turns on, fading in from black.",
           "fade_off": "Fade-to-black duration before the light powers off.",
-          "cloud_fallback": "Off by default. When on, cloud copies of local devices are added and labelled Cloud fallback. Local still wins by default; this is never silent.",
-          "connection_preference": "Automatic (recommended) prefers a healthy local route and permits cloud backup only when it is configured and enabled. Local only never sends cloud device-control commands (separate optional downloads such as scene libraries are not device control). Cloud only uses cloud control explicitly."
+          "cloud_fallback": "Off by default. When on, a device verified as the same physical device locally and in the cloud is merged into one entity set and the cloud route may act as backup under Automatic; an unmerged look-alike instead gets a separately labelled Cloud fallback entity. Local still wins by default; never silent.",
+          "connection_preference": "Automatic (recommended) prefers a healthy local route and permits cloud backup only when it is configured and enabled. Local only never sends cloud device-control commands (separate optional downloads such as scene libraries are not device control). Cloud only uses cloud control explicitly.",
+          "device_connection_preferences": "One field per cloud device below, labelled with the device name and model. Automatic prefers local for that device, with cloud backup only if cloud fallback is enabled. Local only never sends cloud commands to that device. Cloud only uses cloud control for that device only; every other device keeps its own setting. Devices left on the default inherit the connection preference above.",
+          "verified_device_links": "One field per cloud device that is not already merged, labelled with the device name and model. Choose a local device only if it is the same physical device; that verified link merges them into one entity set. Look-alike names or models are never merged on their own. Leave as No link to keep them separate.",
+          "download_scene_library": "Off by default and one-shot: check this and save to download the LAN scene library from Govee once (uses the internet). Scenes are then cached and work offline. Leave it unchecked for no download at all; local on/off, brightness and colour work without the library, scenes are simply unavailable until it is downloaded."
         }
       }
     }

@@ -4,6 +4,7 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from .community_ports_protocol import build_h60b0_ct_frame, parse_h60b0_ct_frame
 from .const import WHOLE_BULB_GRAMMARS, ModelProfile, get_profile
 from .generated_protocol_adapter import build_colour_temperature, build_segment_colour, parse_command, table_kelvin_rgb
 from .generated_protocol_adapter import (
@@ -150,6 +151,9 @@ def build_color_temp(kelvin: int, model: str = "H617A", *, profile: ModelProfile
     if not profile.supports_color_temperature:
         raise ValueError(f"{profile.name} does not support colour temperature")
     value = normalize_kelvin(kelvin, profile)
+    if profile.supports_h60b0_native_frames:
+        # H60B0 native CT frame; no companion RGB on the wire.
+        return build_h60b0_ct_frame(value)
     return build_colour_temperature(
         value, kelvin_companion_rgb(value, profile), profile.whole_device_mask, model, profile=profile
     )
@@ -204,6 +208,15 @@ def parse_static_write(
 ) -> ParsedStaticWrite | None:
     """Convert a generated static command into optimistic semantic state."""
     profile = profile or get_profile(model)
+    if profile.supports_h60b0_native_frames:
+        kelvin = parse_h60b0_ct_frame(packet)
+        if kelvin is not None:
+            return ParsedStaticWrite(
+                operation=0x05,
+                segment_mask=None,
+                whole_device_mask=profile.whole_device_mask,
+                kelvin=kelvin,
+            )
     if profile.command_grammar == "H6179":
         command = parse_h6179_command(packet)
         if command is None or command.operation != "mode" or command.values.get("mode") != "static":

@@ -29,6 +29,15 @@ is a hardware claim -- no plug was tested against this code):
   EncryptWriter/AES/RC4 reference under ``com/govee/h5080`` or
   ``com/govee/h5086``; frames are plain XOR-checksummed.  The only
   gate is the 8-byte secret-key ("auth token") handshake below.
+  UPDATE (0.5.0, docs/SOURCE-INVENTORY.md): community
+  hardware-used code contradicts this for H5083 specifically --
+  every H5083 frame is V1-encrypted after an ``e7`` handshake --
+  and some H5086 firmware encrypts its ``ee19`` electric
+  notification.  Those two paths live in
+  ``community_ports_protocol`` and are wired in the appliance
+  coordinator gated to exactly H5083 / H5086; every other plug
+  model keeps the plaintext behaviour above.  The APK re-trace
+  that would settle the disagreement has not been done.
 """
 
 from __future__ import annotations
@@ -678,8 +687,14 @@ def parse_switch_frame(
 # (h5086/ble/controller/DeviceElectricController$Companion.smali d();
 # field order runtime/electricUse/volts/amps/activePower from
 # h5086/network/entity/ElectricData.smali constructor (IFFFF).)
-# There is NO power-factor field in this layout and no powerFactor
-# reference in the h5086 package; PF below is derived P/(V*A) only.
+# The APK layout above names no power-factor field, but the
+# community ee19 decoder (community_ports_protocol, captured
+# packets) shows a PF percent byte at frame[15] (payload[13]) on
+# both encrypted and plaintext notifications.  PF is therefore
+# surfaced only from that decoder (power_factor_pct below);
+# parse_electric_payload leaves it None rather than claiming the
+# byte for the AA 19 read reply, where it is not separately
+# evidenced.  derived_power_factor remains P/(V*A).
 # --------------------------------------------------------------------------
 
 @dataclass(frozen=True, slots=True)
@@ -690,6 +705,9 @@ class ElectricReading:
     voltage_v: float
     current_a: float
     power_w: float
+    # Wire PF percent from the ee19 notification decoder only;
+    # None when the reading came from the AA 19 read reply.
+    power_factor_pct: int | None = None
 
     @property
     def derived_power_factor(self) -> float | None:

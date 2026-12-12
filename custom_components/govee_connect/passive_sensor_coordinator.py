@@ -12,7 +12,14 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import DOMAIN
-from .sensor_family_protocol import FAMILY_SENSOR_MODELS, FamilySensorState, FamilySensorTracker
+from .sensor_family_protocol import (
+    FAMILY_SENSOR_MODELS,
+    FamilySensorState,
+    FamilySensorTracker,
+    SourceOnlyBoundary,
+    require_live_acquisition,
+    source_only_boundary,
+)
 from .sensor_protocol import ClimateAdvertisement, DualProbeAdvertisement, EncryptedEventAdvertisement, EnvironmentAdvertisement, MultiSensorAdvertisement, PresenceAdvertisement, ProbeAdvertisement, SixProbeAdvertisement, merge_probe_advertisements, parse_passive_sensor_advertisement, scanning_mode_for_model
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,10 +43,15 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
 
     H5107 (two-slot advertisement) and H5127 (occupancy/motion
     advertisement) are decoded straight from advertisements into merged
-    ``FamilySensorState``.  Frames whose transport the evidence places on
-    GATT/IoT -- H5107 status/warning, H5109/H5310 pool, H5127 status --
-    enter through the ``ingest_*`` methods below taking the exact frames;
-    no transport is invented here and nothing uses the cloud.
+    ``FamilySensorState``.  H5107 status/warning and H5109/H5310 pool
+    frames are elicited in the app only over BLE to a gateway
+    (H5042/H5043) during sub-device binding, and H5127 status frames
+    only over IoT in the available evidence; this integration has no
+    gateway entry and no evidenced direct-sensor GATT caller, so those
+    frames enter through the ``ingest_*`` methods below taking the
+    exact frames.  No transport is invented here, nothing uses the
+    cloud, and ``request_live_acquisition`` refuses with the exact
+    missing evidence (sensor_family_protocol.SOURCE_ONLY_BOUNDARIES).
     """
 
     def __init__(self, hass, address: str, model: str) -> None:
@@ -80,7 +92,34 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
         reading = self._parse(info)
         return self._merge_reading(reading) if reading is not None else self.data
 
-    # -- exact-frame ingest (GATT/IoT frames; see class docstring) --------
+    # -- source-only boundary (see class docstring) ---------------------
+    _SOURCE_ONLY_FEATURES = {
+        "H5107": "status_warning",
+        "H5109": "pool",
+        "H5310": "pool",
+        "H5127": "presence_extras",
+        "H5129": "motion",
+    }
+
+    @property
+    def source_only_boundary(self) -> SourceOnlyBoundary | None:
+        """Why this model's extra frames have no live local caller."""
+        feature = self._SOURCE_ONLY_FEATURES.get(self.model)
+        return source_only_boundary(self.model, feature) if feature else None
+
+    def request_live_acquisition(self) -> None:
+        """Refuse live acquisition of source-only frames, honestly.
+
+        Raises SourceOnlyAcquisitionError naming what is evidenced,
+        what is missing and what capture would settle it.  This is a
+        guard, not a stub: no GATT connection is opened and no cloud
+        value is substituted.
+        """
+        feature = self._SOURCE_ONLY_FEATURES.get(self.model)
+        if feature is not None:
+            require_live_acquisition(self.model, feature)
+
+    # -- exact-frame ingest (gateway/IoT frames; see class docstring) --
     def _publish_family(self, state: FamilySensorState | None) -> bool:
         if state is None:
             return False

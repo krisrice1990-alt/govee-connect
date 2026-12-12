@@ -25,6 +25,9 @@ equivalence is inferred from a model name alone.  Until an exact,
 SKU-specific serializer layout plus a fixture exists, the honest local
 verdict for those gaps is ``insufficient_evidence`` and callers must not
 send invented frames.  ``require_implementable`` enforces that.
+This verdict table is intentionally not imported by production
+code (the live profiles live in ``const.py``); it is the evidence
+record exercised by tests.
 """
 
 from __future__ import annotations

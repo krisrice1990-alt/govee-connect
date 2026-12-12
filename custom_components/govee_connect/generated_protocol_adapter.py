@@ -9,6 +9,7 @@ from typing import Any
 
 from kaitaistruct import KaitaiStream, KaitaiStructError
 
+from .community_ports_protocol import is_h60b0_native_frame
 from .const import WHOLE_BULB_GRAMMARS, ModelProfile, ReadDomain, get_profile
 from .music_protocol import music_slug_for
 from .music_semantics import music_variant
@@ -266,6 +267,12 @@ def require_profile_packet(frame: bytes, profile: ModelProfile) -> None:
     """Revalidate operation capabilities and geometry at each physical attempt."""
     from .light_commands import parse_static_write
     from .low_blue_light import parse_setting, require_low_blue_light
+
+    if profile.supports_h60b0_native_frames and is_h60b0_native_frame(frame):
+        # Exact H60B0 ripple/CT/music shapes only (zero pad + XOR
+        # verified in is_h60b0_native_frame); no other native
+        # frame is authorised by this gate.
+        return
 
     if parse_setting(frame, profile, "envelope").parsed is not None:
         require_low_blue_light(profile)

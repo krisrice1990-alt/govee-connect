@@ -1,125 +1,185 @@
 # Connection routing: Automatic / Local only / Cloud only
 
-Govee Connect prefers local control. Cloud is optional: local setup and
+Version 0.5.0. Govee Connect prefers local control. Cloud is optional: local setup and
 control never require an API key, and configuring cloud never silently
 turns it into the command path.
 
-## The three preferences
+## One verified device, one entity set
 
-Set on the cloud entry (Settings → Devices & services → Govee Connect
-cloud → Configure), and chosen during cloud setup. Stored in the entry
-options as `connection_preference`. Entries created before this option
-existed have no stored value and default to **Automatic**; no entity or
-device unique IDs change in that migration.
+When a cloud account device is **verified-identical** to a local
+device, there is one device and one set of entities (the local set;
+existing entity/device unique IDs do not change). The cloud copy's
+entities are suppressed, and commands from the single entity route
+through `UnifiedDeviceRouter` (`routing.py`, wired in
+`unified_routing.py`) to the local adapter (LAN or Bluetooth) or the
+cloud adapter, per operation and per that device's connection
+preference. If a device later stops being merged (local entry
+removed, link removed), its cloud entities become available again with
+the same unique IDs as before.
+
+Identity is verified only (`routing.same_device`):
+
+- A LAN entry stores the Govee device id the device itself reported in
+  its LAN scan response. That is the same identifier namespace as the
+  cloud account's device id, so a match is a verified identity and
+  merges automatically.
+- A Bluetooth entry's id is a BLE MAC, which is **not** proven
+  interchangeable with a cloud/LAN id. Look-alike ids never merge, and
+  matching model/SKU or name never merges. A Bluetooth device merges
+  only when the user confirms the link in the cloud entry options
+  ("Same physical device as: …"), which is stored as an explicit
+  verified mapping.
+- An unmerged look-alike duplicate keeps the previous behaviour:
+  local wins and the cloud copy is skipped, unless cloud fallback is
+  enabled for that device, in which case a separately labelled
+  "Cloud fallback" entity is created as an explicit target. That
+  labelled entity is not automatic failover; automatic failover is
+  the merged single-entity path above.
+
+Cloud-only devices keep their cloud entities and IDs unchanged.
+Local-only devices keep their local entities and direct local command
+path unchanged.
+
+## The three preferences (per device)
+
+Each device has its own connection preference: **Automatic**,
+**Local only**, or **Cloud only**. Set it per device in the cloud
+entry options (Settings → Devices & services → Govee Connect cloud →
+Configure: one preference field per account device, plus the verified
+link picker), or on a local entry's own options. A device with no
+explicit per-device setting inherits the cloud entry's global
+preference — which is what entries created before per-device settings
+already store, so migration is automatic and changes no IDs. Entries
+with nothing stored default to **Automatic**.
 
 - **Automatic (recommended)** — prefer a proven healthy local route
-  (LAN, then Bluetooth, per operation/capability). Configured cloud may
-  act as backup only when the user has also enabled cloud fallback;
-  having an API key alone does not enable cloud commands as backup.
-- **Local only** — cloud device-control commands are prohibited. The
-  cloud coordinator refuses control commands with a clear error and
-  does not create cloud copies of local devices. Cloud state polling
-  for cloud-only devices, if a cloud entry exists, is read-only and is
-  not device control; remove the cloud entry to stop it entirely.
-- **Cloud only** — cloud control is used explicitly, for cloud-only
-  devices or troubleshooting. Local-wins de-duplication does not hide
-  cloud devices in this mode. If cloud is not configured, commands
-  fail with that reason instead of silently using another route.
+  (LAN, then Bluetooth, per operation/capability). For a merged
+  device, cloud may act as backup only when the user has also enabled
+  cloud fallback; having an API key alone does not enable cloud
+  commands as backup, and a capability no local path supports uses
+  cloud only under the same opt-in.
+- **Local only** — for that device, cloud device-control commands are
+  prohibited and are never sent, including as fallback. A merged
+  Local only device is not cloud-polled either; local state is
+  authoritative. A cloud-*only* device under Local only still polls
+  read-only so its entity can show state, but control is refused with
+  a clear error; remove the cloud entry to stop all cloud traffic.
+- **Cloud only** — cloud control for **that device only**; every other
+  device keeps its own setting. Local is never used as a silent
+  fallback for that device: if cloud is not configured or unusable,
+  the command fails with that reason. The single (local) entity set
+  remains; its commands go via cloud.
 
 **Local only is not a blanket "no internet" guarantee.** It prohibits
-cloud *device-control commands*. Separate optional downloads (for
-example scene/catalogue libraries fetched when uncached) are not
-device control and are documented separately where they occur; they
-must be exposed and disable-able on their own, not hidden behind this
-preference.
+cloud *device-control commands* (and, for merged devices, cloud state
+polling). Separate optional downloads (for example scene/catalogue
+libraries fetched when uncached) are not device control and are
+documented separately where they occur; they must be exposed and
+disable-able on their own, not hidden behind this preference.
 
 ## Route selection, hysteresis, backoff
 
-`custom_components/govee_connect/routing.py` is the pure routing core:
+`custom_components/govee_connect/routing.py` is the pure routing core;
+`unified_routing.py` is the live registry/adapters and
+`cloud_coordinator.py` owns merge partition, per-device preference
+resolution and the cloud adapter. Entity command paths (BLE light,
+LAN light, switches, appliance controls, cloud entities) dispatch
+through the router whenever a device is merged or set to Cloud only;
+otherwise the existing direct local path runs unchanged.
 
 - Routes are chosen **per operation/capability**, not per SKU. A route
   counts only when it is available, supports that operation, and is
-  not in failure backoff. LAN may serve ordinary light commands while
-  Bluetooth supplies an extra, and a capability no local path supports
-  may use cloud when the preference permits it — labelled as such.
+  not in failure backoff.
 - A failing route backs off exponentially (capped) before retry; a
   working route is kept for a short minimum dwell instead of flapping
   the moment a preferred route reappears. A failed current route loses
   dwell protection immediately.
+- A merged entity stays available when local is down but an enabled
+  cloud route can take the command (Automatic with cloud fallback
+  enabled, or Cloud only). Local only never makes an entity available
+  via cloud.
 - Every decision carries a human reason (e.g. `LAN`,
-  `Cloud backup: LAN unavailable`, `Local only: cloud device control
-  is prohibited`). Diagnostics report `connection_preference`,
-  `active_route`, `route_reason` and `fallback_reason` for every
-  entry, with no device ids or secrets.
+  `Cloud backup: Bluetooth attempt outcome was rejected`,
+  `Local only: cloud device control is prohibited`). Diagnostics
+  report the live `connection_preference`, `active_route`,
+  `route_reason`, `fallback_reason`, last outcome/attempts, route
+  availability and state provenance per device, with no device ids or
+  secrets.
 
 ## Backup safety: uncertain outcomes are never blindly resent
 
 A timeout can mean the command was applied and only the reply was
-lost. Outcomes are classified as **definitely-not-sent**, **rejected**,
-**confirmed-applied**, or **uncertain**.
+lost. Production adapters classify every attempt as
+**definitely-not-sent** (validation/gated-feature/auth refusals before
+dispatch, Local only refusal), **rejected** (cloud auth/rate-limit/
+HTTP rejection), **confirmed-applied** (transport accepted the
+command), or **uncertain** (timeout/link failure after possible
+dispatch, cloud network failure).
 
 - Definitely-not-sent and rejected commands may be tried via another
-  transport.
+  transport, still under the device's preference (Local only never
+  falls back to cloud; Cloud only never falls back to local).
 - Confirmed-applied commands are never resent.
 - Uncertain **non-idempotent** commands — appliance start, heating,
-  timer, toggle, relative adjustment — must **not** be blindly resent
-  through another transport. Reconcile by state readback first.
-- Uncertain **idempotent absolute** commands (set power on, set
-  brightness to 50) may be retried, because applying them twice has
-  the same result as once.
+  timer, toggle, relative adjustment — are **never** resent through
+  another transport. The error surfaces and state must be reconciled
+  by readback. Appliance power-on/mode, heating setpoints and
+  timer/delay/keep-warm controls are classified accordingly in the
+  entity command paths.
+- Uncertain **idempotent absolute** commands (set power off, set
+  brightness to 50) may be retried via the other transport, because
+  applying them twice has the same result as once.
 - A non-idempotent command kind cannot be declared idempotent in code;
   that declaration is exactly how an unsafe resend would sneak in.
-- Optimistic state is recorded as unconfirmed provenance only; it
-  never masks a failure as confirmed state.
+- Optimistic/cloud-accepted state is recorded as unconfirmed
+  provenance only; it never masks a failure as confirmed state.
 
 ## State freshness and provenance
 
 State observations carry source, timestamp and confirmed/unconfirmed
-provenance, and are merged per key. A stale cloud poll never
-overwrites a newer confirmed local result; equal-age data does not
-flap, and confirmed beats unconfirmed at equal age. The cloud
-coordinator merges polls this way and exposes
-`async_note_confirmed_state(...)` so local lanes can record confirmed
-results that later cloud polls cannot undo.
-
-## Device identity
-
-Devices are treated as the same physical device only when identifiers
-are genuinely linked: same source + same identifier, a matching
-verified identifier, or an explicit verified mapping
-(`routing.same_device`). A BLE MAC, a LAN device id and a cloud id are
-**not** assumed interchangeable because the strings look alike, and
-matching model/SKU or name never merges devices.
+provenance, merged per key in the device's router. A confirmed local
+result is recorded when a routed local command succeeds. Cloud polls
+are stamped at request time and merged through the same store, and an
+unconfirmed poll inside the confirmed-state protection window (120 s)
+never overwrites a confirmed local value — so a delayed cloud poll
+carrying the pre-command value cannot undo a newer confirmed local
+result. After the window a newer poll wins again, so genuine external
+changes are not masked forever. Equal-age data does not flap, and
+confirmed beats unconfirmed at equal age.
 
 ## What is implemented vs labelled remainder
 
-Implemented and tested (`tests/test_routing.py`):
+Implemented and tested (`tests/test_routing.py`,
+`tests/test_unified_routing.py`, using production coordinators,
+entities and adapters with fake transports):
 
-- Preference enum, parsing/migration default, per-operation route
-  selection with reasons, hysteresis/backoff selector.
-- Command outcome classification and the safe-fallback rule above.
-- State freshness/provenance merge; cloud polls merge through it.
-- Verified-identity mapping helper and its tests.
-- Options/config-flow choice stored in entry options (default
-  Automatic); cloud coordinator enforces Local only (control refused),
-  Cloud only (cloud devices not hidden by local-wins), and Automatic
-  (previous local-wins + opt-in labelled fallback behaviour).
-- Diagnostics report preference, active route and route/fallback
-  reason on cloud, LAN and Bluetooth entries.
+- Unified single-entity routing for verified-identical devices:
+  cloud entities suppressed/merged into the local entity set,
+  commands routed per operation via `RouteSelector`, existing
+  entity/device unique IDs preserved across merge/unmerge, cloud-only
+  and local-only devices unchanged.
+- Per-device Automatic/Local only/Cloud only preferences (cloud-entry
+  device picker + local-entry options), migrating the existing
+  per-cloud-entry preference as the per-device default; Local only
+  sends zero cloud commands (and merged devices are not cloud-polled),
+  Cloud only sends zero local commands and affects only that device.
+- Safe fallback in the real command path: all four outcomes
+  classified by production adapters, uncertain unsafe commands never
+  double-execute, idempotent commands may fall back, hysteresis and
+  exponential backoff retained.
+- End-to-end state provenance: stale cloud polls do not overwrite
+  newer confirmed local results through the production coordinator;
+  availability, active route and fallback reason in diagnostics come
+  from the live router.
+- Verified identity only: LAN device-id merge, user-confirmed
+  Bluetooth link merge, look-alikes and SKU/name matches never merge.
 
 Labelled remainder — **not** implemented yet, and not claimed:
 
-- **Unified single-entity failover.** Today local and cloud devices
-  are still separate entries/entities; a labelled cloud fallback
-  entity is an explicit target, not automatic command failover from a
-  local entity. Wiring `RouteSelector` into one entity per verified
-  device (preserving existing unique IDs) is the remaining
-  architecture step.
-- **Live entity merging across entries.** The identity helper decides
-  sameness conservatively, but no existing entities/devices are merged
-  or migrated automatically; that needs verified mapping data from
-  real discovery plus a migration that preserves IDs.
-- **Per-device preference.** The preference is per cloud entry today,
-  not per device.
-- Hardware proof: routing rules are unit-tested offline; no claim is
-  made that any specific device has been failover-tested on hardware.
+- Hardware proof: routing is unit-tested offline with fake
+  transports; no claim is made that any specific device has been
+  failover-tested on hardware, and merged LAN/BLE + cloud behaviour
+  on a real account still needs a live check.
+- Routed LAN commands do not apply software fades/transitions (the
+  unrouted LAN path still does); segment lights and other
+  local-only extras remain local-only operations.
