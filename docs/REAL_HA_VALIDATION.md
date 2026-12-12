@@ -1,0 +1,63 @@
+# Isolated real Home Assistant validation
+
+The standalone unittest suite uses HA stubs. `tools/real_ha_smoke.py`
+provides a separate check against real HA, without importing those stubs.
+Run it only with a fresh disposable configuration, no device entries,
+no host network, no radio/DBus mounts, and no household config volume.
+
+## Reproduced baseline defect and repair
+
+On HA 2026.12.0, leading-wildcard Bluetooth names in the manifest caused
+Bluetooth setup to fail before Govee Connect could load:
+
+```
+ValueError: Local name matchers may not have patterns in the first 3
+characters because they would match too broadly (*H6005*)
+```
+
+Seventeen entries now use indexable SKU prefixes, e.g. `H6005*` and
+`H516*`. Existing `Govee_H*`, `ihoment_H*`, `Minger_H*`, `GVH*` and
+other prefix/service matchers remain. Arbitrary-prefix substring
+matching is not accepted by HA's Bluetooth matcher index. A packaging
+regression test rejects wildcards in the first three characters, and
+the real-HA script validates names with HA's own matcher implementation.
+
+## Reproduction environment
+
+Validated with `ghcr.io/home-assistant/home-assistant:2026.12.0`, image ID
+`sha256:c9919da0a62f34530d1c640e15c4ec145e86360e22c30d6c55fb59304824f6b6`.
+The image already supplied requests and govee-local-api; kaitaistruct
+0.11 was installed into a separate test dependency directory, not on
+any live HA installation. The smoke script uses `skip_pip=True`, so
+all manifest dependencies must be supplied before the isolated run.
+
+Example (absolute paths substituted for your checkout/dependency directory):
+
+```sh
+docker run --rm --network none --cap-drop ALL \
+  --security-opt no-new-privileges --tmpfs /config --tmpfs /tmp \
+  -v /absolute/checkout:/work:ro \
+  -v /absolute/checkout/custom_components:/config/custom_components:ro \
+  -v /absolute/test-dependencies:/deps:ro -e PYTHONPATH=/deps \
+  --entrypoint python ghcr.io/home-assistant/home-assistant:2026.12.0 \
+  /work/tools/real_ha_smoke.py
+```
+
+No ports are published, no host configuration is mounted, and container
+state disappears on exit. HA's HTTP listener stays inside the isolated
+network namespace. No real Govee account, Bluetooth adapter or device
+is used. Import/config/setup failures make the script fail.
+
+## Acceptance boundary
+
+This proves manifest matcher acceptance, real platform imports, base HA
+bootstrap, Govee Connect component setup, and the initial configuration
+form/schema accepting BLE, LAN, Matter and cloud choices on the stated
+HA version. It does not prove device-entry setup, options/unlink,
+migration, reload, physical pairing/control, firmware behavior or cloud
+credentials. Those remain separate acceptance tasks; do not label the
+entire real-HA/hardware checklist complete from this smoke test.
+
+The four branding PNGs are now required tracked assets. Validate an
+archive/fresh checkout as well as the development directory; missing
+assets must fail packaging rather than skip.

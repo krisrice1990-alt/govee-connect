@@ -13,7 +13,7 @@ class StripWiring(unittest.TestCase):
         self.assertIn('"H5160"', const)
         self.assertIn('"H5161"', const)
         manifest_text = (CC / "manifest.json").read_text()
-        self.assertIn("*H516*", manifest_text)
+        self.assertIn("H516*", manifest_text)
         # Version-agnostic: a well-formed manifest version, not a pin
         # to the release that wired these models.
         version = json.loads(manifest_text)["version"]
