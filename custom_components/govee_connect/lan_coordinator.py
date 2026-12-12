@@ -30,6 +30,12 @@ if TYPE_CHECKING:
     from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 
 from .const import DOMAIN
+from .routing import (
+    CommandOutcome,
+    DeviceIdentity,
+    RouteCommandError,
+    normalize_identifier,
+)
 from .lan_coordinator_base import GoveeCoordinator
 from .lan_govee_helper import GoveeHelper
 from .lan_protocol import GoveeBLE
@@ -54,6 +60,8 @@ _LAN_HUB_KEY = f"{DOMAIN}_lan_hub"
 _LAN_HUB_LOCK_KEY = f"{DOMAIN}_lan_hub_lock"
 
 
+
+
 # ── Shared controller ────────────────────────────────────────────────────────
 
 
@@ -71,20 +79,68 @@ class _LanHub:
 
     def __init__(self, controller: GoveeController) -> None:
         self.controller = controller
+        # IP -> coordinator is only a mutable-address index (kept for
+        # queue bookkeeping); identity routing uses all_coordinators.
+        # Two entries may share one IP (address reuse/collision), so
+        # the authoritative registry is the list, never the IP dict:
+        # registering a second entry at one IP must not overwrite
+        # the first (T1).
         self.coordinators: dict[str, GoveeLANCoordinator] = {}
+        self.all_coordinators: list[GoveeLANCoordinator] = []
         self.listeners: set[Callable[[GoveeDevice], None]] = set()
+
+    def register(self, coordinator: GoveeLANCoordinator) -> None:
+        if coordinator not in self.all_coordinators:
+            self.all_coordinators.append(coordinator)
+        self.coordinators.setdefault(coordinator.ip, coordinator)
+
+    def unregister(self, coordinator: GoveeLANCoordinator) -> None:
+        if coordinator in self.all_coordinators:
+            self.all_coordinators.remove(coordinator)
+        if self.coordinators.get(coordinator.ip) is coordinator:
+            del self.coordinators[coordinator.ip]
+            # Promote another entry still configured at this IP.
+            for other in self.all_coordinators:
+                if other.ip == coordinator.ip:
+                    self.coordinators[coordinator.ip] = other
+                    break
 
     @callback
     def on_discovered(self, device: GoveeDevice, is_new: bool) -> bool:
-        """Route a scan answer to its entry. Only configured devices are kept
-        in the controller's registry - and so polled."""
+        """Route a scan answer to its entry by stable identity (T1).
+
+        Only configured devices are kept in the controller's
+        registry - and so polled.  A device is bound only to the
+        entry whose expected/pinned fingerprint it reports,
+        wherever it now answers (IP is a mutable address, not proof
+        of identity); a different device answering at a configured
+        IP is refused, never bound.  An unverified manual entry may
+        claim a device only at its configured IP, only when no
+        verified entry claims that fingerprint, and only when it is
+        the sole unverified entry at that IP (otherwise the claim
+        is ambiguous and nothing binds).
+        """
         for listener in list(self.listeners):
             listener(device)
-        coordinator = self.coordinators.get(device.ip)
-        if coordinator is None:
-            return False
-        coordinator._bind(device)
-        return True
+        fingerprint = normalize_identifier(getattr(device, "fingerprint", ""))
+        if fingerprint:
+            for coordinator in list(self.all_coordinators):
+                if coordinator._expected_fingerprint() == fingerprint:
+                    return coordinator._bind(device)
+        at_ip = [c for c in self.all_coordinators if c.ip == device.ip]
+        unverified = [c for c in at_ip if not c._expected_fingerprint()]
+        if len(unverified) == 1 and len(at_ip) == 1:
+            return unverified[0]._bind(device)
+        if at_ip:
+            for coordinator in at_ip:
+                coordinator._note_identity_mismatch(device)
+            _LOGGER.warning(
+                "LAN device answering at %s does not match the "
+                "configured device identity for that address; "
+                "refusing to bind or control it",
+                device.ip,
+            )
+        return False
 
 
 async def _async_acquire_lan_hub(
@@ -119,7 +175,7 @@ async def _async_acquire_lan_hub(
                 raise ConfigEntryNotReady(f"Could not bind LAN API socket: {err}") from err
             hass.data[_LAN_HUB_KEY] = hub
         if coordinator is not None:
-            hub.coordinators[coordinator.ip] = coordinator
+            hub.register(coordinator)
         if listener is not None:
             hub.listeners.add(listener)
         return hub
@@ -134,11 +190,11 @@ def _release_lan_hub(
     listener: Callable[[GoveeDevice], None] | None = None,
 ) -> None:
     """Unregister a user; stop the controller once nobody uses it."""
-    if coordinator is not None and hub.coordinators.get(coordinator.ip) is coordinator:
-        del hub.coordinators[coordinator.ip]
+    if coordinator is not None:
+        hub.unregister(coordinator)
     if listener is not None:
         hub.listeners.discard(listener)
-    if not hub.coordinators and not hub.listeners and hass.data.get(_LAN_HUB_KEY) is hub:
+    if not hub.all_coordinators and not hub.listeners and hass.data.get(_LAN_HUB_KEY) is hub:
         del hass.data[_LAN_HUB_KEY]
         hub.controller.cleanup()
 
@@ -157,11 +213,38 @@ class GoveeLANCoordinator(GoveeCoordinator):
     quiet, without requiring an HA restart in either direction.
     """
 
-    def __init__(self, hass: HomeAssistant, ip: str, sku: str, unique_id: str) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        ip: str,
+        sku: str,
+        unique_id: str,
+        expected_device_id: str | None = None,
+        on_identity_captured: Callable[[str], None] | None = None,
+    ) -> None:
         super().__init__(hass, _LOGGER, f"Govee {sku} ({ip})")
         self.ip = ip
         self.sku = sku
         self._unique_id = unique_id
+        # Stable identity this entry may control (T1/T2).  A
+        # discovered entry's unique_id *is* the reported fingerprint
+        # (stripped/upper-cased at setup); a manual entry
+        # (``lan_<ip>`` unique_id, empty lan_device_id) has none
+        # until setup captures one or the first bind pins the
+        # device answering at the configured IP.  An IP-derived id
+        # is never a verified physical-device id.
+        if expected_device_id and normalize_identifier(expected_device_id):
+            self._expected_device_id: str | None = expected_device_id
+        elif unique_id and not unique_id.startswith("lan_"):
+            self._expected_device_id = unique_id
+        else:
+            self._expected_device_id = None
+        self._pinned_device_id: str | None = None
+        self._on_identity_captured = on_identity_captured
+        self.identity_mismatch = False
+        self._mismatch_issue_key = (
+            f"lan_identity_mismatch_{sku}_{unique_id}"
+        )
         self.device: GoveeDevice | None = None
         self.controller: GoveeController | None = None
         self._hub: _LanHub | None = None
@@ -231,10 +314,16 @@ class GoveeLANCoordinator(GoveeCoordinator):
 
     @classmethod
     async def async_create(
-        cls, hass: HomeAssistant, ip: str, sku: str, unique_id: str
+        cls,
+        hass: HomeAssistant,
+        ip: str,
+        sku: str,
+        unique_id: str,
+        expected_device_id: str | None = None,
+        on_identity_captured: Callable[[str], None] | None = None,
     ) -> GoveeLANCoordinator:
         """Build a coordinator for *ip*/*sku* and start discovery, without blocking on it."""
-        coord = cls(hass, ip, sku, unique_id)
+        coord = cls(hass, ip, sku, unique_id, expected_device_id, on_identity_captured)
         coord._hub = await _async_acquire_lan_hub(hass, coordinator=coord)
         coord.controller = coord._hub.controller
         coord.controller.add_device_to_discovery_queue(ip)
@@ -243,14 +332,137 @@ class GoveeLANCoordinator(GoveeCoordinator):
         )
         return coord
 
+    def _expected_fingerprint(self) -> str:
+        """Normalized fingerprint this entry may bind, or "" if unverified."""
+        return normalize_identifier(
+            self._expected_device_id or self._pinned_device_id or ""
+        )
+
+    @property
+    def identity(self) -> DeviceIdentity:
+        """Canonical routing identity for this entry (T2).
+
+        The one identity object used by registration, adapters and
+        write guards: verified only when a real reported
+        fingerprint is known; a manual IP entry stays an
+        unverified LAN identity keyed by its entry unique_id.
+        """
+        if self._expected_device_id:
+            return DeviceIdentity(
+                source="lan",
+                identifier=self._expected_device_id,
+                verified_id=self._expected_device_id,
+                sku=self.sku,
+            )
+        return DeviceIdentity(
+            source="lan", identifier=self._unique_id, sku=self.sku
+        )
+
+    @property
+    def identity_verified(self) -> bool:
+        return self._expected_device_id is not None
+
+    def _note_identity_mismatch(self, device: GoveeDevice) -> None:
+        """Surface a wrong-device answer; never bind/control it."""
+        self.identity_mismatch = True
+        if self.device is not None and normalize_identifier(
+            getattr(self.device, "fingerprint", "")
+        ) != normalize_identifier(getattr(device, "fingerprint", "")):
+            # The bound device is not the one answering now; stop
+            # presenting/controlling through the stale binding.
+            self.device.set_update_callback(None)
+            self.device = None
+            self._available = False
+        try:
+            self._raise_repair_issue(
+                self._mismatch_issue_key,
+                "lan_identity_mismatch",
+                sku=self.sku,
+                ip=str(getattr(device, "ip", self.ip)),
+            )
+        except Exception:  # noqa: BLE001 - issue registry is best-effort here
+            _LOGGER.debug("Could not raise LAN identity issue", exc_info=True)
+
     @callback
-    def _bind(self, device: GoveeDevice) -> None:
-        """Bind (or rebind) the device the shared controller found at our IP."""
+    def _bind(self, device: GoveeDevice) -> bool:
+        """Bind (or rebind) only the device this entry is configured for.
+
+        Verifies the reported fingerprint on every bind/rebind
+        (T1): a mismatch is refused with zero control writes, the
+        previous binding's update callback is removed, and a
+        repair issue is raised.  A verified device that moved to a
+        new IP is followed (IP updated, discovery queue moved); an
+        unverified manual entry binds only at its configured IP
+        and pins the first fingerprint seen there, so a later
+        different device at that IP is refused.  SKU must also
+        match the configured SKU when both are known.
+        """
+        fingerprint = normalize_identifier(getattr(device, "fingerprint", ""))
+        expected = self._expected_fingerprint()
+        device_sku = getattr(device, "sku", None)
+        if (
+            not fingerprint
+            or (expected and fingerprint != expected)
+            or (
+                isinstance(device_sku, str)
+                and device_sku
+                and self.sku
+                and device_sku.upper() != self.sku.upper()
+            )
+            or (not expected and device.ip != self.ip)
+        ):
+            self._note_identity_mismatch(device)
+            _LOGGER.warning(
+                "Refusing to bind LAN device at %s to %s entry: "
+                "reported identity does not match the configured device",
+                getattr(device, "ip", "?"),
+                self.sku,
+            )
+            return False
+        if not expected:
+            # Manual unverified entry: pin first-seen fingerprint
+            # for this session.  It remains unverified for routing
+            # merge purposes (no verified_id) until setup captures
+            # it into the entry or the user confirms a link.
+            self._pinned_device_id = str(device.fingerprint)
+            # The device at the user-configured address reported
+            # its own fingerprint and matching SKU: capture it as
+            # the entry's verified identity (persisted by the
+            # callback, entity/unique IDs unchanged) so later
+            # binds, address moves and cloud merge use the stable
+            # identity instead of the IP (T1/T2 migration).
+            self._expected_device_id = str(device.fingerprint)
+            if self._on_identity_captured is not None:
+                try:
+                    self._on_identity_captured(str(device.fingerprint))
+                except Exception:  # noqa: BLE001 - persistence is best-effort
+                    _LOGGER.debug(
+                        "Could not persist captured LAN identity",
+                        exc_info=True,
+                    )
+        self.identity_mismatch = False
+        self._clear_repair_issue(self._mismatch_issue_key)
+        if device.ip != self.ip:
+            old_ip = self.ip
+            self.ip = device.ip
+            if self._hub is not None:
+                if self._hub.coordinators.get(old_ip) is self:
+                    del self._hub.coordinators[old_ip]
+                self._hub.coordinators.setdefault(self.ip, self)
+                self._hub.controller.remove_device_from_discovery_queue(old_ip)
+                self._hub.controller.add_device_to_discovery_queue(self.ip)
+            _LOGGER.info(
+                "LAN device %s moved %s -> %s; following its verified identity",
+                self.sku, old_ip, self.ip,
+            )
         if self.device is not device:
+            if self.device is not None:
+                self.device.set_update_callback(None)
             self.device = device
             self._bound_at = datetime.now()
             device.set_update_callback(self._on_device_update)
             self._send_status_query()
+        return True
 
     # ── Public coordinator interface ─────────────────────────────────────────
 
@@ -325,6 +537,7 @@ class GoveeLANCoordinator(GoveeCoordinator):
             _release_lan_hub(self.hass, self._hub, coordinator=self)
             self._hub = None
         self._clear_repair_issue(self._issue_key)
+        self._clear_repair_issue(self._mismatch_issue_key)
 
     async def async_setup(self) -> None:
         """Send an initial state-query to the device, if already bound."""
@@ -340,9 +553,18 @@ class GoveeLANCoordinator(GoveeCoordinator):
         self._effect_list = effect_list
 
     def _require_device(self) -> GoveeDevice:
-        """Return the bound GoveeDevice, or raise if the device is unreachable."""
+        """Return the bound GoveeDevice, or raise if the device is unreachable.
+
+        Pre-send marker (T5/M9): nothing has been transmitted, so
+        the outcome is provably definitely-not-sent and a safe
+        fallback may serve the command -- never silent success.
+        """
         if self.device is None:
-            raise HomeAssistantError(f"Govee device at {self.ip} is unreachable")
+            raise RouteCommandError(
+                CommandOutcome.DEFINITELY_NOT_SENT,
+                f"Govee device at {self.ip} is unreachable; "
+                "no LAN command was sent",
+            )
         return self.device
 
     async def async_turn_on(self) -> None:
@@ -394,7 +616,11 @@ class GoveeLANCoordinator(GoveeCoordinator):
         self._require_device()
         packets = GoveeBLE.build_segment_packets(colors, self._segment_count, self.sku)
         if not packets:
-            return
+            raise RouteCommandError(
+                CommandOutcome.DEFINITELY_NOT_SENT,
+                "No segment packets could be built for the requested "
+                "segments; nothing was sent",
+            )
         await self._paced(lambda: self._send_raw(PtRealMessage(packets, do_checksum=False)))
         # A pending whole-strip colour/CT expectation no longer holds - its
         # resend would paint over these segments - and the strip has left
@@ -424,14 +650,19 @@ class GoveeLANCoordinator(GoveeCoordinator):
     async def async_apply_effect(self, effect: str) -> None:
         """Apply a named scene effect."""
         if not self._scenes_data or not self._effect_map:
-            _LOGGER.warning("Effect map not loaded yet, skipping effect %r", effect)
-            return
-        if effect not in self._effect_map:
-            _LOGGER.warning(
-                "Effect %r not found in effect map. Available: %s",
-                effect, list(self._effect_map.keys())[:5],
+            # Zero writes happened; that is a failure the caller
+            # must see, not a successful send (T5).
+            raise RouteCommandError(
+                CommandOutcome.DEFINITELY_NOT_SENT,
+                f"Effect {effect!r} cannot be applied: the LAN scene "
+                "list is not loaded; nothing was sent",
             )
-            return
+        if effect not in self._effect_map:
+            raise RouteCommandError(
+                CommandOutcome.DEFINITELY_NOT_SENT,
+                f"Effect {effect!r} is not available for this LAN "
+                "device; nothing was sent",
+            )
         scene_entry: dict[str, Any] = self._scenes_data[self._effect_map[effect]]
         ptreal_cmds: list[str] = scene_entry["ptreal_cmds"]
         _LOGGER.debug("Sending effect %r: %d packets", effect, len(ptreal_cmds))
@@ -467,26 +698,46 @@ class GoveeLANCoordinator(GoveeCoordinator):
         hass: HomeAssistant, ip: str, connect_timeout: float = 5.0
     ) -> bool:
         """Return True if a Govee LAN device at *ip* responds within *connect_timeout* seconds."""
+        return (
+            await GoveeLANCoordinator.async_probe_device(
+                hass, ip, connect_timeout=connect_timeout
+            )
+        ) is not None
+
+    @staticmethod
+    async def async_probe_device(
+        hass: HomeAssistant, ip: str, connect_timeout: float = 5.0
+    ) -> GoveeDevice | None:
+        """Return the device answering at *ip*, with its reported identity.
+
+        Manual setup uses this to capture the real fingerprint/SKU
+        the device itself reports (T1/T2) instead of storing an
+        IP-derived pseudo-identity.
+        """
+        found: dict[str, GoveeDevice] = {}
         device_found = asyncio.Event()
 
         def _on_device(device: GoveeDevice) -> None:
             if device.ip == ip:
+                found["device"] = device
                 device_found.set()
 
         try:
             hub = await _async_acquire_lan_hub(hass, listener=_on_device)
         except HomeAssistantError:
-            return False
+            return None
         queued = hub.controller.add_device_to_discovery_queue(ip)
         try:
             await asyncio.wait_for(device_found.wait(), timeout=connect_timeout)
-            return True
+            return found.get("device")
         except TimeoutError:
-            return False
+            return None
         finally:
             # Leave the queue entry to a configured entry for this IP -
             # removing it would also unregister that entry's device.
-            if queued and ip not in hub.coordinators:
+            if queued and not any(
+                c.ip == ip for c in hub.all_coordinators
+            ):
                 hub.controller.remove_device_from_discovery_queue(ip)
             _release_lan_hub(hass, hub, listener=_on_device)
 
@@ -503,8 +754,14 @@ class GoveeLANCoordinator(GoveeCoordinator):
         """
         device = self._require_device()
         if self.controller is None or not self.controller._transports:  # type: ignore[attr-defined]
-            _LOGGER.warning("LAN controller transport not ready; cannot send %s", message.command)
-            return
+            # Missing transport before any send is provably
+            # definitely-not-sent (T5), never a silent drop that
+            # callers record as sent.
+            raise RouteCommandError(
+                CommandOutcome.DEFINITELY_NOT_SENT,
+                "LAN controller transport is not ready; "
+                f"{message.command} was not sent",
+            )
         self.controller._send_message(message, device)  # type: ignore[attr-defined]
 
     async def _paced(self, send: Callable[[], Awaitable[None] | None]) -> None:
@@ -513,19 +770,45 @@ class GoveeLANCoordinator(GoveeCoordinator):
         R4 shared boundary: every LAN command write refuses under
         Cloud only.  Status queries bypass _paced (passive).
         """
-        from .routing import DeviceIdentity
+        from .routing import DeviceIdentity as _DeviceIdentity
         from .unified_routing import enforce_not_cloud_only
 
-        enforce_not_cloud_only(
-            self.hass,
-            DeviceIdentity(
+        # Canonical identity (T2): the same key registration used,
+        # verified only with a real fingerprint.  A manual entry's
+        # Cloud-only preference therefore refuses here too.
+        _identity = getattr(self, "identity", None)
+        if not isinstance(_identity, _DeviceIdentity):
+            _uid = str(getattr(self, "_unique_id", "") or "")
+            _identity = _DeviceIdentity(
                 source="lan",
-                identifier=self._unique_id,
-                verified_id=self._unique_id,
-                sku=self.sku,
-            ),
-            "local LAN command",
-        )
+                identifier=_uid,
+                verified_id=_uid if _uid and not _uid.startswith("lan_") else None,
+                sku=getattr(self, "sku", None),
+            )
+        enforce_not_cloud_only(self.hass, _identity, "local LAN command")
+        # Re-verify the bound device at the write boundary: if the
+        # device object was swapped or its reported identity no
+        # longer matches this entry, send nothing (T1).
+        device = self.device
+        if device is not None:
+            _expected_fn = getattr(self, "_expected_fingerprint", None)
+            expected = (
+                _expected_fn()
+                if callable(_expected_fn)
+                else normalize_identifier(
+                    "" if str(getattr(self, "_unique_id", "")).startswith("lan_")
+                    else str(getattr(self, "_unique_id", "") or "")
+                )
+            )
+            if expected and normalize_identifier(
+                getattr(device, "fingerprint", "")
+            ) != expected:
+                self._note_identity_mismatch(device)
+                raise RouteCommandError(
+                    CommandOutcome.DEFINITELY_NOT_SENT,
+                    "Bound LAN device identity does not match this "
+                    "entry; no command was sent",
+                )
         async with self._send_lock:
             wait = self._last_send + LAN_COMMAND_SPACING - time.monotonic()
             if wait > 0:
@@ -537,20 +820,22 @@ class GoveeLANCoordinator(GoveeCoordinator):
 
     def _capture_report_token(self) -> None:
         """Capture command causality before issuing a status query."""
-        from .routing import DeviceIdentity, Route
+        from .routing import DeviceIdentity as _DeviceIdentity
+        from .routing import Route
         from .unified_routing import peek_registry
 
+        _identity = getattr(self, "identity", None)
+        if not isinstance(_identity, _DeviceIdentity):
+            _uid = str(getattr(self, "_unique_id", "") or "")
+            _identity = _DeviceIdentity(
+                source="lan",
+                identifier=_uid,
+                verified_id=_uid if _uid and not _uid.startswith("lan_") else None,
+                sku=getattr(self, "sku", None),
+            )
         registry = peek_registry(getattr(self, "hass", None))
         self._pending_report_token = (
-            registry.report_token(
-                DeviceIdentity(
-                    source="lan",
-                    identifier=self._unique_id,
-                    verified_id=self._unique_id,
-                    sku=self.sku,
-                ),
-                Route.LAN,
-            )
+            registry.report_token(_identity, Route.LAN)
             if registry is not None
             else None
         )
@@ -563,10 +848,18 @@ class GoveeLANCoordinator(GoveeCoordinator):
         )
 
     def _send_status_query(self) -> None:
-        """Ask the bound device for a devStatus now (answer: _on_device_update)."""
+        """Ask the bound device for a devStatus now (answer: _on_device_update).
+
+        A query is a passive observation: a missing transport here
+        is logged, not raised into bind/liveness callbacks.  Command
+        writes through _send_raw still raise truthfully.
+        """
         if self.device is not None:
             self._capture_report_token()
-            self._send_raw(DevStatusMessage())
+            try:
+                self._send_raw(DevStatusMessage())
+            except RouteCommandError as err:
+                _LOGGER.debug("LAN status query not sent: %s", err)
 
     @callback
     def _on_verify_timer(self, _now: datetime) -> None:
@@ -655,6 +948,23 @@ class GoveeLANCoordinator(GoveeCoordinator):
 
     def _on_device_update(self, device: GoveeDevice) -> None:
         """Called by the govee-local-api controller when a devStatus response arrives."""
+        from .routing import normalize_identifier
+
+        _expected_fn = getattr(self, "_expected_fingerprint", None)
+        expected = (
+            _expected_fn()
+            if callable(_expected_fn)
+            else normalize_identifier(
+                "" if str(getattr(self, "_unique_id", "")).startswith("lan_")
+                else str(getattr(self, "_unique_id", "") or "")
+            )
+        )
+        _reported = normalize_identifier(getattr(device, "fingerprint", ""))
+        if expected and _reported and _reported != expected:
+            note = getattr(self, "_note_identity_mismatch", None)
+            if callable(note):
+                note(device)
+            return
         became_available = not self._available
         if became_available:
             _LOGGER.info("LAN device %s (%s) is available", device.sku, device.ip)
@@ -721,6 +1031,11 @@ class GoveeLANCoordinator(GoveeCoordinator):
             if age > LAN_OFFLINE_AFTER_SECONDS:
                 _LOGGER.info("LAN device %s (%s) is unreachable", self.sku, self.ip)
                 self._available = False
+                # Stale state must not be re-presented as fresh
+                # (M6): drop the frozen report values so a later
+                # snapshot cannot feed them as a new observation;
+                # the next genuine devStatus repopulates them.
+                self.report_values = {}
                 self.async_set_updated_data(self._state_snapshot())
             return
 

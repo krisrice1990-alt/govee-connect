@@ -15,7 +15,9 @@ from homeassistant.components.light import (  # type: ignore[attr-defined]
     ATTR_COLOR_MODE,
     ATTR_COLOR_TEMP_KELVIN,
     ATTR_EFFECT,
+    ATTR_FLASH,
     ATTR_RGB_COLOR,
+    ATTR_TRANSITION,
     EFFECT_OFF,
     ColorMode,
     LightEntity,
@@ -225,23 +227,47 @@ _STATE_FIELDS = (
 
 
 def _light_command(power: bool, kwargs: Mapping[str, Any]) -> RoutedCommand:
+    """Normalize HA light-service semantics before routing (T4/H3).
+
+    - Brightness 0 is off, never power-on at 1%: the command
+      becomes a turn-off (colour/effect/brightness payload dropped,
+      transition kept so a fade-to-off still fades).
+    - Turn-off ignores colour/brightness/effect extras instead of
+      erroring: off wins, and no expectation is recorded for fields
+      nobody will apply.
+    - RGB + Kelvin together resolves deterministically to Kelvin
+      (the final state the BLE executor would reach applying RGB
+      then Kelvin), instead of every adapter rejecting the command.
+    - Transition/flash are carried on the command so adapters that
+      cannot honour them reject it in their supports predicate
+      rather than silently dropping the requested behaviour.
+    """
+    transition = kwargs.get(ATTR_TRANSITION)
+    flash = kwargs.get(ATTR_FLASH)
+    raw_brightness = kwargs.get(ATTR_BRIGHTNESS)
+    if power and raw_brightness is not None and int(raw_brightness) <= 0:
+        power = False
+        flash = None
     brightness_pct = None
-    if ATTR_BRIGHTNESS in kwargs:
-        brightness_pct = max(1, min(100, round(kwargs[ATTR_BRIGHTNESS] * 100 / 255)))
+    if power and raw_brightness is not None:
+        brightness_pct = max(1, min(100, round(raw_brightness * 100 / 255)))
     rgb = tuple(kwargs[ATTR_RGB_COLOR]) if ATTR_RGB_COLOR in kwargs else None
     kelvin = (
         int(kwargs[ATTR_COLOR_TEMP_KELVIN])
         if ATTR_COLOR_TEMP_KELVIN in kwargs
         else None
     )
+    if rgb is not None and kelvin is not None:
+        rgb = None  # Kelvin wins (see docstring)
     effect = str(kwargs[ATTR_EFFECT]) if ATTR_EFFECT in kwargs else None
     confirmed: dict[str, Any] = {"powerSwitch": 1 if power else 0}
-    if brightness_pct is not None:
-        confirmed["brightness"] = brightness_pct
-    if rgb is not None:
-        confirmed["colorRgb"] = (rgb[0] << 16) | (rgb[1] << 8) | rgb[2]
-    if kelvin is not None:
-        confirmed["colorTemperatureK"] = kelvin
+    if power:
+        if brightness_pct is not None:
+            confirmed["brightness"] = brightness_pct
+        if rgb is not None:
+            confirmed["colorRgb"] = (rgb[0] << 16) | (rgb[1] << 8) | rgb[2]
+        if kelvin is not None:
+            confirmed["colorTemperatureK"] = kelvin
     return RoutedCommand(
         operation=Operation(
             "light_turn_on" if power else "light_turn_off", CommandKind.ABSOLUTE
@@ -251,9 +277,10 @@ def _light_command(power: bool, kwargs: Mapping[str, Any]) -> RoutedCommand:
         rgb=rgb if power else None,
         kelvin=kelvin if power else None,
         effect=effect if power else None,
+        transition=float(transition) if transition is not None else None,
+        flash=str(flash) if flash is not None else None,
         confirmed_state=confirmed,
     )
-
 
 def _whole_light_command_supported(
     command: RoutedCommand,
@@ -261,6 +288,7 @@ def _whole_light_command_supported(
     modes: Any,
     effect_supported: Callable[[str], bool],
     kelvin_range: tuple[Any, Any] = (None, None),
+    allow_transition: bool = False,
 ) -> bool:
     """Whitelist contract for the generic whole-light adapters (S1).
 
@@ -301,6 +329,12 @@ def _whole_light_command_supported(
     else:
         return False
     if command.instance is not None or command.value is not None:
+        return False
+    if getattr(command, "flash", None) is not None:
+        # No whole-light executor implements flash; reject rather
+        # than silently dropping it (T4).
+        return False
+    if getattr(command, "transition", None) is not None and not allow_transition:
         return False
     if command.rgb is not None and command.kelvin is not None:
         # Both executors apply RGB *elif* Kelvin.
@@ -619,11 +653,36 @@ def _routed_lan_light_class() -> type:
                     getattr(self, "_attr_min_color_temp_kelvin", None),
                     getattr(self, "_attr_max_color_temp_kelvin", None),
                 ),
+                # The LAN executor honours transition via the
+                # entity's software fade path (see _local_execute).
+                allow_transition=True,
             )
 
         async def _local_execute(self, command: RoutedCommand) -> None:
             _require_whole_light_command(command, self._lan_supports)
             hub = self._coordinator
+            if getattr(command, "transition", None) is not None:
+                # Honour the requested fade through the LAN
+                # entity's own transition path instead of dropping
+                # it on the routed path (T4).
+                kwargs: dict[str, Any] = {
+                    ATTR_TRANSITION: command.transition
+                }
+                if command.power is False:
+                    await GoveeLight.async_turn_off(self, **kwargs)
+                    return
+                if command.brightness_pct is not None:
+                    kwargs[ATTR_BRIGHTNESS] = round(
+                        command.brightness_pct * 255 / 100
+                    )
+                if command.rgb is not None:
+                    kwargs[ATTR_RGB_COLOR] = command.rgb
+                elif command.kelvin is not None:
+                    kwargs[ATTR_COLOR_TEMP_KELVIN] = command.kelvin
+                if command.effect is not None:
+                    kwargs[ATTR_EFFECT] = command.effect
+                await GoveeLight.async_turn_on(self, **kwargs)
+                return
             if command.power is False:
                 await hub.async_turn_off()
                 return
@@ -664,10 +723,20 @@ def _routed_lan_light_class() -> type:
 
         async def async_turn_on(self, **kwargs: Any) -> None:
             if not await self._dispatch(True, kwargs):
+                if kwargs.get(ATTR_FLASH) is not None:
+                    raise HomeAssistantError(
+                        "Flash is not supported by this light; "
+                        "nothing was sent"
+                    )
                 await super().async_turn_on(**kwargs)
 
         async def async_turn_off(self, **kwargs: Any) -> None:
             if not await self._dispatch(False, kwargs):
+                if kwargs.get(ATTR_FLASH) is not None:
+                    raise HomeAssistantError(
+                        "Flash is not supported by this light; "
+                        "nothing was sent"
+                    )
                 await super().async_turn_off(**kwargs)
 
     return RoutedLANLight
@@ -1684,11 +1753,20 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         if not await self._dispatch_light(True, kwargs):
+            if kwargs.get(ATTR_FLASH) is not None:
+                raise HomeAssistantError(
+                    "Flash is not supported by this light; nothing was sent"
+                )
+            if kwargs.get(ATTR_TRANSITION):
+                raise HomeAssistantError(
+                    "Transition is not supported by this Bluetooth "
+                    "light; nothing was sent"
+                )
             await self._async_turn_on_local(**kwargs)
 
     async def _async_prepare_turn_on(self, **kwargs: Any) -> None:
         active_workspace = self._matching_active_workspace()
-        if self.coordinator.profile.brightness_zero_turns_off and kwargs.get(ATTR_BRIGHTNESS) == 0:
+        if kwargs.get(ATTR_BRIGHTNESS) == 0:
             await self._async_supersede_preview()
             async with async_control_intent(self.coordinator, ControlIntent.USER):
                 await self._async_turn_off(clear_workspace_on_success=active_workspace is not None)
@@ -2015,6 +2093,15 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         if not await self._dispatch_light(False, kwargs):
+            if kwargs.get(ATTR_FLASH) is not None:
+                raise HomeAssistantError(
+                    "Flash is not supported by this light; nothing was sent"
+                )
+            if kwargs.get(ATTR_TRANSITION):
+                raise HomeAssistantError(
+                    "Transition is not supported by this Bluetooth "
+                    "light; nothing was sent"
+                )
             await self._async_turn_off_local(**kwargs)
 
     async def _async_turn_off_local(self, **kwargs: Any) -> None:

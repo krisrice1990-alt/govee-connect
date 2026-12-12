@@ -161,6 +161,7 @@ class _GoveeLightServicesMixin(_GoveeLightOwner):
     """Entity-service methods for the Govee BLE light."""
 
     async def async_swap_light_bars(self) -> None:
+        self.coordinator._enforce_not_cloud_only("local Bluetooth swap light bars")
         from .generated_protocol_adapter import build_swap_bars
 
         self._require_support("swap_light_bars", supported=self.coordinator.profile.setting_grammar == "H6046")
@@ -175,6 +176,7 @@ class _GoveeLightServicesMixin(_GoveeLightOwner):
         self._notify_state_changed()
 
     async def async_paint_segments(self, groups: list[dict[str, Any]], rgb_scale: int = 100) -> None:
+        self.coordinator._enforce_not_cloud_only("local Bluetooth segment colour")
         self._require_support(
             "paint_segments",
             supported=self.coordinator.profile.supports_segments and self.coordinator.profile.supports_rgb,
@@ -205,6 +207,9 @@ class _GoveeLightServicesMixin(_GoveeLightOwner):
         await self.async_paint_segments([group])
 
     async def async_set_segment_color_temp(self, segments: list[int], color_temp_kelvin: int) -> None:
+        self.coordinator._enforce_not_cloud_only(
+            "local Bluetooth segment colour temperature"
+        )
         async with self.coordinator.async_mask_transaction():
             await self._async_set_segment_color_temp(segments, color_temp_kelvin)
 
@@ -242,6 +247,7 @@ class _GoveeLightServicesMixin(_GoveeLightOwner):
             ) from err
 
     async def async_set_segment_brightness(self, segments: list[int], brightness: int) -> None:
+        self.coordinator._enforce_not_cloud_only("local Bluetooth segment brightness")
         async with self.coordinator.async_mask_transaction():
             await self._async_set_segment_brightness(segments, brightness)
 

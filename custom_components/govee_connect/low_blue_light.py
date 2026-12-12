@@ -130,6 +130,6 @@ async def async_set_setting(
                 enabled=state.enabled if enabled is None else enabled,
                 level=state.level if level is None else level,
             )
-            await coordinator._async_write_packet(client, build_setting(expected, profile), before_write=guard)
+            await coordinator._async_write_packet(client, build_setting(expected, profile), before_write=guard, policy_feature="low-blue-light")
             if await read() != expected:
                 raise ValueError("Device did not confirm low-blue-light and its sibling fields")

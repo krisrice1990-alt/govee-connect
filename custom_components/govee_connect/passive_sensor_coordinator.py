@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.components import bluetooth
@@ -23,6 +24,10 @@ from .sensor_family_protocol import (
 from .sensor_protocol import ClimateAdvertisement, DualProbeAdvertisement, EncryptedEventAdvertisement, EnvironmentAdvertisement, MultiSensorAdvertisement, PresenceAdvertisement, ProbeAdvertisement, SixProbeAdvertisement, merge_probe_advertisements, parse_passive_sensor_advertisement, scanning_mode_for_model
 
 _LOGGER = logging.getLogger(__name__)
+
+# M6: advertisement state expires.  Without this a sensor that died
+# or left range showed its last reading forever.
+STALE_AFTER_SECONDS = 600.0
 
 PassiveSensorData = (
     ClimateAdvertisement
@@ -56,6 +61,8 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
 
     def __init__(self, hass, address: str, model: str) -> None:
         super().__init__(hass, _LOGGER, name=f"Govee {model}")
+        self.update_interval = timedelta(seconds=60)
+        self._last_seen_monotonic: float | None = None
         self.address = address
         self.model = model.strip().upper()
         self._unsubscribe: CALLBACK_TYPE | None = None
@@ -85,12 +92,28 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
             else bluetooth.BluetoothScanningMode.PASSIVE,
         )
 
+    @property
+    def is_stale(self) -> bool:
+        return (
+            self._last_seen_monotonic is None
+            or time.monotonic() - self._last_seen_monotonic > STALE_AFTER_SECONDS
+        )
+
     async def _async_update_data(self) -> PassiveSensorData:
         info = bluetooth.async_last_service_info(self.hass, self.address, connectable=False)
-        if info is None:
-            return self.data
-        reading = self._parse(info)
-        return self._merge_reading(reading) if reading is not None else self.data
+        if info is not None:
+            reading = self._parse(info)
+            if reading is not None:
+                # Only a fresh advertisement counts; HA may retain
+                # last service info long after the device vanished,
+                # so rely on the callback timestamp when available.
+                seen = getattr(info, "time", None)
+                if seen is None or time.time() - seen <= STALE_AFTER_SECONDS:
+                    self._last_seen_monotonic = time.monotonic()
+                    return self._merge_reading(reading)
+        if self.is_stale:
+            return None
+        return self.data
 
     # -- source-only boundary (see class docstring) ---------------------
     _SOURCE_ONLY_FEATURES = {
@@ -123,6 +146,7 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
     def _publish_family(self, state: FamilySensorState | None) -> bool:
         if state is None:
             return False
+        self._last_seen_monotonic = time.monotonic()
         self.async_set_updated_data(state)
         return True
 
@@ -191,6 +215,7 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
         self, info: bluetooth.BluetoothServiceInfoBleak, _change: bluetooth.BluetoothChange
     ) -> None:
         if reading := self._parse(info):
+            self._last_seen_monotonic = time.monotonic()
             self.async_set_updated_data(self._merge_reading(reading))
 
     def _parse(self, info: bluetooth.BluetoothServiceInfoBleak) -> PassiveSensorData:

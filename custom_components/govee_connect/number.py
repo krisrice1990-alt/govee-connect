@@ -54,7 +54,8 @@ async def async_setup_entry(
     add_qualified()
     entry.async_on_unload(entry.runtime_data.async_add_listener(add_qualified))
     if entry.runtime_data.profile.supports_h60b0_native_frames:
-        async_add_entities([GoveeH60B0RippleFlowSpeed(entry)])
+        async_add_entities([GoveeH60B0RippleFlowSpeed(entry),
+                            GoveeH60B0BottomColorTemperature(entry)])
 
 
 class GoveeBLELowBlueLightLevel(GoveeBLEEntity, NumberEntity):
@@ -89,14 +90,16 @@ class GoveeBLELowBlueLightLevel(GoveeBLEEntity, NumberEntity):
 
 
 class GoveeH60B0RippleFlowSpeed(GoveeBLEEntity, NumberEntity):
-    """H60B0 ripple flow speed byte (native frame, source-derived).
+    """H60B0 TOP-zone ripple flow speed byte (native frame).
 
-    The evidenced frame carries one raw speed byte; no scale or
-    readback layout is evidenced, so the range is the byte range
-    and the value is unknown until set from here.
+    Frame 33 05 2c 01 03 <speed>: zone byte 0x01 = top
+    (APK ControlConfig4H60B0.o), not whole-device ripple.  No
+    scale or readback layout is evidenced, so the range is the
+    byte range and the value is unknown until set from here.
+    Unique ID keeps the legacy suffix.
     """
 
-    _attr_name = "Ripple flow speed"
+    _attr_name = "Top light ripple flow speed"
     _attr_native_min_value = 0
     _attr_native_max_value = 255
     _attr_native_step = 1
@@ -125,9 +128,61 @@ class GoveeH60B0RippleFlowSpeed(GoveeBLEEntity, NumberEntity):
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="invalid_control_request")
-        _enforce_not_cloud_only(self, "H60B0 ripple flow speed")
+        _enforce_not_cloud_only(self, "H60B0 top light ripple flow speed")
         try:
             await self.coordinator.async_set_h60b0_ripple_flow(int(value))
+        except (BleakError, ValueError, TimeoutError) as error:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="device_command_failed") from error
+
+class GoveeH60B0BottomColorTemperature(GoveeBLEEntity, NumberEntity):
+    """H60B0 BOTTOM-zone colour temperature (native frame).
+
+    Frame 33 05 2c 03 03 <kelvin BE16> is
+    getBottomColorTemControlFromKelvin in APK 7.6.21
+    ControlConfig4H60B0: bottom zone only.  It was previously
+    wired as whole-light colour temperature; the light entity
+    no longer claims CT for H60B0.  No readback layout is
+    evidenced, so the value is unknown until set from here.
+    Range is the builder's evidenced clamp, 2000-9000 K.
+    """
+
+    _attr_name = "Bottom light colour temperature"
+    _attr_native_min_value = 2000
+    _attr_native_max_value = 9000
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = "K"
+
+    def __init__(self, entry: GoveeBLEConfigEntry) -> None:
+        super().__init__(entry.runtime_data)
+        self._attr_unique_id = (
+            f"{self.coordinator.address.replace(':', '').lower()}"
+            "_h60b0_bottom_color_temperature"
+        )
+        self._attr_device_info = self.coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        return (
+            self.coordinator.profile.supports_h60b0_native_frames
+            and super().available
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        return getattr(self.coordinator, "h60b0_bottom_kelvin", None)
+
+    async def async_set_native_value(self, value: float) -> None:
+        if not 2000 <= value <= 9000 or int(value) != value:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="invalid_control_request")
+        _enforce_not_cloud_only(
+            self, "H60B0 bottom light colour temperature")
+        try:
+            await self.coordinator.async_set_h60b0_bottom_color_temp(
+                int(value))
         except (BleakError, ValueError, TimeoutError) as error:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

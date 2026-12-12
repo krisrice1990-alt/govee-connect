@@ -684,8 +684,12 @@ def merge_state(
         if (
             not current.expectation
             and incoming.command_generation is not None
-            and current.command_generation == incoming.command_generation
-            and current.source is incoming.source
+            and current.command_generation is not None
+            and current.command_generation >= incoming.command_generation
+            and (
+                current.command_generation == incoming.command_generation
+                or current.confirmed
+            )
         ):
             # A report received during this very command (readback
             # disagreement, ack) is verification evidence; the
@@ -931,13 +935,28 @@ def parse_device_preferences(raw: Any) -> dict[str, ConnectionPreference]:
 
 
 def parse_verified_links(raw: Any) -> dict[str, str]:
-    """Parse user-confirmed cloud->local links; junk entries dropped."""
+    """Parse user-confirmed cloud->local links; junk entries dropped.
+
+    One local entry is one physical device, so it may be linked to
+    at most one cloud device (T7/H10).  A stored map that links the
+    same local unique_id to several cloud devices (written before
+    the options flow refused it, or hand-edited) keeps only the
+    first association; the conflicting later ones are dropped here
+    rather than routing several cloud devices' commands to one
+    local device.  The options flow surfaces the conflict to the
+    user instead of silently saving it.
+    """
     if not isinstance(raw, Mapping):
         return {}
     links: dict[str, str] = {}
+    claimed_locals: set[str] = set()
     for key, value in raw.items():
         normalized = normalize_identifier(key)
         if normalized and isinstance(value, str) and value.strip():
+            local_key = normalize_identifier(value)
+            if local_key in claimed_locals:
+                continue
+            claimed_locals.add(local_key)
             links[normalized] = value.strip()
     return links
 
@@ -1002,13 +1021,36 @@ def local_identity(
     """
     data = data or {}
     lan_device_id = data.get("lan_device_id")
-    if isinstance(lan_device_id, str) and normalize_identifier(lan_device_id):
-        return DeviceIdentity(
-            source="lan",
-            identifier=lan_device_id,
-            verified_id=lan_device_id,
-            sku=data.get("lan_sku") if isinstance(data.get("lan_sku"), str) else None,
-        )
+    # A LAN entry is a LAN entry even when it was added manually by
+    # IP and has no reported device id yet (T2): it must never fall
+    # through to a Bluetooth identity, or its registered preference
+    # key (bluetooth:...) and its LAN write-guard key diverge and
+    # Cloud only is bypassed.  Without a reported fingerprint the
+    # identity is explicitly unverified -- keyed by the entry's own
+    # unique_id, with no verified_id, so it cannot verified-merge
+    # with a cloud device on look-alike strings; only an explicit
+    # user-confirmed link (or a fingerprint captured at setup) can
+    # merge it.
+    is_lan_entry = (
+        "lan_ip" in data
+        or "lan_device_id" in data
+        or "lan_sku" in data
+        or (isinstance(unique_id, str) and unique_id.startswith("lan_"))
+    )
+    if is_lan_entry:
+        sku = data.get("lan_sku") if isinstance(data.get("lan_sku"), str) else None
+        if isinstance(lan_device_id, str) and normalize_identifier(lan_device_id):
+            return DeviceIdentity(
+                source="lan",
+                identifier=lan_device_id,
+                verified_id=lan_device_id,
+                sku=sku,
+            )
+        if unique_id and normalize_identifier(unique_id):
+            return DeviceIdentity(
+                source="lan", identifier=str(unique_id), sku=sku
+            )
+        return None
     if unique_id and normalize_identifier(unique_id):
         if normalize_identifier(unique_id).startswith("GOVEECLOUD"):
             return None
@@ -1105,6 +1147,12 @@ class RoutedCommand:
     effect: str | None = None
     instance: str | None = None
     value: Any = None
+    # Requested HA light semantics that are not target state (T4):
+    # carried explicitly so an adapter that cannot honour them
+    # rejects the command in its supports predicate instead of
+    # silently dropping the transition/flash the user asked for.
+    transition: float | None = None
+    flash: str | None = None
     # Explicit instance -> target value map for this command.  The
     # name is historical: the router records these as *confirmed*
     # provenance only on CONFIRMED_APPLIED (explicit ack/readback),
@@ -1183,6 +1231,12 @@ def routed_commands_match(a: RoutedCommand, b: RoutedCommand) -> bool:
         and _exact_value_equal(a.effect, b.effect)
         and _exact_value_equal(a.instance, b.instance)
         and _exact_value_equal(a.value, b.value)
+        and _exact_value_equal(
+            getattr(a, "transition", None), getattr(b, "transition", None)
+        )
+        and _exact_value_equal(
+            getattr(a, "flash", None), getattr(b, "flash", None)
+        )
         and _exact_value_equal(
             _confirmed_dict(a), _confirmed_dict(b)
         )
@@ -1501,14 +1555,23 @@ class UnifiedDeviceRouter:
         while True:
             stamp = time.monotonic() if now is None else now
             untried = [a for a in adapter_list if id(a) not in tried]
-            candidates = [
-                RouteCandidate(
-                    route=adapter.route,
-                    available=adapter.is_available(),
-                    supports_operation=adapter.supports_command(command),
+            # Probe each adapter exactly once per attempt (M8): the
+            # snapshot below is what selection *and* adapter choice
+            # use.  Re-probing to find the chosen adapter could
+            # crash, flip between the two evaluations, or repeat a
+            # probe with side effects.
+            probed = [
+                (
+                    adapter,
+                    RouteCandidate(
+                        route=adapter.route,
+                        available=adapter.is_available(),
+                        supports_operation=adapter.supports_command(command),
+                    ),
                 )
                 for adapter in untried
             ]
+            candidates = [candidate for _adapter, candidate in probed]
             availability: dict[str, bool] = {}
             for candidate in candidates:
                 availability[candidate.route.value] = availability.get(
@@ -1537,10 +1600,10 @@ class UnifiedDeviceRouter:
                 )
             adapter = next(
                 a
-                for a in untried
-                if a.route is decision.route
-                and a.is_available()
-                and a.supports_command(command)
+                for a, candidate in probed
+                if candidate.route is decision.route
+                and candidate.available
+                and candidate.supports_operation
             )
             tried.add(id(adapter))
             try:

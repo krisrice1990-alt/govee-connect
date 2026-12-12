@@ -63,13 +63,22 @@ PRO_READ = 0xAA
 PRO_NOTIFY = 0xEE
 
 CMD_SWITCH = 0x01
-# H5089 extra controllers (h5089 Controller4NlSwitch / Controller4TotalSwitch):
-# only the command bytes are evidenced; their payloads were NOT traced in
-# the inventory pass.  Do not invent payloads for either command.  The
-# total-switch *function* is instead covered by the evidenced mask byte
-# "all outlets" value (0xFF/0xF0) on CMD_SWITCH -- see
-# build_total_switch_write_frame.  The night light has no evidenced
-# payload at all, so build_night_light_write_frame refuses.
+# H5089 extra controllers (earlier-APK inventory names
+# Controller4NlSwitch cmd 0x00 / Controller4TotalSwitch cmd 0x02):
+# only the command bytes are evidenced; their payloads were NOT
+# traced.  A 2026-12-12 re-trace of the 7.6.21 reference found
+# NO Controller4TotalSwitch/Controller4NlSwitch/Frame4H5089 class
+# in Java or smali and no h5080 plug package at all (only
+# KmpGoodsType GOODS_TYPE_VALUE_4_H5089=307 and an eco action
+# config); the generic base2light SwitchController/
+# MainSwitchController there are cmd 0x01 plain on/off, not a
+# 33 02 <0|1> total switch.  The audit claim "APK sends
+# 33 02 <0|1>" is therefore NOT evidenced in 7.6.21 and that
+# frame is never sent.  The all-outlets *entity* instead sends
+# per-outlet evidenced mask writes on CMD_SWITCH; the mask
+# "all" byte (0xFF/0xF0) is not claimed as the H5089 total
+# switch (see build_total_switch_write_frame, which refuses
+# H5089).  The night light likewise refuses.
 CMD_NIGHT_LIGHT_H5089 = 0x00
 CMD_TOTAL_SWITCH_H5089 = 0x02
 CMD_DEVICE_BASIC_INFO_H5086 = 0x07
@@ -97,8 +106,10 @@ class PlugCapability:
 
     ``verdict`` is one of ``implementable`` (BLE layout fully evidenced),
     ``implementable_matter_gated`` (BLE layout evidenced, but the app may
-    divert pairing to Matter), or ``insufficient_evidence`` (do not wire
-    local control from this table).
+    divert pairing to Matter), ``source_derived`` (layout inherited
+    from a sibling family row without an exact-SKU trace; wired
+    basic control only, never labelled fully evidenced), or
+    ``insufficient_evidence`` (do not wire local control).
     """
 
     model: str
@@ -173,10 +184,11 @@ MODEL_CAPABILITIES: dict[str, PlugCapability] = {
         "constructs SwitchControllerV2 + SecretKeyController",
     ),
     "H5161": PlugCapability(
-        "H5161", 90, 3, "mask", False, "implementable",
-        "goodsType 90 three-outlet strip family (see H5160 row); "
-        "per-SKU registration not separately traced in 7.6.21 -- "
-        "source-derived, hardware-unproven",
+        "H5161", 90, 3, "mask", False, "source_derived",
+        "sibling-inherited goodsType 90 three-outlet strip family "
+        "(see H5160 row); no H5161 SKU string/registration trace "
+        "in 7.6.21 (H5160 is named in AbsDevice/DeviceModel) -- "
+        "source-derived, hardware-unproven, not fully evidenced",
     ),
     "H5081": PlugCapability(
         "H5081", None, None, None, False, "insufficient_evidence",
@@ -298,9 +310,11 @@ def plug_model_from_advertisement(
 def plug_entity_keys(model: str) -> tuple[str, ...]:
     """Switch-entity keys a plug model exposes, in creation order.
 
-    H5089 additionally exposes ``total`` (all outlets, evidenced mask
-    byte) and ``night_light`` (entity present but unavailable: cmd 0x00
-    payload untraced, no frame is ever sent for it).
+    H5089 additionally exposes ``total`` (all outlets, via
+    per-outlet evidenced mask writes; the cmd 0x02 total-switch
+    payload is untraced and never sent) and ``night_light``
+    (entity present but unavailable: cmd 0x00 payload untraced,
+    no frame is ever sent for it).
     """
     cap = _require_implementable(model)
     keys = [f"outlet_{index}" for index in range(cap.outlets or 1)]
@@ -622,14 +636,26 @@ def build_switch_read_frame(model: str) -> bytes:
 
 
 def build_total_switch_write_frame(model: str, on: bool) -> bytes:
-    """All-outlets write for multi-outlet mask plugs (H5082/H5089).
+    """All-outlets mask write for multi-outlet mask plugs.
 
-    This is the evidenced CMD_SWITCH mask byte "all" value
-    (0xFF on / 0xF0 off, SwitchControllerV2.q()).  It is NOT the H5089
-    Controller4TotalSwitch cmd 0x02 frame: that command byte is
-    evidenced but its payload was not traced, so it is never sent.
+    For H5089 this REFUSES: its evidenced total switch is the
+    earlier-APK Controller4TotalSwitch cmd 0x02 whose payload is
+    untraced, and the 7.6.21 reference contains no such class or
+    a 33 02 <0|1> serializer (see CMD_TOTAL_SWITCH_H5089 note).
+    Sending the CMD_SWITCH mask "all" byte (0xFF/0xF0) and
+    calling it the H5089 total switch would be an unevidenced
+    claim; the all-outlets entity uses per-outlet mask writes
+    instead.  Other multi-outlet mask plugs (H5082/H5160/H5161)
+    keep the mask-all byte from SwitchControllerV2.q().
     """
     cap = _require_implementable(model)
+    if cap.total_switch_cmd is not None:
+        raise ValueError(
+            f"{cap.model} total switch: cmd "
+            f"0x{cap.total_switch_cmd:02x} payload is not traced "
+            "in the 7.6.21 reference; refusing to substitute the "
+            "mask-all byte or invent 33 02 <0|1>"
+        )
     if cap.switch_style != "mask" or (cap.outlets or 1) < 2:
         raise ValueError(f"{cap.model} has no multi-outlet total switch")
     return build_switch_write_frame(model, on, outlet=None)

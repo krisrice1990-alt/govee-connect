@@ -10,7 +10,7 @@ elsewhere:
 * the encrypted family (H3001, ``encryption_required_version=2``) and the
   alternate-characteristic family (H615B) already have dedicated profiles
   and transforms in ``const.py`` / ``legacy_family_protocol.py``;
-* scene/music/segment/native-white variants for the 401 legacy-generic RGB
+* scene/music/segment/native-white variants for the 398 legacy-generic RGB
   models are explicitly *not* established by their sources (those profiles
   expose only power, brightness and static RGB);
 * the zone-frame models H1250/H601F are named as protocol exceptions in
@@ -54,24 +54,33 @@ class FamilyVerdict:
     basis: str
 
 
-# Counts are from const.py / sensor_protocol.py as inventoried 2026-12-12:
-# 437 BLE light profiles = 23 richer explicit + 11 basic explicit +
-# 401 legacy-generic (63 portable + 338 Homebridge-default) + H3001 + H615B.
-# Feature-gap rows overlap model rows and are not additive.
+# Counts recounted from const.py 2026-12-12 (AST count of the
+# MODEL_PROFILES dict + generic tuples; the earlier 401/437 claim
+# was stale):
+# 439 BLE light profiles = 39 explicit dict rows +
+# 398 legacy-generic (64 portable-list + 334 Homebridge-default)
+# + H3001 + H615B.  Generic rows are catalogue-derived basic
+# control (SupportQuality.CATALOGUE_DERIVED), not per-model
+# supported proof.  Feature-gap rows overlap model rows and are
+# not additive.  The rich/basic explicit split below is the
+# earlier inventory's categorisation of the explicit rows and
+# does not sum to 39 on its own (sibling/source-derived rows
+# such as H618C/H617F and community dialect corrections were
+# added after that split was drawn).
 FAMILY_VERDICTS: tuple[FamilyVerdict, ...] = (
     FamilyVerdict("ble_rich_explicit", LocalVerdict.IMPLEMENTABLE_LOCAL, 23,
                   "explicit grammars/status/effects already in const.py + protocol_core.py"),
     FamilyVerdict("ble_basic_explicit", LocalVerdict.IMPLEMENTABLE_LOCAL, 11,
                   "power/brightness/static only; no CT/scene/status claimed"),
-    FamilyVerdict("ble_legacy_generic_rgb", LocalVerdict.IMPLEMENTABLE_LOCAL, 401,
-                  "legacy 02/RGB raw-brightness envelope; basic operations only"),
+    FamilyVerdict("ble_legacy_generic_rgb", LocalVerdict.IMPLEMENTABLE_LOCAL, 398,
+                  "legacy 02/RGB raw-brightness envelope; catalogue-derived basic operations only, not per-model supported proof"),
     FamilyVerdict("ble_encrypted_h3001", LocalVerdict.IMPLEMENTABLE_LOCAL, 1,
                   "encryption v2 + FF/00 mask transform already implemented"),
     FamilyVerdict("ble_alt_characteristic_h615b", LocalVerdict.IMPLEMENTABLE_LOCAL, 1,
                   "alternate write characteristic already in profile"),
     FamilyVerdict("ble_zone_frame_h1250_h601f", LocalVerdict.INSUFFICIENT_EVIDENCE, 2,
                   "named protocol exceptions; no exact layout in readable evidence"),
-    FamilyVerdict("ble_scene_music_segment_generic", LocalVerdict.INSUFFICIENT_EVIDENCE, 401,
+    FamilyVerdict("ble_scene_music_segment_generic", LocalVerdict.INSUFFICIENT_EVIDENCE, 398,
                   "feature gap overlapping ble_legacy_generic_rgb; not established per model"),
     FamilyVerdict("ble_native_ct_sentinel_generic", LocalVerdict.INSUFFICIENT_EVIDENCE, None,
                   "secondary-source sketch, ambiguous byte index, no per-model proof"),
@@ -102,6 +111,33 @@ FAMILY_VERDICTS: tuple[FamilyVerdict, ...] = (
     FamilyVerdict("plugs_ble_energy", LocalVerdict.INSUFFICIENT_EVIDENCE, None,
                   "community reports (e.g. H5086 energy) but no plug profile/frame in this tree"),
 )
+
+# Generic-row models with richer evidenced layouts that are NOT
+# ported: basic catalogue control only, richer features refused
+# by the profile's command_operations.  Do not upgrade these to
+# SUPPORTED or invent zone/segment frames from the generic row.
+KNOWN_RICHER_EVIDENCE_NOT_PORTED: dict[str, str] = {
+    "H1232": "17-segment/4-byte-mask ptReal zone frames "
+             "(lasswellt issue #223; APK shared/protocol/h1232, "
+             "sku_ic 139 IC) not ported; generic basic row only",
+    "H1252": "zone switch 33 30 <zone> <on> + zone CT "
+             "(lasswellt issue #223; APK H1252SceneConfig "
+             "STATIC/RGB, sku_ic 139 IC) not ported; generic "
+             "basic row only",
+    "H6138": "explicit teh-hippo profile (H6181 command/effect "
+             "grammar, H6139 status, pact-dependent, scenes/"
+             "music/CT) not ported; generic basic row only. "
+             "APK com/govee/h613839 package exists in 7.6.21",
+    "H618C": "sibling-inherited H617A profile, source-derived "
+             "(sku_ic 30 IC, H618CSceneConfig STATIC/RGB/RGBIC); "
+             "no exact-SKU serializer trace in 7.6.21",
+    "H617F": "sibling-inherited H617A profile, source-derived "
+             "(sku_ic 45 IC, H617FSceneConfig STATIC/RGB/RGBIC); "
+             "no exact-SKU serializer trace in 7.6.21",
+    "H5161": "sibling-inherited goodsType-90 three-outlet strip "
+             "family, source-derived; no H5161 SKU string or "
+             "registration trace in 7.6.21 (H5160 is named)",
+}
 
 # Exact named models whose verdict differs from an unknown model.  This is
 # deliberately not a catalogue: absence here means "not proven", never

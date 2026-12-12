@@ -20,7 +20,7 @@ from homeassistant.components.light import (
 )
 from homeassistant.components.light.const import ColorMode, LightEntityFeature
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.restore_state import RestoreEntity
@@ -29,6 +29,7 @@ import voluptuous as vol
 from .const import CONF_FADE, CONF_FADE_OFF, CONF_FADE_ON, CONF_LAN_SKU, DEFAULT_FADE, DOMAIN
 from .lan_fade import FADE_INTERVAL, run_fade
 from .lan_protocol import GoveeBLE
+from .routing import RouteCommandError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -390,6 +391,16 @@ class GoveeLight(LightEntity, RestoreEntity):
             )
 
     async def async_turn_on(self, **kwargs: Any) -> None:
+        if kwargs.get(ATTR_BRIGHTNESS) == 0:
+            # Brightness 0 is off (T4), never power-on at 0/1%.
+            await self.async_turn_off(
+                **{
+                    k: v
+                    for k, v in kwargs.items()
+                    if k == ATTR_TRANSITION
+                }
+            )
+            return
         # Truly off: fades start from black. Mid fade-to-black counts as off
         # for choosing what to do (restore the colour, fade_on), but the
         # fade continues from the colour the strip is showing now.
@@ -400,6 +411,7 @@ class GoveeLight(LightEntity, RestoreEntity):
         # in a POWER packet); everything else needs it here.
         cloud_effect = ATTR_EFFECT in kwargs and effect_name != EFFECT_OFF
         transition = kwargs.get(ATTR_TRANSITION)
+        was_on = self._attr_is_on
         self._attr_is_on = True
         try:
             # Re-sending POWER for an already-on light starts a verification
@@ -412,7 +424,7 @@ class GoveeLight(LightEntity, RestoreEntity):
                 self._attr_brightness = kwargs[ATTR_BRIGHTNESS]
                 await self._coordinator.async_set_brightness(kwargs[ATTR_BRIGHTNESS])
 
-            if ATTR_RGB_COLOR in kwargs:
+            if ATTR_RGB_COLOR in kwargs and ATTR_COLOR_TEMP_KELVIN not in kwargs:
                 r, g, b = kwargs[ATTR_RGB_COLOR]
                 fade = transition if transition is not None else (
                     self._fade_on if was_off else self._fade
@@ -448,13 +460,24 @@ class GoveeLight(LightEntity, RestoreEntity):
             elif ATTR_EFFECT in kwargs:
                 _LOGGER.debug("Effect requested: %r", effect_name)
                 if not effect_name:
-                    _LOGGER.warning("Effect name is empty, skipping")
+                    raise HomeAssistantError(
+                        "Effect name is empty; nothing was sent"
+                    )
                 else:
                     await self._coordinator.async_apply_effect(effect_name)
                     self._attr_effect = effect_name
                     self._attr_color_mode = ColorMode.BRIGHTNESS
         except Exception as err:
-            _LOGGER.error("Failed to send command to %s: %s", self._attr_unique_id, err)
+            # Truthful outcome (T5): roll back the optimistic
+            # state and surface the failure; never report success
+            # for a command that was not sent/applied.
+            self._attr_is_on = was_on
+            self.async_write_ha_state()
+            if isinstance(err, (HomeAssistantError, RouteCommandError)):
+                raise
+            raise HomeAssistantError(
+                f"Failed to send command to {self._device_label}: {err}"
+            ) from err
 
         self.async_write_ha_state()
 
@@ -478,9 +501,13 @@ class GoveeLight(LightEntity, RestoreEntity):
                     (0, 0, 0), fade_off, False, lambda: self._async_commit_rgb((0, 0, 0))
                 )
             except Exception as err:
-                _LOGGER.error(
-                    "Failed to fade %s to black before turn-off: %s", self._attr_unique_id, err
-                )
+                self.async_write_ha_state()
+                if isinstance(err, (HomeAssistantError, RouteCommandError)):
+                    raise
+                raise HomeAssistantError(
+                    f"Failed to fade {self._device_label} to black "
+                    f"before turn-off: {err}"
+                ) from err
             else:
                 if not still_current:
                     # A newer command (e.g. a turn-on) superseded this
@@ -493,7 +520,14 @@ class GoveeLight(LightEntity, RestoreEntity):
         try:
             await self._coordinator.async_turn_off()
         except Exception as err:
-            _LOGGER.error("Failed to send turn-off command to %s: %s", self._attr_unique_id, err)
+            # Do not invent an off state for a failed send (T5).
+            self.async_write_ha_state()
+            if isinstance(err, (HomeAssistantError, RouteCommandError)):
+                raise
+            raise HomeAssistantError(
+                f"Failed to send turn-off command to "
+                f"{self._device_label}: {err}"
+            ) from err
         self._attr_is_on = False
         self._attr_effect = EFFECT_OFF
         self.async_write_ha_state()
