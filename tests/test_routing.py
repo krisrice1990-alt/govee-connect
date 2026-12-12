@@ -218,8 +218,10 @@ class OutcomeSafetyTests(unittest.TestCase):
                       R.CommandOutcome.CONFIRMED_APPLIED)
         self.assertIs(R.classify_outcome(dispatched=True, timed_out=True),
                       R.CommandOutcome.UNCERTAIN)
+        # R3: dispatched and accepted, but no ack/readback is
+        # sent-unconfirmed, never confirmed-applied.
         self.assertIs(R.classify_outcome(dispatched=True),
-                      R.CommandOutcome.UNCERTAIN)
+                      R.CommandOutcome.SENT_UNCONFIRMED)
 
     def test_uncertain_non_idempotent_never_blindly_resent(self):
         for kind in (R.CommandKind.TOGGLE, R.CommandKind.RELATIVE,
@@ -320,6 +322,65 @@ class IdentityTests(unittest.TestCase):
         a = R.DeviceIdentity("lan", "lan-1", sku="H6008", name="Lamp")
         b = R.DeviceIdentity("cloud", "cloud-1", sku="H6008", name="Lamp")
         self.assertFalse(R.same_device(a, b).same_device)
+
+
+class SentUnconfirmedTests(unittest.TestCase):
+    """R3/R7 pure-routing rules."""
+
+    def test_sent_unconfirmed_retry_safety(self):
+        self.assertTrue(R.may_retry_via_other_transport(
+            POWER_ON, R.CommandOutcome.SENT_UNCONFIRMED).allowed)
+        decision = R.may_retry_via_other_transport(
+            R.Operation("start", R.CommandKind.APPLIANCE_START),
+            R.CommandOutcome.SENT_UNCONFIRMED)
+        self.assertFalse(decision.allowed)
+        self.assertTrue(decision.requires_readback)
+
+    def test_classify_exception_type_text_never_not_sent(self):
+        class PlugAuthenticationError(Exception):
+            pass
+
+        for err in (
+            ValueError("x"), TypeError("x"), KeyError("x"),
+            Exception("unreachable"), Exception("not sent"),
+            PlugAuthenticationError("auth"),
+        ):
+            self.assertIs(
+                R.classify_exception(err), R.CommandOutcome.UNCERTAIN, err)
+        self.assertIs(
+            R.classify_exception(R.PreSendError("preflight")),
+            R.CommandOutcome.DEFINITELY_NOT_SENT)
+        self.assertIs(
+            R.classify_exception(ValueError("x"), dispatched=False),
+            R.CommandOutcome.DEFINITELY_NOT_SENT)
+
+    def test_expectation_merge_rules(self):
+        confirmed = R.StateObservation(
+            True, 200.0, Route.LAN, confirmed=True)
+        expectation = R.StateObservation(
+            False, 210.0, Route.CLOUD, expectation=True)
+        # Newer command expectation replaces, labelled unconfirmed.
+        result = R.merge_state(
+            confirmed, expectation, confirmed_protection_seconds=120.0)
+        self.assertTrue(result.accepted_incoming)
+        self.assertFalse(result.observation.confirmed)
+        self.assertTrue(result.observation.expectation)
+        # Stale cloud poll inside the window cannot undo it.
+        stale_poll = R.StateObservation(True, 220.0, Route.CLOUD)
+        result = R.merge_state(
+            expectation, stale_poll, confirmed_protection_seconds=120.0)
+        self.assertFalse(result.accepted_incoming)
+        self.assertIs(result.observation.value, False)
+        # A local report contradicting the expectation reconciles.
+        report = R.StateObservation(True, 230.0, Route.LAN)
+        result = R.merge_state(
+            expectation, report, confirmed_protection_seconds=120.0)
+        self.assertTrue(result.accepted_incoming)
+        # Stale cloud never overwrites newer confirmed local.
+        stale = R.StateObservation(False, 150.0, Route.CLOUD)
+        result = R.merge_state(
+            confirmed, stale, confirmed_protection_seconds=120.0)
+        self.assertFalse(result.accepted_incoming)
 
 
 class WiringTests(unittest.TestCase):

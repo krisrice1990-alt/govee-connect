@@ -16,6 +16,21 @@ from .entity import GoveeBLEEntity
 from .video_applicability import h6199_camera_controls_state
 
 PARALLEL_UPDATES = 0
+
+def _enforce_not_cloud_only(entity, feature: str) -> None:
+    """Refuse this local-only control under Cloud only (R4).
+
+    Zero local writes: raised before any coordinator setter runs.
+    """
+    from .coordinator import enforce_local_command_allowed
+    from .routing import RouteCommandError
+
+    hass = getattr(entity, "hass", None) or getattr(entity.coordinator, "hass", None)
+    try:
+        enforce_local_command_allowed(hass, entity.coordinator.address, feature)
+    except RouteCommandError as err:
+        raise HomeAssistantError(str(err)) from err
+
 _OPTIONS = {
     "strip_direction": ["clockwise", "anticlockwise"],
     "camera_position": ["top", "bottom"],
@@ -89,6 +104,7 @@ class GoveeBLEControlSelect(GoveeBLEEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         if option not in self.options:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="invalid_control_request")
+        _enforce_not_cloud_only(self, f"H6199 {self._control}")
         async with async_control_intent(self.coordinator, ControlIntent.USER):
             if h6199_camera_controls_state(self.coordinator.model, self.coordinator) is not CapabilityState.SUPPORTED:
                 raise ServiceValidationError(translation_domain=DOMAIN, translation_key="invalid_control_request")
@@ -125,6 +141,7 @@ class GoveeBLEConfiguredStringsSelect(GoveeBLEEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         if option not in self.options:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="invalid_control_request")
+        _enforce_not_cloud_only(self, "configured strings")
         try:
             await self.coordinator.async_set_configured_strings(int(option))
         except (BleakError, ValueError, TimeoutError) as error:
@@ -153,6 +170,7 @@ class GoveeBLEPowerOnBehaviourSelect(GoveeBLEEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         if option not in self.options:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="invalid_control_request")
+        _enforce_not_cloud_only(self, "power-on behaviour")
         try:
             await self.coordinator.async_set_power_on_behaviour(option)
         except (BleakError, ValueError, TimeoutError) as error:

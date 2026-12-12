@@ -353,11 +353,11 @@ class H60B0WiringTests(unittest.TestCase):
         for frame in (
             ports.build_h60b0_ripple_flow_frame(5),
             ports.build_h60b0_ct_frame(4000),
-            ports.build_h60b0_music_frame(True),
-            ports.build_h60b0_music_frame(False),
+            ports.build_h60b0_side_light_frame(True),
+            ports.build_h60b0_side_light_frame(False),
         ):
             self.assertTrue(ports.is_h60b0_native_frame(frame), frame.hex())
-        tampered = bytearray(ports.build_h60b0_music_frame(True))
+        tampered = bytearray(ports.build_h60b0_side_light_frame(True))
         tampered[10] = 1
         tampered[19] = plug.xor_checksum(bytes(tampered))
         self.assertFalse(ports.is_h60b0_native_frame(bytes(tampered)))
@@ -366,7 +366,7 @@ class H60B0WiringTests(unittest.TestCase):
             ports.parse_h60b0_ct_frame(ports.build_h60b0_ct_frame(4000)),
             4000)
         self.assertIsNone(
-            ports.parse_h60b0_ct_frame(ports.build_h60b0_music_frame(True)))
+            ports.parse_h60b0_ct_frame(ports.build_h60b0_side_light_frame(True)))
 
     def test_production_paths_reference_builders(self):
         # const/light imports pull the full catalogue + HA, so the
@@ -381,10 +381,10 @@ class H60B0WiringTests(unittest.TestCase):
         self.assertIn("is_h60b0_native_frame(frame)", validator)
         coordinator = (PKG / "coordinator.py").read_text()
         self.assertIn("async_set_h60b0_ripple_flow", coordinator)
-        self.assertIn("async_set_h60b0_music", coordinator)
+        self.assertIn("async_set_h60b0_side_light", coordinator)
         self.assertIn("GoveeH60B0RippleFlowSpeed",
                       (PKG / "number.py").read_text())
-        self.assertIn("GoveeH60B0MusicSwitch",
+        self.assertIn("GoveeH60B0SubLightSwitch",
                       (PKG / "switch.py").read_text())
         self.assertIn("plug_power_factor_pct",
                       (PKG / "sensor.py").read_text())
@@ -411,9 +411,9 @@ class StringsAndVersionTests(unittest.TestCase):
             "device_connection_preferences", options["data_description"])
         self.assertIn("verified_device_links", options["data_description"])
 
-    def test_version_050(self):
+    def test_version_051(self):
         manifest = json.loads((PKG / "manifest.json").read_text())
-        self.assertEqual(manifest["version"], "0.5.0")
+        self.assertEqual(manifest["version"], "0.5.1")
 
 
 if __name__ == "__main__":

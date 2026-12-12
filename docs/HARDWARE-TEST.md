@@ -113,9 +113,15 @@ including basic discovery and pairing.
    the fan follows; note the firmware. (Oscillation still sends the
    APK-derived frame; record whether it works — a capture of the
    app toggling oscillation would settle a known frame disagreement.)
-2. **H60B0:** set colour temperature (2000K, 4000K, 9000K), ripple
-   flow speed, and music mode on/off; record what the light does
-   for each, plus firmware.
+2. **H60B0:** set colour temperature (2000K, 4000K, 9000K) and
+   ripple flow speed; record what the light does for each, plus
+   firmware.
+3. **H60B0 sub-lights:** toggle Top, Side and Bottom light switches
+   independently; record which physical zone each controls. There
+   is no music switch: the frame previously labelled music is the
+   side-light switch, and the real music payload is not established.
+   If the Govee app can start music mode, a Bluetooth capture of
+   that would settle it.
 
 ## Unified routing (merged local + cloud device)
 
@@ -132,6 +138,17 @@ including basic discovery and pairing.
 3. A Bluetooth device must only merge after you confirm the verified
    link in the cloud entry options — record if anything merged
    without that confirmation (that would be a bug).
+4. **Cloud only = zero local writes:** with Cloud only set, use
+   every control including secondary ones (numbers, selects, effect
+   editor, services); confirm no Bluetooth/LAN command reaches the
+   device (e.g. device unreachable locally yet cloud commands work,
+   secondary local-only controls refuse). Local only = zero cloud
+   device writes.
+5. **State readback:** after a Cloud only command, the retained
+   local entity must show the new state; after a local command
+   with the device then made unavailable, record entity state,
+   diagnostics route/outcome, and whether anything was resent.
+   Entity IDs must be unchanged throughout.
 
 ## LAN lights and scenes
 

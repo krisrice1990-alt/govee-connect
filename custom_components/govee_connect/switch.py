@@ -41,6 +41,63 @@ def _cloud_available(entity: Any) -> bool:
     )
 
 
+def _entity_hass(entity: Any) -> Any:
+    return getattr(entity, "hass", None) or getattr(entity.coordinator, "hass", None)
+
+
+def _projected_power(entity: Any) -> bool | None:
+    """Reconciled per-device power from unified routing (R2), if known."""
+    from . import unified_routing
+
+    projected_state = getattr(unified_routing, "projected_state", None)
+    if projected_state is None:
+        return None
+    state = projected_state(_entity_hass(entity), _identity(entity.coordinator))
+    if state is not None and isinstance(state.get("power"), bool):
+        return state["power"]
+    return None
+
+
+def _enforce_local(entity: Any, feature: str) -> None:
+    """Refuse the direct local fallback under Cloud only (R4)."""
+    from .coordinator import enforce_local_command_allowed
+
+    try:
+        enforce_local_command_allowed(
+            _entity_hass(entity), entity.coordinator.address, feature)
+    except RouteCommandError as err:
+        raise HomeAssistantError(str(err)) from err
+
+
+class _ProjectedPowerMixin:
+    """Subscribe retained switches to the reconciled state (R2).
+
+    Cloud-routed commands and later cloud polls update the common
+    projection; without this subscription the retained local entity
+    kept showing its stale local value.  Entity IDs are unchanged.
+    """
+
+    _unsubscribe_projected: Any = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()  # type: ignore[misc]
+        from . import unified_routing
+
+        subscribe_state = getattr(unified_routing, "subscribe_state", None)
+        if subscribe_state is not None:
+            self._unsubscribe_projected = subscribe_state(
+                _entity_hass(self),
+                _identity(self.coordinator),  # type: ignore[attr-defined]
+                lambda *args: self.async_write_ha_state(),  # type: ignore[attr-defined]
+            )
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._unsubscribe_projected is not None:
+            self._unsubscribe_projected()
+            self._unsubscribe_projected = None
+        await super().async_will_remove_from_hass()  # type: ignore[misc]
+
+
 async def _dispatch(entity: Any, command: RoutedCommand, local_fn: Any) -> bool:
     """Route via UnifiedDeviceRouter when merged/Cloud only.
 
@@ -118,7 +175,8 @@ async def async_setup_entry(
     add_qualified()
     entry.async_on_unload(entry.runtime_data.async_add_listener(add_qualified))
     if entry.runtime_data.profile.supports_h60b0_native_frames:
-        async_add_entities([GoveeH60B0MusicSwitch(entry)])
+        async_add_entities([GoveeH60B0SubLightSwitch(entry, zone)
+                                for zone in ("top", "side", "bottom")])
 
 
 class GoveeBLEControlSwitch(GoveeBLEEntity, SwitchEntity):
@@ -171,13 +229,14 @@ class GoveeBLEControlSwitch(GoveeBLEEntity, SwitchEntity):
         )
         if await _dispatch(self, command, lambda: self._set_local(enabled)):
             return
+        _enforce_local(self, self._control)
         try:
             await self._set_local(enabled)
         except (BleakError, ValueError, TimeoutError) as error:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="device_command_failed") from error
 
 
-class GoveeIceMakerSwitch(GoveeApplianceEntity, SwitchEntity):
+class GoveeIceMakerSwitch(_ProjectedPowerMixin, GoveeApplianceEntity, SwitchEntity):
     """Start/cancel ice making for APK-confirmed H7172-family appliances."""
 
     _attr_name = "Ice Maker"
@@ -197,7 +256,8 @@ class GoveeIceMakerSwitch(GoveeApplianceEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
-        return self.coordinator.is_on
+        projected = _projected_power(self)
+        return projected if projected is not None else self.coordinator.is_on
 
     async def _set_power(self, enabled: bool) -> None:
         # Turning an appliance on is a start: an uncertain outcome
@@ -213,6 +273,7 @@ class GoveeIceMakerSwitch(GoveeApplianceEntity, SwitchEntity):
         if not await _dispatch(
             self, command, lambda: self.coordinator.async_set_power(enabled)
         ):
+            _enforce_local(self, "appliance power")
             await self.coordinator.async_set_power(enabled)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -222,7 +283,7 @@ class GoveeIceMakerSwitch(GoveeApplianceEntity, SwitchEntity):
         await self._set_power(False)
 
 
-class GoveePlugSwitch(GoveeApplianceEntity, SwitchEntity):
+class GoveePlugSwitch(_ProjectedPowerMixin, GoveeApplianceEntity, SwitchEntity):
     """One outlet of a BLE smart plug (APK layout, source-derived)."""
 
     def __init__(self, coordinator: GoveeApplianceCoordinator, outlet: int) -> None:
@@ -237,6 +298,10 @@ class GoveePlugSwitch(GoveeApplianceEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
+        if self._outlet == 0:
+            projected = _projected_power(self)
+            if projected is not None:
+                return projected
         states = (self.coordinator.data or {}).get("plug_switch_states")
         if states and self._outlet < len(states):
             return states[self._outlet]
@@ -261,6 +326,7 @@ class GoveePlugSwitch(GoveeApplianceEntity, SwitchEntity):
             command,
             lambda: self.coordinator.async_set_power(enabled, self._outlet),
         ):
+            _enforce_local(self, "plug power")
             await self.coordinator.async_set_power(enabled, self._outlet)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -270,7 +336,7 @@ class GoveePlugSwitch(GoveeApplianceEntity, SwitchEntity):
         await self._set_power(False)
 
 
-class GoveePlugTotalSwitch(GoveeApplianceEntity, SwitchEntity):
+class GoveePlugTotalSwitch(_ProjectedPowerMixin, GoveeApplianceEntity, SwitchEntity):
     """All outlets of a multi-outlet plug (H5089; also H5082-capable).
 
     Uses only evidenced frames: per-outlet mask writes on cmd 0x01 via
@@ -290,6 +356,11 @@ class GoveePlugTotalSwitch(GoveeApplianceEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
+        # Whole-device projected power off means every outlet is
+        # off; projected on does not prove each outlet, so the
+        # per-outlet local derivation still decides that case.
+        if _projected_power(self) is False:
+            return False
         states = (self.coordinator.data or {}).get("plug_switch_states")
         if not states or len(states) < self._outlets:
             return None
@@ -308,6 +379,7 @@ class GoveePlugTotalSwitch(GoveeApplianceEntity, SwitchEntity):
         if not await _dispatch(
             self, command, lambda: self._set_all_local(enabled)
         ):
+            _enforce_local(self, "plug power")
             await self._set_all_local(enabled)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -359,21 +431,37 @@ class GoveePlugNightLightSwitch(GoveeApplianceEntity, SwitchEntity):
 
 
 
-class GoveeH60B0MusicSwitch(GoveeBLEEntity, SwitchEntity):
-    """H60B0 music/mic mode (native frame, source-derived).
 
+class GoveeH60B0SubLightSwitch(GoveeBLEEntity, SwitchEntity):
+    """H60B0 top/side/bottom sub-light power switch (R1).
+
+    Frame ``33 30 <zone> <0|1>``: APK 7.6.21 BleProtocolH60B0
+    sub_switch=0x30, SUB_SWITCH_TOP=1/SIDE=2/BOTTOM=3.  The side
+    switch was previously mislabelled "Music mode"; real music
+    (sub_mode_music=0x13) has no established payload grammar in
+    the decompiled reference, so no music entity is exposed.
     No readback layout is evidenced, so state is unknown until
     set from here.  Routed like other BLE control switches when
     the device is merged/Cloud only.
     """
 
-    _attr_name = "Music mode"
+    _ZONES = {"top": 1, "side": 2, "bottom": 3}
 
-    def __init__(self, entry: GoveeBLEConfigEntry) -> None:
+    def __init__(self, entry: GoveeBLEConfigEntry, zone: str = "side") -> None:
         super().__init__(entry.runtime_data)
+        if zone not in self._ZONES:
+            raise ValueError(f"unknown H60B0 sub-light zone {zone!r}")
+        self._zone = zone
+        self._attr_name = f"{zone.capitalize()} light"
+        self._attr_translation_key = f"h60b0_{zone}_light"
+        # unique_id: the side switch keeps the legacy
+        # "_h60b0_music_mode" suffix so the existing entity
+        # registry entry (entity_id, name customisations,
+        # automations) survives the rename; only its displayed
+        # name/meaning is corrected.  Top/bottom are new entities.
+        suffix = "_h60b0_music_mode" if zone == "side" else f"_h60b0_{zone}_light"
         self._attr_unique_id = (
-            f"{self.coordinator.address.replace(':', '').lower()}"
-            "_h60b0_music_mode"
+            f"{self.coordinator.address.replace(':', '').lower()}{suffix}"
         )
         self._attr_device_info = self.coordinator.device_info
 
@@ -386,21 +474,27 @@ class GoveeH60B0MusicSwitch(GoveeBLEEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
-        return self.coordinator.h60b0_music_on
+        state = getattr(self.coordinator, f"h60b0_{self._zone}_light_on", None)
+        if state is None and self._zone == "side":
+            # Legacy mislabelled state key, read as fallback only.
+            state = getattr(self.coordinator, "h60b0_music_on", None)
+        return state
 
     async def _set(self, enabled: bool) -> None:
+        zone = self._ZONES[self._zone]
         command = RoutedCommand(
-            operation=Operation("h60b0_music", CommandKind.ABSOLUTE),
-            instance="h60b0_music",
+            operation=Operation(f"h60b0_{self._zone}_light", CommandKind.ABSOLUTE),
+            instance=f"h60b0_{self._zone}_light",
             value=1 if enabled else 0,
         )
         if await _dispatch(
             self, command,
-            lambda: self.coordinator.async_set_h60b0_music(enabled),
+            lambda: self.coordinator.async_set_h60b0_sub_light(zone, enabled),
         ):
             return
+        _enforce_local(self, f"H60B0 {self._zone} light")
         try:
-            await self.coordinator.async_set_h60b0_music(enabled)
+            await self.coordinator.async_set_h60b0_sub_light(zone, enabled)
         except (BleakError, ValueError, TimeoutError) as error:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

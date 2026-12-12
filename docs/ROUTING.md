@@ -183,3 +183,22 @@ Labelled remainder — **not** implemented yet, and not claimed:
 - Routed LAN commands do not apply software fades/transitions (the
   unrouted LAN path still does); segment lights and other
   local-only extras remain local-only operations.
+
+## 0.5.1 correctness fixes
+
+- Retained entities read a common per-device state projection
+  (local reports, cloud observations, labelled unconfirmed command
+  expectations); a successful cloud command updates the visible
+  local entity, and stale cloud polls do not overwrite newer local
+  state.
+- A local send with no acknowledgement is `sent_unconfirmed`, never
+  `confirmed_applied`. Only explicit ack/readback confirms.
+- Cloud only is enforced at shared local write boundaries
+  (Bluetooth command/effect writes, LAN writes, appliance writes,
+  secondary controls): zero local command writes. Passive status
+  queries are separate.
+- One dispatch can try every verified local transport (LAN and
+  Bluetooth) before configured cloud backup.
+- Exception type or message text never proves a command was not
+  sent; only typed pre-send failures allow fallback of unsafe
+  commands.

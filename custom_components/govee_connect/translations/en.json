@@ -24,6 +24,15 @@
       },
       "right_bar_enabled": {
         "name": "Right light bar enabled"
+      },
+      "h60b0_top_light": {
+        "name": "Top light"
+      },
+      "h60b0_side_light": {
+        "name": "Side light"
+      },
+      "h60b0_bottom_light": {
+        "name": "Bottom light"
       }
     },
     "number": {

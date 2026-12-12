@@ -7,7 +7,7 @@ link picker, uncertain outcomes never blindly resent — see
 docs/ROUTING.md); community ports wired, each gated to exactly
 the evidenced models (H5083 encrypted session, H5086 ee19
 electric incl. power factor, plug advertisement state,
-H7101/H7111 fan speed, H60B0 native CT/ripple/music — see
+H7101/H7111 fan speed, H60B0 native CT/ripple/sub-light switches (frame previously mislabelled music; corrected 0.5.1, real music payload not established) — see
 docs/SOURCE-INVENTORY.md; fan oscillation's captured frame is
 deliberately not sent, reason recorded there); scene library
 download is explicit one-shot only. All of it is offline-tested

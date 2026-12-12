@@ -625,7 +625,9 @@ class RoutedCommandTests(unittest.TestCase):
         self.assertEqual(session.control_calls, [])
         router = coord.router_for(coord.merged_devices[BLE_MAC])
         self.assertIs(router.last_decision.route, Route.BLUETOOTH)
-        self.assertIs(router.last_outcome, Outcome.CONFIRMED_APPLIED)
+        # R3: the local callable returned None with no ack/readback,
+        # so the outcome is sent-unconfirmed, not confirmed.
+        self.assertIs(router.last_outcome, Outcome.SENT_UNCONFIRMED)
 
     def test_local_only_sends_zero_cloud_commands(self):
         hass, session, coord, registry, local, entity = self._setup(
@@ -684,10 +686,10 @@ class RoutedCommandTests(unittest.TestCase):
         self.assertIn("do not blindly resend", router.last_fallback_reason)
 
     def test_not_sent_absolute_falls_back_to_cloud(self):
-        # Power off is absolute/idempotent; a pre-send refusal may
-        # fall back.
+        # Power off is absolute/idempotent; an explicit pre-send
+        # refusal (typed marker, R7) may fall back.
         hass, session, coord, registry, local, entity = self._setup(
-            local_error=ValueError("refused before send"),
+            local_error=R.PreSendError("refused before send"),
         )
         run(entity.async_turn_off())
         self.assertEqual(len(local.power_calls), 1)
@@ -730,7 +732,7 @@ class RoutedCommandTests(unittest.TestCase):
     def test_automatic_without_fallback_optin_no_cloud_backup(self):
         hass, session, coord, registry, local, entity = self._setup(
             options={"cloud_fallback": False},
-            local_error=ValueError("refused before send"),
+            local_error=R.PreSendError("refused before send"),
         )
         with self.assertRaises(Exception):
             run(entity.async_turn_off())
@@ -881,7 +883,10 @@ class StateProvenanceTests(unittest.TestCase):
         self.assertEqual(provenance["source"], "lan")
         self.assertTrue(provenance["confirmed"])
 
-    def test_routed_local_success_records_confirmed_state(self):
+    def test_routed_local_send_records_unconfirmed_expectation(self):
+        # R3: a None-returning local callable proves no confirmation;
+        # the projection carries an explicitly unconfirmed
+        # expectation, which a stale cloud poll still cannot undo.
         entry = ble_entry()
         hass, session, _ce, coord, registry = make_cloud(
             devices=[heater_device()], local_entries=[entry],
@@ -901,6 +906,9 @@ class StateProvenanceTests(unittest.TestCase):
         device = coord.merged_devices[BLE_MAC]
         router = coord.router_for(device)
         self.assertEqual(router.state_value("powerSwitch"), 1)
+        provenance = router.diagnostics()["state_provenance"]["powerSwitch"]
+        self.assertFalse(provenance["confirmed"])
+        self.assertTrue(provenance["expectation"])
         run(coord._async_update_data())  # stale poll: still on
         self.assertNotEqual(device.state.get("powerSwitch"), 0)
         self.assertEqual(router.state_value("powerSwitch"), 1)
@@ -1003,12 +1011,651 @@ class ApplianceDispatchTests(unittest.TestCase):
         self.assertEqual(session.control_calls, [])
 
 
+
+class ProjectionTests(unittest.TestCase):
+    """R2: retained entities read/subscribe the common projection."""
+
+    def _identity(self):
+        return R.DeviceIdentity(source="bluetooth", identifier=BLE_MAC)
+
+    def test_cloud_only_write_visible_in_projection_and_entity(self):
+        # The review reproduction: successful Cloud-only command must
+        # not leave the retained local entity showing the old state.
+        hass, session, coord, registry, local, entity = (
+            RoutedCommandTests()._setup(
+                options={R.DEVICE_PREFERENCES_OPTION: {
+                    R.normalize_identifier(BLE_MAC): "cloud_only"}},
+            )
+        )
+        self.assertFalse(entity.is_on)
+        run(entity.async_turn_on())
+        self.assertEqual(len(session.control_calls), 1)
+        self.assertEqual(local.power_calls, [])
+        projection = unified.projected_state(hass, self._identity())
+        self.assertIs(projection["power"], True)
+        provenance = projection["provenance"]["powerSwitch"]
+        self.assertEqual(provenance["source"], "cloud")
+        self.assertFalse(provenance["confirmed"])
+        self.assertTrue(provenance["expectation"])
+        self.assertTrue(entity.is_on)
+
+    def test_automatic_backup_write_visible(self):
+        hass, session, coord, registry, local, entity = (
+            RoutedCommandTests()._setup(
+                local_error=R.PreSendError("refused before send"),
+            )
+        )
+        run(entity.async_turn_on())
+        self.assertEqual(len(session.control_calls), 1)
+        self.assertIs(
+            unified.projected_state(hass, self._identity())["power"], True
+        )
+        self.assertTrue(entity.is_on)
+
+    def test_local_outage_cloud_poll_and_reconnect(self):
+        hass, session, coord, registry, local, entity = (
+            RoutedCommandTests()._setup(
+                session_state={BLE_MAC: {"powerSwitch": 1}},
+            )
+        )
+        # Local outage: cloud backup serves the command, projection on.
+        local.available = False
+        run(entity.async_turn_on())
+        self.assertEqual(local.power_calls, [])
+        self.assertIs(
+            unified.projected_state(hass, self._identity())["power"], True
+        )
+        # Subsequent cloud poll agreeing with the expectation clears
+        # the expectation flag (still unconfirmed observation).
+        run(coord._async_update_data())
+        projection = unified.projected_state(hass, self._identity())
+        self.assertIs(projection["power"], True)
+        self.assertFalse(
+            projection["provenance"]["powerSwitch"]["expectation"]
+        )
+        # Reconnect: a newer local report reconciles the projection.
+        registry.note_local_state(
+            self._identity(), {"powerSwitch": 0},
+            route=Route.BLUETOOTH, observed_at=time.time() + 5,
+        )
+        self.assertIs(
+            unified.projected_state(hass, self._identity())["power"], False
+        )
+
+    def test_stale_cloud_poll_and_conflicting_old_local_report(self):
+        hass, session, coord, registry, local, entity = (
+            RoutedCommandTests()._setup(
+                options={R.DEVICE_PREFERENCES_OPTION: {
+                    R.normalize_identifier(BLE_MAC): "cloud_only"}},
+                session_state={BLE_MAC: {"powerSwitch": 0}},
+            )
+        )
+        run(entity.async_turn_on())
+        # Stale cloud poll (pre-command value) inside the protection
+        # window must not snap the entity back off.
+        run(coord._async_update_data())
+        self.assertIs(
+            unified.projected_state(hass, self._identity())["power"], True
+        )
+        # A conflicting local report timestamped before the command
+        # is old news and must not overwrite the expectation.
+        registry.note_local_state(
+            self._identity(), {"powerSwitch": 0},
+            route=Route.BLUETOOTH, observed_at=time.time() - 1000,
+        )
+        self.assertIs(
+            unified.projected_state(hass, self._identity())["power"], True
+        )
+        self.assertTrue(entity.is_on)
+
+    def test_restart_reseeds_projection_from_cloud_poll(self):
+        # Fresh registry/coordinator (restart): first cloud poll
+        # seeds the projection before any command is sent.
+        hass, session, coord, registry, local, entity = (
+            RoutedCommandTests()._setup(
+                session_state={BLE_MAC: {"powerSwitch": 1}},
+            )
+        )
+        self.assertIsNone(unified.projected_state(hass, self._identity()))
+        run(coord._async_update_data())
+        self.assertIs(
+            unified.projected_state(hass, self._identity())["power"], True
+        )
+        self.assertTrue(entity.is_on)
+
+    def test_restart_reseeds_projection_from_local_report(self):
+        hass = FakeHass([], FakeSession([]))
+        registry = unified.get_registry(hass)
+        identity = self._identity()
+        self.assertIsNone(unified.projected_state(hass, identity))
+        unified.note_local_state(
+            hass, identity, {"powerSwitch": 1}, route=Route.BLUETOOTH
+        )
+        self.assertIs(unified.projected_state(hass, identity)["power"], True)
+
+    def test_subscribe_state_notifies_and_unsubscribes(self):
+        hass, session, coord, registry, local, entity = (
+            RoutedCommandTests()._setup(
+                options={R.DEVICE_PREFERENCES_OPTION: {
+                    R.normalize_identifier(BLE_MAC): "cloud_only"}},
+            )
+        )
+        calls = []
+        unsubscribe = unified.subscribe_state(
+            hass, self._identity(), lambda: calls.append(1)
+        )
+        run(entity.async_turn_on())
+        self.assertTrue(calls)
+        count = len(calls)
+        unsubscribe()
+        run(entity.async_turn_off())
+        self.assertEqual(len(calls), count)
+        self.assertIs(
+            unified.projected_state(hass, self._identity())["power"], False
+        )
+
+    def test_enforce_not_cloud_only_contract(self):
+        hass, session, coord, registry, local, entity = (
+            RoutedCommandTests()._setup(
+                options={R.DEVICE_PREFERENCES_OPTION: {
+                    R.normalize_identifier(BLE_MAC): "cloud_only"}},
+            )
+        )
+        with self.assertRaises(R.RouteCommandError) as ctx:
+            unified.enforce_not_cloud_only(
+                hass, self._identity(), "ripple flow speed"
+            )
+        self.assertIs(ctx.exception.outcome, Outcome.DEFINITELY_NOT_SENT)
+        self.assertIn("ripple flow speed", str(ctx.exception))
+        # No registry: no-op.  Automatic device: no-op.
+        unified.enforce_not_cloud_only(
+            FakeHass([], FakeSession([])), self._identity(), "feature"
+        )
+        hass2, *_rest = RoutedCommandTests()._setup()
+        unified.enforce_not_cloud_only(hass2, self._identity(), "feature")
+
+    def test_appliance_switch_consumes_projection(self):
+        device = heater_device()
+        device["capabilities"].append(
+            {"type": "devices.capabilities.toggle", "instance": "childLock",
+             "parameters": {}}
+        )
+        entry = ble_entry()
+        hass, session, _ce, coord, registry = make_cloud(
+            devices=[device], local_entries=[entry],
+            options={
+                "cloud_fallback": True,
+                R.VERIFIED_LINKS_OPTION: {
+                    R.normalize_identifier(BLE_MAC): BLE_MAC},
+                R.DEVICE_PREFERENCES_OPTION: {
+                    R.normalize_identifier(BLE_MAC): "cloud_only"},
+            },
+        )
+        register_local(registry, entry, Route.BLUETOOTH)
+        run(coord.async_discover())
+        local = FakeLocalCoordinator(hass)
+        local.child_lock = False
+        entity = appliance_ent_mod.GoveeApplianceControlSwitch(
+            local, "child_lock"
+        )
+        entity.hass = hass
+        self.assertFalse(entity.is_on)
+        run(entity.async_turn_on())
+        self.assertEqual(len(session.control_calls), 1)
+        # Local coordinator never changed; the projection drives it.
+        self.assertFalse(local.child_lock)
+        self.assertTrue(entity.is_on)
+
+
+class HonestOutcomeTests(unittest.TestCase):
+    """R3: sent-unconfirmed is not confirmed, anywhere."""
+
+    def test_none_returning_local_callable_is_sent_unconfirmed(self):
+        async def no_ack(command):
+            pass
+
+        adapter = unified.local_adapter(Route.LAN, no_ack)
+        outcome = run(adapter.execute(
+            R.RoutedCommand(R.Operation("power"), power=True)
+        ))
+        self.assertIs(outcome, Outcome.SENT_UNCONFIRMED)
+
+    def test_explicit_ack_is_confirmed_and_recorded_confirmed(self):
+        async def acked(command):
+            return Outcome.CONFIRMED_APPLIED
+
+        router = R.UnifiedDeviceRouter(key="t")
+        result = run(router.async_execute(
+            R.RoutedCommand(R.Operation("power"), power=True),
+            [unified.local_adapter(Route.LAN, acked)],
+        ))
+        self.assertIs(result.outcome, Outcome.CONFIRMED_APPLIED)
+        provenance = router.diagnostics()["state_provenance"]["powerSwitch"]
+        self.assertTrue(provenance["confirmed"])
+        self.assertFalse(provenance["expectation"])
+        health = router.selector._health[Route.LAN]
+        self.assertIsNotNone(health.last_success_at)
+
+    def test_sent_unconfirmed_health_and_provenance_not_confirmed(self):
+        async def no_ack(command):
+            pass
+
+        router = R.UnifiedDeviceRouter(key="t")
+        result = run(router.async_execute(
+            R.RoutedCommand(R.Operation("power"), power=True),
+            [unified.local_adapter(Route.LAN, no_ack)],
+        ))
+        self.assertIs(result.outcome, Outcome.SENT_UNCONFIRMED)
+        provenance = router.diagnostics()["state_provenance"]["powerSwitch"]
+        self.assertFalse(provenance["confirmed"])
+        self.assertTrue(provenance["expectation"])
+        health = router.selector._health[Route.LAN]
+        self.assertIsNone(health.last_success_at)
+        self.assertIsNotNone(health.last_sent_at)
+        self.assertEqual(health.consecutive_failures, 0)
+        self.assertEqual(router.selector.backoff_until(Route.LAN), 0.0)
+
+    def test_cloud_http_success_is_sent_unconfirmed(self):
+        hass, session, coord, registry, local, entity = (
+            RoutedCommandTests()._setup(
+                options={R.DEVICE_PREFERENCES_OPTION: {
+                    R.normalize_identifier(BLE_MAC): "cloud_only"}},
+            )
+        )
+        run(entity.async_turn_on())
+        router = coord.router_for(coord.merged_devices[BLE_MAC])
+        self.assertIs(router.last_outcome, Outcome.SENT_UNCONFIRMED)
+
+    def test_delayed_verification_failure_feeds_health(self):
+        hass = FakeHass([], FakeSession([]))
+        registry = unified.get_registry(hass)
+        identity = R.DeviceIdentity(
+            source="lan", identifier=LAN_ID, verified_id=LAN_ID
+        )
+
+        # Seed an expectation directly through the router, then a
+        # settled local report contradicts it (LAN _expect revert).
+        router = registry._router_for_identity(identity, create=True)
+        sent_at = time.time()
+        router.note_state(
+            "powerSwitch", 1, observed_at=sent_at,
+            source=Route.LAN, expectation=True,
+        )
+        registry.note_local_state(
+            identity, {"powerSwitch": 0}, route=Route.LAN,
+            observed_at=sent_at + 2,
+        )
+        self.assertIs(
+            unified.projected_state(hass, identity)["power"], False
+        )
+        self.assertGreater(
+            router.selector.backoff_until(Route.LAN), time.monotonic()
+        )
+        self.assertIn("Delayed verification", router.last_fallback_reason)
+
+
+class MultipleLocalPathTests(unittest.TestCase):
+    """R5: all applicable local paths before cloud backup."""
+
+    def _merged_lan_ble(self):
+        lan = lan_entry()
+        ble = ble_entry()
+        hass, session, _ce, coord, registry = make_cloud(
+            devices=[light_device()], local_entries=[lan, ble],
+            options={
+                "cloud_fallback": True,
+                R.VERIFIED_LINKS_OPTION: {
+                    R.normalize_identifier(LAN_ID): BLE_MAC},
+            },
+        )
+        lan_identity = register_local(registry, lan, Route.LAN)
+        register_local(registry, ble, Route.BLUETOOTH)
+        run(coord.async_discover())
+        self.assertIn(LAN_ID, coord.merged_devices)
+        return hass, session, coord, registry, lan_identity
+
+    def test_lan_failure_ble_success_zero_cloud(self):
+        hass, session, coord, registry, lan_identity = self._merged_lan_ble()
+        ble_identity = R.DeviceIdentity(
+            source="bluetooth", identifier=BLE_MAC
+        )
+        calls = []
+
+        async def lan_fail(command):
+            calls.append("lan")
+            raise R.PreSendError("LAN unreachable before send")
+
+        async def ble_ok(command):
+            calls.append("ble")
+
+        registry.register_local_adapter(
+            ble_identity,
+            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1"),
+        )
+        routed = run(unified.async_dispatch_local(
+            hass, lan_identity,
+            R.RoutedCommand(R.Operation("power"), power=True),
+            unified.local_adapter(Route.LAN, lan_fail, source_id="lan-1"),
+        ))
+        self.assertTrue(routed)
+        self.assertEqual(calls, ["lan", "ble"])
+        self.assertEqual(session.control_calls, [])
+        projection = unified.projected_state(hass, lan_identity)
+        self.assertIs(projection["power"], True)
+        self.assertEqual(
+            projection["provenance"]["powerSwitch"]["source"], "bluetooth"
+        )
+
+    def test_ble_only_capability_on_lan_discovered_device(self):
+        hass, session, coord, registry, lan_identity = self._merged_lan_ble()
+        ble_identity = R.DeviceIdentity(
+            source="bluetooth", identifier=BLE_MAC
+        )
+        calls = []
+
+        async def ble_ok(command):
+            calls.append(command.instance)
+
+        registry.register_local_adapter(
+            ble_identity,
+            unified.local_adapter(
+                Route.BLUETOOTH, ble_ok, source_id="ble-1",
+                supports=lambda command: command.instance == "ble_feature",
+            ),
+        )
+
+        async def lan_never(command):
+            calls.append("lan")
+
+        routed = run(unified.async_dispatch_local(
+            hass, lan_identity,
+            R.RoutedCommand(
+                R.Operation("ble_feature"), instance="ble_feature", value=1
+            ),
+            unified.local_adapter(
+                Route.LAN, lan_never, source_id="lan-1",
+                supports=lambda command: False,
+            ),
+        ))
+        self.assertTrue(routed)
+        self.assertEqual(calls, ["ble_feature"])
+        self.assertEqual(session.control_calls, [])
+
+    def test_no_cloud_configured_lan_failure_ble_success(self):
+        hass = FakeHass([], FakeSession([]))
+        registry = unified.get_registry(hass)
+        lan_identity = R.DeviceIdentity(
+            source="lan", identifier=LAN_ID, verified_id=LAN_ID
+        )
+        ble_identity = R.DeviceIdentity(
+            source="bluetooth", identifier=BLE_MAC, verified_id=LAN_ID
+        )
+        registry.register_local("lan-entry", lan_identity, Route.LAN)
+        registry.register_local("ble-entry", ble_identity, Route.BLUETOOTH)
+        self.assertEqual(
+            len(registry.local_registrations_for(lan_identity)), 2
+        )
+        calls = []
+
+        async def lan_fail(command):
+            calls.append("lan")
+            raise R.PreSendError("refused before send")
+
+        async def ble_ok(command):
+            calls.append("ble")
+
+        registry.register_local_adapter(
+            ble_identity,
+            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1"),
+        )
+        routed = run(unified.async_dispatch_local(
+            hass, lan_identity,
+            R.RoutedCommand(R.Operation("power"), power=True),
+            unified.local_adapter(Route.LAN, lan_fail, source_id="lan-1"),
+        ))
+        self.assertTrue(routed)
+        self.assertEqual(calls, ["lan", "ble"])
+
+    def test_lookalike_adapter_never_collected(self):
+        # Same SKU/name, no verified link: the Bluetooth adapter is
+        # not a path for the LAN device, and dispatch stays direct.
+        hass = FakeHass([], FakeSession([]))
+        registry = unified.get_registry(hass)
+        lan_identity = R.DeviceIdentity(
+            source="lan", identifier=LAN_ID, verified_id=LAN_ID,
+            sku="H6008", name="Lamp",
+        )
+        ble_identity = R.DeviceIdentity(
+            source="bluetooth", identifier=LAN_ID,
+            sku="H6008", name="Lamp",
+        )
+        calls = []
+
+        async def ble_ok(command):
+            calls.append("ble")
+
+        registry.register_local_adapter(
+            ble_identity,
+            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1"),
+        )
+
+        async def lan_ok(command):
+            calls.append("lan")
+
+        routed = run(unified.async_dispatch_local(
+            hass, lan_identity,
+            R.RoutedCommand(R.Operation("power"), power=True),
+            unified.local_adapter(Route.LAN, lan_ok, source_id="lan-1"),
+        ))
+        self.assertFalse(routed)  # caller runs its direct local path
+        self.assertEqual(calls, [])
+
+    def test_uncertain_unsafe_lan_never_replayed_on_ble_or_cloud(self):
+        hass, session, coord, registry, lan_identity = self._merged_lan_ble()
+        ble_identity = R.DeviceIdentity(
+            source="bluetooth", identifier=BLE_MAC
+        )
+        calls = []
+
+        async def lan_uncertain(command):
+            calls.append("lan")
+            raise TimeoutError("reply lost after write")
+
+        async def ble_ok(command):
+            calls.append("ble")
+
+        registry.register_local_adapter(
+            ble_identity,
+            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1"),
+        )
+        with self.assertRaises(R.RouteCommandError) as ctx:
+            run(unified.async_dispatch_local(
+                hass, lan_identity,
+                R.RoutedCommand(
+                    R.Operation("start", R.CommandKind.APPLIANCE_START),
+                    power=True,
+                ),
+                unified.local_adapter(
+                    Route.LAN, lan_uncertain, source_id="lan-1"
+                ),
+            ))
+        self.assertIs(ctx.exception.outcome, Outcome.UNCERTAIN)
+        self.assertEqual(calls, ["lan"])
+        self.assertEqual(session.control_calls, [])
+
+    def test_uncertain_idempotent_lan_may_fall_back_to_ble(self):
+        hass, session, coord, registry, lan_identity = self._merged_lan_ble()
+        ble_identity = R.DeviceIdentity(
+            source="bluetooth", identifier=BLE_MAC
+        )
+        calls = []
+
+        async def lan_uncertain(command):
+            calls.append("lan")
+            raise TimeoutError("reply lost after write")
+
+        async def ble_ok(command):
+            calls.append("ble")
+
+        registry.register_local_adapter(
+            ble_identity,
+            unified.local_adapter(Route.BLUETOOTH, ble_ok, source_id="ble-1"),
+        )
+        routed = run(unified.async_dispatch_local(
+            hass, lan_identity,
+            R.RoutedCommand(R.Operation("power"), power=False),
+            unified.local_adapter(Route.LAN, lan_uncertain, source_id="lan-1"),
+        ))
+        self.assertTrue(routed)
+        self.assertEqual(calls, ["lan", "ble"])
+        self.assertEqual(session.control_calls, [])
+
+
+class PreSendClassificationTests(unittest.TestCase):
+    """R7: type/text alone never proves not-sent."""
+
+    def test_classify_local_exception_matrix(self):
+        class PlugAuthenticationError(Exception):
+            pass
+
+        class InsufficientEvidenceError(ValueError):
+            pass
+
+        for err in (
+            ValueError("bad value"),
+            TypeError("bad type"),
+            KeyError("missing"),
+            Exception("device unreachable"),
+            Exception("command not sent"),
+            PlugAuthenticationError("auth refused"),
+            InsufficientEvidenceError("unproven"),
+            TimeoutError("reply lost"),
+        ):
+            self.assertIs(
+                unified.classify_local_exception(err), Outcome.UNCERTAIN, err
+            )
+            self.assertIs(R.classify_exception(err), Outcome.UNCERTAIN, err)
+        self.assertIs(
+            unified.classify_local_exception(R.PreSendError("preflight")),
+            Outcome.DEFINITELY_NOT_SENT,
+        )
+        self.assertIs(
+            unified.classify_local_exception(
+                R.RouteCommandError(Outcome.REJECTED, "no")
+            ),
+            Outcome.REJECTED,
+        )
+
+    def test_write_then_raise_never_falls_back_unsafe(self):
+        class PlugAuthenticationError(Exception):
+            pass
+
+        class InsufficientEvidenceError(ValueError):
+            pass
+
+        errors = [
+            ValueError("bad value"),
+            TypeError("bad type"),
+            KeyError("missing"),
+            Exception("device unreachable"),
+            Exception("command not sent"),
+            PlugAuthenticationError("auth refused"),
+            InsufficientEvidenceError("unproven"),
+        ]
+        for error in errors:
+            with self.subTest(error=repr(error)):
+                writes = []
+                cloud_writes = []
+
+                async def write_then_raise(command, _error=error):
+                    writes.append(1)  # frame already sent
+                    raise _error
+
+                async def cloud_ok(command):
+                    cloud_writes.append(1)
+                    return Outcome.SENT_UNCONFIRMED
+
+                router = R.UnifiedDeviceRouter(
+                    key="t", cloud_configured=True, cloud_backup_enabled=True
+                )
+                with self.assertRaises(R.RouteCommandError) as ctx:
+                    run(router.async_execute(
+                        R.RoutedCommand(
+                            R.Operation(
+                                "start", R.CommandKind.APPLIANCE_START
+                            ),
+                            power=True,
+                        ),
+                        [
+                            unified.local_adapter(
+                                Route.BLUETOOTH, write_then_raise
+                            ),
+                            R.TransportAdapter(
+                                route=Route.CLOUD, execute=cloud_ok
+                            ),
+                        ],
+                    ))
+                self.assertIs(ctx.exception.outcome, Outcome.UNCERTAIN)
+                self.assertEqual(writes, [1])
+                self.assertEqual(cloud_writes, [])
+
+    def test_explicit_pre_send_marker_allows_unsafe_fallback(self):
+        cloud_writes = []
+
+        async def refused(command):
+            raise R.PreSendError("validated before any frame")
+
+        async def cloud_ok(command):
+            cloud_writes.append(1)
+            return Outcome.SENT_UNCONFIRMED
+
+        router = R.UnifiedDeviceRouter(
+            key="t", cloud_configured=True, cloud_backup_enabled=True
+        )
+        result = run(router.async_execute(
+            R.RoutedCommand(
+                R.Operation("start", R.CommandKind.APPLIANCE_START),
+                power=True,
+            ),
+            [
+                unified.local_adapter(Route.BLUETOOTH, refused),
+                R.TransportAdapter(route=Route.CLOUD, execute=cloud_ok),
+            ],
+        ))
+        self.assertIs(result.decision.route, Route.CLOUD)
+        self.assertEqual(cloud_writes, [1])
+
+    def test_classify_cloud_exception_matrix(self):
+        classify = cloud_coord_mod.classify_cloud_exception
+        network = cloud_api.CloudApiError("Could not reach Govee cloud")
+        network.__cause__ = ConnectionError("reset")
+        self.assertIs(classify(network), Outcome.UNCERTAIN)
+        http = cloud_api.CloudApiError("Govee cloud returned HTTP 500")
+        self.assertIs(classify(http), Outcome.REJECTED)
+        self.assertIs(
+            classify(cloud_api.CloudAuthError("rejected")), Outcome.REJECTED
+        )
+        # Generic HomeAssistantError text/type proves nothing now.
+        self.assertIs(
+            classify(_HomeAssistantError("unreachable")), Outcome.UNCERTAIN
+        )
+        self.assertIs(
+            classify(cloud_coord_mod._PreSendHomeAssistantError("refused")),
+            Outcome.DEFINITELY_NOT_SENT,
+        )
+
+
 class WiringSourceTests(unittest.TestCase):
     def test_entities_dispatch_through_router(self):
         for name in ("light.py", "switch.py", "appliance_control_entities.py",
                      "cloud_entities.py"):
             source = (PKG / name).read_text()
             self.assertIn("async_dispatch_local", source, name) if name != "cloud_entities.py" else self.assertIn("router_for", source)
+        for name in ("light.py", "appliance_control_entities.py"):
+            source = (PKG / name).read_text()
+            self.assertIn("projected_state", source, name)
+            self.assertIn("subscribe_state", source, name)
+            self.assertIn("register_local_adapter", source, name)
         flow = (PKG / "config_flow.py").read_text()
         self.assertIn("_cloud_device_option_fields", flow)
         self.assertIn("this device only", flow)

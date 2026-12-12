@@ -180,7 +180,7 @@ class CapturedFrameTests(unittest.TestCase):
                          (2000).to_bytes(2, "big"))
         # 33 30 02 01 -> xor = 00
         self.assertEqual(
-            ports.build_h60b0_music_frame(True).hex(),
+            ports.build_h60b0_side_light_frame(True).hex(),
             "3330020100000000000000000000000000000000")
 
 
