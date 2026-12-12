@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.5.0 beta. Devices that
+**Local first, cloud second.** Version 0.5.1 beta. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -37,6 +37,9 @@ is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 
 ## What is in this release
 
+Not all Govee products. Support is per model and per transport;
+see [docs/SUPPORT.md](docs/SUPPORT.md).
+
 - Local Bluetooth control and passive Bluetooth sensor reading
 - Local LAN control for lights with LAN Control enabled in the
   Govee Home app
@@ -59,7 +62,8 @@ is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
   encrypted BLE session, H5086 electric notifications (encrypted
   or plaintext, incl. power factor), plug advertisement on/off
   state, H7101/H7111 fan speed, and H60B0 native colour
-  temperature / ripple flow speed / music mode (see
+  temperature / ripple flow speed / top, side and bottom
+  sub-light switches (see
   [docs/SOURCE-INVENTORY.md](docs/SOURCE-INVENTORY.md))
 - LAN scenes incl. parameter-less scenes through the real LAN helper.
   The scene library is cache-only by default: nothing downloads at
@@ -81,7 +85,7 @@ is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
   fallback reason per device
 - Any promise that a specific model is hardware-proven. Support is
   per model and per transport, and the matrix is still being built
-  from real-device reports. Nothing in 0.5.0 — unified routing,
+  from real-device reports. Nothing in 0.5.1 — unified routing,
   the community ports, the plug strips — has been proven on real
   hardware by this project yet; it is unit-tested offline with
   fake transports. Owners with real hardware: please follow

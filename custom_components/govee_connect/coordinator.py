@@ -115,6 +115,42 @@ UPLOAD_ACK_TIMEOUT = 2.0
 
 _LOGGER = logging.getLogger(__name__)
 
+
+def enforce_local_command_allowed(hass: Any, address: str, feature: str) -> None:
+    """Refuse a secondary local (BLE) command under Cloud only (R4).
+
+    Shared boundary for secondary controls that have no cloud
+    equivalent (number/select entities and the coordinator setters
+    behind them): under the per-device Cloud only preference the
+    feature is refused with zero local writes instead of silently
+    using BLE.  Delegates to unified_routing.enforce_not_cloud_only
+    (core contract); if that helper is not present yet, applies the
+    identical check against the routing registry directly so the
+    policy is never fail-open.
+    """
+    from .routing import (
+        CommandOutcome,
+        ConnectionPreference,
+        DeviceIdentity,
+        RouteCommandError,
+    )
+    from . import unified_routing
+
+    identity = DeviceIdentity(source="bluetooth", identifier=address)
+    enforce = getattr(unified_routing, "enforce_not_cloud_only", None)
+    if enforce is not None:
+        enforce(hass, identity, feature)
+        return
+    registry = unified_routing.peek_registry(hass)
+    if registry is not None and registry.preference_for_local(identity) is (
+        ConnectionPreference.CLOUD_ONLY
+    ):
+        raise RouteCommandError(
+            CommandOutcome.DEFINITELY_NOT_SENT,
+            f"Cloud only is set for this device; {feature} is a "
+            "local-only control and was not sent locally",
+        )
+
 DISCONNECT_DELAY = 15
 KEEP_ALIVE_INTERVAL = 5
 STATE_QUERY_EVERY_N_KEEP_ALIVES = 3
@@ -265,10 +301,16 @@ class GoveeBLECoordinator(
         self.gradient: int | None = None
         self.camera_status = "unknown"
         self.music_mode = "off"
-        # H60B0 native ripple/music state (None = never set here;
-        # no readback layout is evidenced, so never invented).
+        # H60B0 native ripple/sub-light state (None = never set
+        # here; no readback layout is evidenced, so never invented).
+        # R1: 33 30 <zone> is sub-light power (1=top, 2=side,
+        # 3=bottom per APK BleProtocolH60B0), not music.  The old
+        # h60b0_music_on key was never persisted; the side-light
+        # entity still reads it as a fallback if present.
         self.h60b0_ripple_speed: int | None = None
-        self.h60b0_music_on: bool | None = None
+        self.h60b0_top_light_on: bool | None = None
+        self.h60b0_side_light_on: bool | None = None
+        self.h60b0_bottom_light_on: bool | None = None
         self.video_mode = "off"
         self.diy_code: int | None = None
         self.color_mode: ParsedMode | None = None
@@ -1472,6 +1514,7 @@ class GoveeBLECoordinator(
 
     async def async_set_h6199_control(self, control: str, value: int, *, timeout: float = 2.0) -> None:
         """Write one register and require a fresh reply, never an ACK or cached value."""
+        self._enforce_not_cloud_only(f"H6199 {control}")
         packet = build_h6199_control(control, value)
 
         def qualified() -> None:
@@ -1661,6 +1704,7 @@ class GoveeBLECoordinator(
                 self._mask_transaction = None
 
     async def async_set_configured_strings(self, count: int) -> None:
+        self._enforce_not_cloud_only("configured strings")
         packet = build_configured_strings(count, self.profile)
         command = parse_command_result(packet, self.model, profile=self.profile).parsed
         if command is None:
@@ -1693,14 +1737,17 @@ class GoveeBLECoordinator(
                 raise ValueError("Configured strings changed but bulb state could not be read")
 
     async def async_set_boolean_control(self, control: str, enabled: bool) -> None:
+        self._enforce_not_cloud_only(control)
         await self._async_set_verified_setting(control, enabled)
 
     async def async_set_low_blue_light(self, *, enabled: bool | None = None, level: int | None = None) -> None:
+        self._enforce_not_cloud_only("low-blue-light")
         from .low_blue_light import async_set_setting
 
         await async_set_setting(self, enabled=enabled, level=level)
 
     async def async_set_power_on_behaviour(self, value: str) -> None:
+        self._enforce_not_cloud_only("power-on behaviour")
         await self._async_set_verified_setting("power_on_behaviour", value)
 
     async def _async_set_verified_setting(self, control: str, value: bool | str) -> None:
@@ -2453,6 +2500,7 @@ class GoveeBLECoordinator(
         final_packet: bytes | None = None,
         before_final: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
+        self._enforce_not_cloud_only("local Bluetooth effect")
         """Write a transaction; an injected writer owns its connection and never retries.
 
         ACKs correlate by subscription, profile generation and completed subtype.
@@ -2855,6 +2903,11 @@ class GoveeBLECoordinator(
         write_guard: Callable[[], None] | None = None,
         state_values: Mapping[str, Any] | None = None,
     ) -> None:
+        # R4 shared boundary: every BLE command write (entities,
+        # services, editor/effect paths, recovery) refuses under
+        # Cloud only.  Queries use _async_write_packet directly and
+        # are passive observations, not command writes.
+        self._enforce_not_cloud_only("local Bluetooth command")
         attempts = self._static_write_attempts
         try:
             await self._async_send_command(packet, write_guard=write_guard, state_values=state_values)
@@ -2901,8 +2954,13 @@ class GoveeBLECoordinator(
                         if "already shutdown" in s or "not found" in s:
                             await asyncio.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
 
+    def _enforce_not_cloud_only(self, feature: str) -> None:
+        enforce_local_command_allowed(
+            getattr(self, "hass", None), self.address, feature)
+
     async def async_set_h60b0_ripple_flow(self, speed: int) -> None:
         """H60B0 ripple flow speed (native frame, H60B0 only)."""
+        self._enforce_not_cloud_only("H60B0 ripple flow speed")
         if not self.profile.supports_h60b0_native_frames:
             raise ValueError(
                 f"{self.model}: ripple flow frame is evidenced "
@@ -2914,17 +2972,35 @@ class GoveeBLECoordinator(
         self.h60b0_ripple_speed = int(speed)
         self.async_set_updated_data(self.data or {})
 
-    async def async_set_h60b0_music(self, on: bool) -> None:
-        """H60B0 music/mic mode (native frame, H60B0 only)."""
+    async def async_set_h60b0_sub_light(self, zone: int, on: bool) -> None:
+        """H60B0 sub-light power: zone 1=top, 2=side, 3=bottom.
+
+        Frame ``33 30 <zone> <0|1>`` (APK sub_switch).  The side
+        zone was previously mislabelled "music mode"; real music
+        (sub_mode_music=0x13) has no established payload grammar in
+        the 7.6.21 reference, so it is not sent.
+        """
+        names = {1: "top", 2: "side", 3: "bottom"}
+        if zone not in names:
+            raise ValueError(f"H60B0 sub-light zone must be 1, 2 or 3, got {zone!r}")
+        self._enforce_not_cloud_only(f"H60B0 {names[zone]} light")
         if not self.profile.supports_h60b0_native_frames:
             raise ValueError(
-                f"{self.model}: music frame is evidenced "
+                f"{self.model}: sub-light switch frame is evidenced "
                 "for H60B0 only; refusing to guess")
-        from .community_ports_protocol import build_h60b0_music_frame
+        from .community_ports_protocol import build_h60b0_sub_switch_frame
 
-        await self.send_command(build_h60b0_music_frame(on))
-        self.h60b0_music_on = bool(on)
+        await self.send_command(build_h60b0_sub_switch_frame(zone, on))
+        setattr(self, f"h60b0_{names[zone]}_light_on", bool(on))
+        if zone == 2 and hasattr(self, "h60b0_music_on"):
+            # Legacy mislabelled state key: superseded by
+            # h60b0_side_light_on (read as fallback only).
+            self.h60b0_music_on = None  # type: ignore[attr-defined]
         self.async_set_updated_data(self.data or {})
+
+    async def async_set_h60b0_side_light(self, on: bool) -> None:
+        """H60B0 side-light power (``33 30 02 <0|1>``)."""
+        await self.async_set_h60b0_sub_light(2, on)
 
     def _record_packet(
         self,

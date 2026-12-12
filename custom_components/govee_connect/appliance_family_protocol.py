@@ -28,6 +28,7 @@ physical device until tested against one.
 
 from __future__ import annotations
 
+
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -61,6 +62,10 @@ class LocalVerdict(StrEnum):
 
 
 class InsufficientEvidenceError(ValueError):
+    # Pure builders raise this before any frame exists: explicit
+    # pre-send marker for routing classifiers (R7).
+    pre_send = True
+
     """Raised when no APK-evidenced local layout exists for the request."""
 
 

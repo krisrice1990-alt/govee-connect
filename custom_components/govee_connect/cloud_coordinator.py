@@ -70,6 +70,7 @@ from .routing import (
     CommandOutcome,
     ConnectionPreference,
     DeviceIdentity,
+    PreSendError,
     Route,
     RouteCommandError,
     RoutedCommand,
@@ -117,25 +118,38 @@ _CLOUD_INSTANCE_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
+class _PreSendHomeAssistantError(HomeAssistantError, PreSendError):
+    """Policy refusal raised before any cloud request is sent (R7).
+
+    Still a HomeAssistantError for the UI, and a PreSendError so the
+    router can prove the command was definitely not sent -- by the
+    typed marker, not by exception type/text guessing.
+    """
+
+
 def classify_cloud_exception(err: BaseException) -> CommandOutcome:
     """Classify a cloud control failure for safe-fallback decisions.
 
-    Auth/rate-limit/HTTP rejections mean the command was not applied.
-    A network failure is uncertain: the request may have reached
-    Govee and only the reply was lost.
+    Auth/rate-limit/HTTP error responses mean Govee answered and did
+    not apply the command: rejected.  A network failure (the client
+    wraps it with the original error as ``__cause__``) is uncertain:
+    the request may have reached Govee and only the reply was lost.
+    A typed pre-send refusal is definitely-not-sent.  Nothing is
+    classified from message text (R7).
     """
     if isinstance(err, RouteCommandError):
         return err.outcome
+    if isinstance(err, PreSendError):
+        return CommandOutcome.DEFINITELY_NOT_SENT
     if isinstance(err, (CloudAuthError, CloudRateLimitError)):
         return CommandOutcome.REJECTED
     if isinstance(err, CloudApiError):
-        message = str(err)
-        if "Could not reach" in message:
+        # cloud_api raises HTTP/code errors with no cause (Govee
+        # responded: rejected) and wraps network errors with the
+        # transport error as __cause__ (uncertain).
+        if err.__cause__ is not None:
             return CommandOutcome.UNCERTAIN
         return CommandOutcome.REJECTED
-    if isinstance(err, HomeAssistantError):
-        # Local-only refusal and similar pre-send refusals.
-        return CommandOutcome.DEFINITELY_NOT_SENT
     return CommandOutcome.UNCERTAIN
 
 
@@ -157,6 +171,10 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         # local entity set routes commands here when permitted.
         self.merged_devices: dict[str, CloudDevice] = {}
         self._merged_local: dict[str, DeviceIdentity] = {}
+        # Every verified local identity for a merged device (R5): a
+        # device can be merged via its LAN id and via a user-confirmed
+        # Bluetooth link at the same time.
+        self._merged_locals: dict[str, list[DeviceIdentity]] = {}
         self._merged_reason: dict[str, str] = {}
         self.skipped_local_duplicates: list[dict[str, Any]] = []
         self._rate_limit_attempts = 0
@@ -199,12 +217,18 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
 
     def preference_for(self, device: CloudDevice) -> ConnectionPreference:
         """One device's preference (per-device, else inherited global)."""
-        local = self._merged_local.get(device.device)
         local_preference = None
-        if local is not None:
-            registry = peek_registry(self.hass)
-            if registry is not None:
+        registry = peek_registry(self.hass)
+        if registry is not None:
+            for local in self._merged_locals.get(
+                device.device,
+                [self._merged_local[device.device]]
+                if device.device in self._merged_local
+                else [],
+            ):
                 local_preference = registry.local_preference(local)
+                if local_preference is not None:
+                    break
         return resolve_device_preference(
             device_key=device.device,
             device_preferences=self.device_preferences,
@@ -280,14 +304,15 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
     def merged_for_local(
         self, identity: DeviceIdentity
     ) -> tuple[CloudDevice, UnifiedDeviceRouter] | None:
-        for device_id, local in self._merged_local.items():
-            if (
-                local.source == identity.source
-                and normalize_identifier(local.identifier)
-                == normalize_identifier(identity.identifier)
-            ):
-                device = self.merged_devices[device_id]
-                return device, self.router_for(device)
+        for device_id, locals_ in self._merged_locals.items():
+            for local in locals_:
+                if (
+                    local.source == identity.source
+                    and normalize_identifier(local.identifier)
+                    == normalize_identifier(identity.identifier)
+                ):
+                    device = self.merged_devices[device_id]
+                    return device, self.router_for(device)
         return None
 
     def _local_entries(self) -> list[dict[str, Any]]:
@@ -306,15 +331,20 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
 
     def _compute_merged(
         self, local_entries: list[dict[str, Any]]
-    ) -> dict[str, tuple[DeviceIdentity, str]]:
-        """Verified-identical cloud->local matches, and nothing else."""
+    ) -> dict[str, list[tuple[DeviceIdentity, str]]]:
+        """Verified-identical cloud->local matches, and nothing else.
+
+        Every verified local identity is kept (R5), not just the
+        first: LAN-verified and user-linked Bluetooth identities for
+        one physical device both merge.
+        """
         links = self.verified_links
         locals_: list[tuple[str | None, DeviceIdentity]] = []
         for entry in local_entries:
             identity = local_identity(entry.get("unique_id"), entry.get("data"))
             if identity is not None:
                 locals_.append((entry.get("unique_id"), identity))
-        merged: dict[str, tuple[DeviceIdentity, str]] = {}
+        merged: dict[str, list[tuple[DeviceIdentity, str]]] = {}
         for device in self._account_devices:
             cloud = cloud_identity(device.device, device.sku)
             linked_unique_id = links.get(normalize_identifier(device.device))
@@ -329,8 +359,9 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                     )
                 decision = same_device(local, cloud, explicit_mappings=mappings)
                 if decision.same_device and decision.verified:
-                    merged[device.device] = (local, decision.reason)
-                    break
+                    merged.setdefault(device.device, []).append(
+                        (local, decision.reason)
+                    )
         return merged
 
     def routing_diagnostics(self) -> dict[str, Any]:
@@ -414,8 +445,16 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         local_entries = self._local_entries()
         self._last_partition_key = self._partition_key(local_entries)
         merged = self._compute_merged(local_entries)
-        self._merged_local = {device_id: local for device_id, (local, _r) in merged.items()}
-        self._merged_reason = {device_id: reason for device_id, (_l, reason) in merged.items()}
+        self._merged_locals = {
+            device_id: [local for local, _r in matches]
+            for device_id, matches in merged.items()
+        }
+        self._merged_local = {
+            device_id: matches[0][0] for device_id, matches in merged.items()
+        }
+        self._merged_reason = {
+            device_id: matches[0][1] for device_id, matches in merged.items()
+        }
         local_ids = local_device_ids(local_entries)
         create, skipped, added, removed = reconcile_cloud_devices(
             [
@@ -460,6 +499,7 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         self.merged_devices = merged_devices
         for device in [*self.devices.values(), *self.merged_devices.values()]:
             self.router_for(device)
+        self._migrate_local_state_into_merged()
         if removed:
             _LOGGER.info(
                 "%d cloud device(s) no longer get separate cloud entities "
@@ -485,6 +525,38 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             added_devices = [self.devices[device_id] for device_id in added]
             for callback in self._new_device_callbacks:
                 callback(added_devices)
+
+    def _migrate_local_state_into_merged(self) -> None:
+        """Move pre-merge local reports into the merged projection.
+
+        Local entities may note reports before the cloud merge is
+        known (restart order); those land on the local identity's
+        router.  Once merged, the retained entity reads the merged
+        router, so the observations move with their original
+        provenance/timestamps and merge rules decide what wins.
+        """
+        registry = peek_registry(self.hass)
+        if registry is None:
+            return
+        for device_id, locals_ in self._merged_locals.items():
+            device = self.merged_devices.get(device_id)
+            if device is None:
+                continue
+            merged_router = self.router_for(device)
+            for local in locals_:
+                local_router = registry.routers.get(identity_key(local))
+                if local_router is None or local_router is merged_router:
+                    continue
+                for instance, observation in list(local_router.state.items()):
+                    merged_router.note_state(
+                        instance,
+                        observation.value,
+                        observed_at=observation.observed_at,
+                        source=observation.source,
+                        confirmed=observation.confirmed,
+                        expectation=observation.expectation,
+                    )
+                local_router.state.clear()
 
     def repartition(self) -> None:
         """Re-run merge/local-wins partition (local entry added/removed)."""
@@ -566,7 +638,7 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 else "Automatic: cloud backup is not enabled for this device"
             )
             _LOGGER.warning("Cloud control blocked by connection preference")
-            raise HomeAssistantError(
+            raise _PreSendHomeAssistantError(
                 "Cloud device control is disabled by the connection "
                 "preference for this device"
             )
@@ -583,12 +655,16 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         except CloudAuthError as err:
             raise ConfigEntryAuthFailed("Govee API key was rejected") from err
         device.state[capability.instance] = value
+        # HTTP success is acceptance by Govee's cloud, not device
+        # confirmation: an explicitly unconfirmed expectation (R3),
+        # which a later cloud poll or local report reconciles.
         self.router_for(device).note_state(
             capability.instance,
             value,
             observed_at=time.time(),
             source=Route.CLOUD,
             confirmed=False,
+            expectation=True,
         )
         self.async_set_updated_data(self.devices)
 
@@ -655,4 +731,6 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 raise RouteCommandError(
                     classify_cloud_exception(err), str(err) or type(err).__name__
                 ) from err
-        return CommandOutcome.CONFIRMED_APPLIED
+        # Govee's cloud accepted the request; the device itself has
+        # not acknowledged anything (R3).
+        return CommandOutcome.SENT_UNCONFIRMED

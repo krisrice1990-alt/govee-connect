@@ -53,6 +53,7 @@ future wiring pass cannot invent frames for refused candidates.
 
 from __future__ import annotations
 
+
 import re
 from dataclasses import dataclass
 
@@ -226,6 +227,10 @@ class StripSessionState:
 
 
 class InsufficientEvidenceError(ValueError):
+    # Pure builders raise this before any frame exists: explicit
+    # pre-send marker for routing classifiers (R7).
+    pre_send = True
+
     """Raised when a family's local layout is not exactly evidenced."""
 
 

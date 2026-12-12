@@ -476,25 +476,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> bool:
+    # R6: unregister routing ONLY after a successful unload.  A
+    # failed/refused unload leaves entities active, so the routing
+    # registration (identity, preference, cloud merge) must survive
+    # untouched.  Removal cleanup stays in async_remove_entry.
     if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
         if unload_ok := await hass.config_entries.async_unload_platforms(entry, CLOUD_PLATFORMS):
             await entry.runtime_data.async_shutdown()
-        _routing_unregister(hass, entry)
+            _routing_unregister(hass, entry)
         return unload_ok
     if entry.data.get(CONF_LAN_IP) is not None:
         if unload_ok := await hass.config_entries.async_unload_platforms(entry, LAN_PLATFORMS):
             entry.runtime_data.cleanup()
-        _routing_unregister(hass, entry)
+            _routing_unregister(hass, entry)
         return unload_ok
     if isinstance(entry.runtime_data, GoveeApplianceCoordinator):
         if unload_ok := await hass.config_entries.async_unload_platforms(entry, APPLIANCE_PLATFORMS):
             await entry.runtime_data.async_shutdown()
-        _routing_unregister(hass, entry)
+            _routing_unregister(hass, entry)
         return unload_ok
     if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
         if unload_ok := await hass.config_entries.async_unload_platforms(entry, PASSIVE_SENSOR_PLATFORMS):
             await entry.runtime_data.async_shutdown()
-        _routing_unregister(hass, entry)
+            _routing_unregister(hass, entry)
         return unload_ok
     effect_backend = get_effect_backend(hass)
     if effect_backend is not None:
@@ -503,9 +507,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) ->
         if (coordinator := getattr(entry, "runtime_data", None)) is not None:
             await coordinator.async_shutdown()
         await _async_update_editor_panel(hass)
+        _routing_unregister(hass, entry)
     elif effect_backend is not None:
         await effect_backend.preview.async_load_device(entry.entry_id)
-    _routing_unregister(hass, entry)
     return unload_ok
 
 

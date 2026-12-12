@@ -49,12 +49,20 @@ with their models/firmware where they stated them.
    a fan-session handshake capture or an APK re-trace settles
    which frame a plaintext session accepts; see
    ``FAN_OSCILLATION_WIRING_REFUSAL``.
-5. H60B0 ripple/CT/music frames.  Sources: lasswellt/govee-homeassistant
-   @1bc6e2f ``api/ble_packet.py`` (MIT, issue #211 frame table,
-   hardware-verified) and digital-homesteaders ble_codec (MIT,
-   captured + LAN-replayed 2026-11-15).  Wired 0.5.0, H60B0
-   only: CT via the light colour-temperature path, ripple flow
-   speed as a number entity, music/mic as a switch entity.
+5. H60B0 ripple/CT/sub-light switch frames.  Sources:
+   lasswellt/govee-homeassistant @1bc6e2f ``api/ble_packet.py``
+   (MIT, issue #211 frame table, hardware-verified) and
+   digital-homesteaders ble_codec (MIT, captured + LAN-replayed
+   2026-11-15).  Wired 0.5.0, H60B0 only: CT via the light
+   colour-temperature path, ripple flow speed as a number entity,
+   and the ``33 30 <zone> <0|1>`` sub-light power switches.
+   NOTE (R1, APK 7.6.21 classes2 com/govee/h60b0): the community
+   label "music" for ``33 30 02`` is wrong -- BleProtocolH60B0
+   defines sub_switch=0x30 with SUB_SWITCH_TOP=1/SIDE=2/BOTTOM=3,
+   and ControlConfig4H60B0.j/k serializes [0x30, subSwitch, on].
+   Real music is sub_mode_music=0x13 (under sub_mode=0x05), but no
+   readable 7.6.21 caller/serializer establishes its payload
+   grammar, so no music frame is built or sent here.
 
 AES-128 below is a small pure-Python implementation written for
 this module (the offline test environment has no ``cryptography``
@@ -92,7 +100,11 @@ __all__ = [
     "build_fan_speed_frame",
     "build_h60b0_ripple_flow_frame",
     "build_h60b0_ct_frame",
-    "build_h60b0_music_frame",
+    "build_h60b0_sub_switch_frame",
+    "build_h60b0_side_light_frame",
+    "H60B0_SUB_SWITCH_TOP",
+    "H60B0_SUB_SWITCH_SIDE",
+    "H60B0_SUB_SWITCH_BOTTOM",
     "parse_h60b0_ct_frame",
     "is_h60b0_native_frame",
     "H5083_ENCRYPTED_MODELS",
@@ -482,9 +494,30 @@ def build_h60b0_ct_frame(kelvin: int) -> bytes:
     )
 
 
-def build_h60b0_music_frame(on: bool) -> bytes:
-    """``33 30 02 <0|1>`` music/mic mode (ripple zone runs under it)."""
-    return build_frame(0x33, 0x30, bytes((0x02, int(on))))
+#: H60B0 sub-light power switches (APK 7.6.21 BleProtocolH60B0:
+#: sub_switch=0x30, SUB_SWITCH_TOP=1, SUB_SWITCH_SIDE=2,
+#: SUB_SWITCH_BOTTOM=3; ControlConfig4H60B0.j(byte, boolean)
+#: serializes [0x30, subSwitch, enabled]).  This is NOT music:
+#: sub_mode_music=0x13 exists as a constant, but its payload
+#: grammar was not established from the decompiled reference
+#: (no music serializer in ControlConfig4H60B0, no readable
+#: caller), so no music entity/frame is exposed.
+H60B0_SUB_SWITCH_TOP = 0x01
+H60B0_SUB_SWITCH_SIDE = 0x02
+H60B0_SUB_SWITCH_BOTTOM = 0x03
+
+
+def build_h60b0_sub_switch_frame(zone: int, on: bool) -> bytes:
+    """``33 30 <zone> <0|1>`` sub-light power (zone 1=top, 2=side, 3=bottom)."""
+    if zone not in (H60B0_SUB_SWITCH_TOP, H60B0_SUB_SWITCH_SIDE,
+                    H60B0_SUB_SWITCH_BOTTOM):
+        raise ValueError(f"H60B0 sub-switch zone must be 1, 2 or 3, got {zone!r}")
+    return build_frame(0x33, 0x30, bytes((zone, int(on))))
+
+
+def build_h60b0_side_light_frame(on: bool) -> bytes:
+    """``33 30 02 <0|1>`` side-light power (formerly mislabelled music)."""
+    return build_h60b0_sub_switch_frame(H60B0_SUB_SWITCH_SIDE, on)
 
 
 def parse_h60b0_ct_frame(frame: bytes) -> int | None:
@@ -508,8 +541,10 @@ def is_h60b0_native_frame(frame: bytes) -> bool:
     Used by the light packet validator as the model-gated
     allowance for frames the generated H600A grammar cannot parse:
     ripple ``33 05 2c 01 03 <speed>``, CT (see
-    :func:`parse_h60b0_ct_frame`) and music ``33 30 02 <0|1>``,
-    each zero-padded with a valid XOR checksum.  Anything else
+    :func:`parse_h60b0_ct_frame`) and sub-light power
+    ``33 30 <1|2|3> <0|1>`` (top/side/bottom; not music -- see
+    :func:`build_h60b0_sub_switch_frame`), each zero-padded with a
+    valid XOR checksum.  Anything else
     (non-zero padding, bad checksum, other sub-bytes) is refused.
     """
     frame = bytes(frame)
@@ -519,7 +554,10 @@ def is_h60b0_native_frame(frame: bytes) -> bool:
         return True
     if frame[:5] == bytes((0x33, 0x05, 0x2C, 0x01, 0x03)):
         return not any(frame[6:19])
-    if frame[:3] == bytes((0x33, 0x30, 0x02)) and frame[3] in (0, 1):
+    if (frame[:2] == bytes((0x33, 0x30))
+            and frame[2] in (H60B0_SUB_SWITCH_TOP, H60B0_SUB_SWITCH_SIDE,
+                             H60B0_SUB_SWITCH_BOTTOM)
+            and frame[3] in (0, 1)):
         return not any(frame[4:19])
     return False
 

@@ -122,6 +122,7 @@ from .plug_protocol import (
     secret_token_from_base64,
     secret_token_to_base64,
 )
+from .routing import DeviceIdentity, PreSendError
 from .transport import READ_UUID, WRITE_UUID
 
 _LOGGER = logging.getLogger(__name__)
@@ -155,7 +156,7 @@ H5083_PAIRING_TIMEOUT = 30.0
 H5083_HANDSHAKE_TIMEOUT = 3.0
 
 
-class PlugAuthenticationError(Exception):
+class PlugAuthenticationError(PreSendError):
     """Plug secret-key authentication did not confirm session readiness.
 
     Raised for token refusal, a missing token, a negative B2
@@ -163,7 +164,9 @@ class PlugAuthenticationError(Exception):
     Messages never contain the token.  Callers must not send control
     frames or publish optimistic state after this error, and must not
     silently re-pair (read a fresh token) in response to it -- see
-    docs/PAIRING.md.
+    docs/PAIRING.md.  Subclasses PreSendError (R7): authentication
+    completes before any switch/control frame, so the command
+    provably was not sent.
     """
 
 
@@ -482,6 +485,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self, frame: bytes, *, readback: bytes | None = None, optimistic=None
     ) -> None:
         """Write one exact family frame, update state, read back if evidenced."""
+        self._enforce_not_cloud_only("local appliance command")
         async with self._lock:
             await self._ensure_connected()
             await self._write(frame)
@@ -492,6 +496,15 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._write(readback)
             self._reset_disconnect_timer()
 
+    def _enforce_not_cloud_only(self, feature: str) -> None:
+        from .unified_routing import enforce_not_cloud_only
+
+        enforce_not_cloud_only(
+            getattr(self, "hass", None),
+            DeviceIdentity(source="bluetooth", identifier=self.address),
+            feature,
+        )
+
     def _require(self, feature: str) -> None:
         if feature not in self.features:
             raise InsufficientEvidenceError(
@@ -500,6 +513,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
 
     async def async_set_power(self, enabled: bool, outlet: int = 0) -> None:
+        self._enforce_not_cloud_only("local appliance power")
         async with self._lock:
             await self._ensure_connected()
             if self.plug_session is not None:

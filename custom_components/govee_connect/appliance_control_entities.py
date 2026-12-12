@@ -42,7 +42,14 @@ from .routing import (
     RouteCommandError,
     RoutedCommand,
 )
-from .unified_routing import async_dispatch_local, local_adapter, peek_registry
+from .unified_routing import (
+    async_dispatch_local,
+    get_registry,
+    local_adapter,
+    peek_registry,
+    projected_state,
+    subscribe_state,
+)
 
 
 def _identity(coordinator: Any) -> DeviceIdentity:
@@ -61,6 +68,7 @@ async def _dispatch(entity: Any, command: RoutedCommand, local_fn: Any) -> bool:
         Route.BLUETOOTH,
         lambda _command: local_fn(),
         available=lambda: bool(getattr(coordinator, "last_update_success", True)),
+        source_id=getattr(entity, "_adapter_source_id", None),
     )
     try:
         return await async_dispatch_local(
@@ -83,6 +91,122 @@ def _cloud_available(entity: Any) -> bool:
         and registry.cloud_route_usable(_identity(entity.coordinator))
     )
 
+class _ProjectionMixin:
+    """Read/subscribe the common state projection (R2).
+
+    The retained local entity shows cloud-command expectations and
+    later cloud polls from the projection, not only its coordinator's
+    local state.  Coordinator reports are fed back into the
+    projection (de-duplicated, so stale re-emissions cannot snap the
+    entity back), and an executable capability-qualified adapter for
+    this feature is registered under the device identity (R5).
+    Entity IDs are untouched.
+    """
+
+    _projection_instance: str = ""
+    _projection_operation: str = ""
+    _last_noted_local: dict[str, Any]
+
+    @property
+    def _adapter_source_id(self) -> tuple[str, str, str]:
+        return (
+            "appliance-control",
+            str(getattr(self.coordinator, "address", "")),
+            self._projection_operation,
+        )
+
+    def _hass(self) -> Any:
+        return getattr(self, "hass", None) or getattr(
+            self.coordinator, "hass", None
+        )
+
+    def _projection(self) -> Any:
+        return projected_state(self._hass(), _identity(self.coordinator))
+
+    def _projected_value(self) -> Any:
+        projection = self._projection()
+        if not projection:
+            return None
+        return projection["instances"].get(self._projection_instance)
+
+    def _local_value(self) -> Any:
+        raise NotImplementedError
+
+    async def _execute_routed(self, command: RoutedCommand) -> None:
+        raise NotImplementedError
+
+    def _note_local_report(self) -> None:
+        hass = self._hass()
+        if hass is None or not getattr(
+            self.coordinator, "last_update_success", True
+        ):
+            return
+        registry = peek_registry(hass)
+        if registry is None:
+            return
+        value = self._local_value()
+        if value is None:
+            return
+        if not hasattr(self, "_last_noted_local"):
+            self._last_noted_local = {}
+        registry.note_local_report(
+            _identity(self.coordinator),
+            {self._projection_instance: value},
+            route=Route.BLUETOOTH,
+            last_noted=self._last_noted_local,
+        )
+
+    def _handle_coordinator_update(self) -> None:
+        self._note_local_report()
+        handler = getattr(super(), "_handle_coordinator_update", None)
+        if handler is not None:
+            handler()
+        else:
+            write = getattr(self, "async_write_ha_state", None)
+            if write is not None:
+                write()
+
+    async def async_added_to_hass(self) -> None:
+        added = getattr(super(), "async_added_to_hass", None)
+        if added is not None:
+            await added()
+        self._last_noted_local = {}
+        hass = self._hass()
+        if hass is None:
+            return
+
+        def _projection_changed() -> None:
+            write = getattr(self, "async_write_ha_state", None)
+            if write is not None:
+                write()
+
+        unsubscribe = subscribe_state(
+            hass, _identity(self.coordinator), _projection_changed
+        )
+        adapter = local_adapter(
+            Route.BLUETOOTH,
+            self._execute_routed,
+            available=lambda: bool(
+                getattr(self.coordinator, "last_update_success", True)
+            ),
+            supports=lambda command: (
+                command.operation.name == self._projection_operation
+            ),
+            source_id=self._adapter_source_id,
+        )
+        registry = get_registry(hass)
+        registry.register_local_adapter(_identity(self.coordinator), adapter)
+        on_remove = getattr(self, "async_on_remove", None)
+        if on_remove is not None:
+            on_remove(unsubscribe)
+            on_remove(
+                lambda: registry.unregister_local_adapter(
+                    _identity(self.coordinator), adapter
+                )
+            )
+        self._note_local_report()
+
+
 PARALLEL_UPDATES = 0
 
 
@@ -99,19 +223,33 @@ def _control_error(err: Exception) -> HomeAssistantError:
 # --------------------------------------------------------------------------
 
 
-class GoveeApplianceModeSelect(GoveeApplianceEntity, SelectEntity):
+class GoveeApplianceModeSelect(
+    _ProjectionMixin, GoveeApplianceEntity, SelectEntity
+):
     """Operating mode; options are only modes with an evidenced write."""
+
+    _projection_instance = "mode"
+    _projection_operation = "appliance_mode"
 
     def __init__(self, coordinator: GoveeApplianceCoordinator) -> None:
         super().__init__(coordinator, "appliance_mode", "Mode")
         self._attr_options = list(controllable_modes(coordinator.model))
 
-    @property
-    def current_option(self) -> str | None:
+    def _local_value(self) -> str | None:
         state = self.coordinator.mode_state
         if state is not None and state.mode in self._attr_options:
             return state.mode
         return None
+
+    async def _execute_routed(self, command: RoutedCommand) -> None:
+        await self.coordinator.async_set_mode(str(command.value))
+
+    @property
+    def current_option(self) -> str | None:
+        projected = self._projected_value()
+        if projected in self._attr_options:
+            return projected
+        return self._local_value()
 
     @property
     def available(self) -> bool:
@@ -159,7 +297,9 @@ _NUMBER_SPECS: dict[str, tuple[str, float, float, float, str | None]] = {
 }
 
 
-class GoveeApplianceNumber(GoveeApplianceEntity, NumberEntity):
+class GoveeApplianceNumber(
+    _ProjectionMixin, GoveeApplianceEntity, NumberEntity
+):
     _attr_mode = NumberMode.BOX
 
     def __init__(self, coordinator: GoveeApplianceCoordinator, key: str) -> None:
@@ -174,9 +314,18 @@ class GoveeApplianceNumber(GoveeApplianceEntity, NumberEntity):
             self._attr_device_class = NumberDeviceClass.HUMIDITY
         if key in ("constant_temperature", "kettle_temperature"):
             self._attr_device_class = NumberDeviceClass.TEMPERATURE
+        # Constant-temperature target and its on/off switch share a
+        # key name but not a meaning; keep their projection
+        # instances apart (the switch keeps "constant_temperature").
+        self._projection_instance = (
+            "target_temperature" if key == "constant_temperature" else key
+        )
+        self._projection_operation = f"appliance_number_{key}"
 
-    @property
-    def native_value(self) -> float | None:
+    async def _execute_routed(self, command: RoutedCommand) -> None:
+        await self._set_local(float(command.value))
+
+    def _local_value(self) -> float | None:
         coord = self.coordinator
         if self._key == "gear":
             return coord.gear
@@ -209,6 +358,15 @@ class GoveeApplianceNumber(GoveeApplianceEntity, NumberEntity):
         return None
 
     @property
+    def native_value(self) -> float | None:
+        projected = self._projected_value()
+        if isinstance(projected, (int, float)) and not isinstance(
+            projected, bool
+        ):
+            return float(projected)
+        return self._local_value()
+
+    @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         if self._key == "constant_temperature" and self.coordinator.constant_temp:
             return {
@@ -235,7 +393,7 @@ class GoveeApplianceNumber(GoveeApplianceEntity, NumberEntity):
         )
         command = RoutedCommand(
             operation=Operation(f"appliance_number_{self._key}", kind),
-            instance=self._key,
+            instance=self._projection_instance,
             value=int(value) if float(value).is_integer() else value,
         )
         if await _dispatch(self, command, lambda: self._set_local(value)):
@@ -301,15 +459,25 @@ _SWITCH_NAMES = {
 }
 
 
-class GoveeApplianceControlSwitch(GoveeApplianceEntity, SwitchEntity):
+class GoveeApplianceControlSwitch(
+    _ProjectionMixin, GoveeApplianceEntity, SwitchEntity
+):
     def __init__(self, coordinator: GoveeApplianceCoordinator, key: str) -> None:
         super().__init__(coordinator, f"appliance_switch_{key}", _SWITCH_NAMES[key])
         self._key = key
+        self._projection_instance = key
+        self._projection_operation = f"appliance_switch_{key}"
         if key == "child_lock":
             self._attr_entity_category = EntityCategory.CONFIG
 
-    @property
-    def is_on(self) -> bool | None:
+    async def _execute_routed(self, command: RoutedCommand) -> None:
+        await self._set_local(bool(command.value))
+
+    def _local_value(self) -> int | None:
+        value = self._local_is_on()
+        return None if value is None else (1 if value else 0)
+
+    def _local_is_on(self) -> bool | None:
         coord = self.coordinator
         if self._key == "child_lock":
             return coord.child_lock
@@ -324,6 +492,15 @@ class GoveeApplianceControlSwitch(GoveeApplianceEntity, SwitchEntity):
         if self._key == "keep_warm":
             return coord.keep_warm.is_keep_warm if coord.keep_warm else None
         return None
+
+    @property
+    def is_on(self) -> bool | None:
+        projected = self._projected_value()
+        if isinstance(projected, bool):
+            return projected
+        if projected in (0, 1):
+            return bool(projected)
+        return self._local_is_on()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._set(True)
