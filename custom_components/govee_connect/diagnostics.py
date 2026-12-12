@@ -15,7 +15,23 @@ from .effect_diagnostics import empty_effect_diagnostic_snapshot
 from .h6199_calibration import WHITE_BALANCE_POSITIONS
 from .video_applicability import h6199_camera_controls_state, video_control_states
 
-REDACT_KEYS = {"address", "unique_id", "api_key", "lan_ip", "device", "device_id"}
+REDACT_KEYS = {
+    "address",
+    "unique_id",
+    "api_key",
+    "lan_ip",
+    "lan_device_id",
+    "device",
+    "device_id",
+    "entry_id",
+    "config_entry_id",
+    "ip",
+    "mac",
+    "token",
+    "password",
+    "name",
+    "marker_hex",
+}
 
 
 async def async_get_config_entry_diagnostics(
@@ -213,8 +229,12 @@ async def async_get_config_entry_diagnostics(
             REDACT_KEYS,
         ),
         "coordinator": async_redact_data(coordinator_data, REDACT_KEYS),
-        "active_effect_state": _active_effect_state(hass, entry.entry_id),
-        "effect_deployment_diagnostics": _effect_deployment_diagnostics(hass, entry.entry_id),
+        "active_effect_state": async_redact_data(
+            _active_effect_state(hass, entry.entry_id), REDACT_KEYS
+        ),
+        "effect_deployment_diagnostics": async_redact_data(
+            _effect_deployment_diagnostics(hass, entry.entry_id), REDACT_KEYS
+        ),
     }
 
 

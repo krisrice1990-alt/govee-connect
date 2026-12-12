@@ -106,9 +106,14 @@ SIMPLE_POWER_APPLIANCE_MODELS = frozenset(
     }
 )
 # BLE smart plugs with exact APK layouts in plug_protocol.py (h5080/h5086
-# packages). H5085 excluded: app Matter-intercept is version-gated.
+# packages). H5085 included: its BLE layout is evidenced (goodsType 43
+# group, same FrameV1 mask-switch + secret path as H5080/H5083); the
+# inventory gate is app-side Matter steering
+# (H5085MatterHelper.intercept(), version-gated), not a missing layout,
+# so it is wired locally and labelled Matter-preferred in setup
+# guidance (plug_protocol.MATTER_PREFERRED_PLUG_MODELS).
 # H5081 excluded: no BLE evidence in APK, cloud-only listing.
-PLUG_MODELS = frozenset({"H5080", "H5082", "H5083", "H5086", "H5089"})
+PLUG_MODELS = frozenset({"H5080", "H5082", "H5083", "H5085", "H5086", "H5089"})
 APPLIANCE_MODELS = ICE_MAKER_MODELS | SIMPLE_POWER_APPLIANCE_MODELS | PLUG_MODELS
 CONF_LAN_IP = "lan_ip"
 CONF_LAN_DEVICE_ID = "lan_device_id"
@@ -118,6 +123,11 @@ CONF_TYPE_LAN = "LAN"
 CONF_TRANSPORT = "transport"
 CONF_API_KEY = "api_key"
 CONF_CLOUD_FALLBACK = "cloud_fallback"
+# Set on a plug entry created while the same device is already in HA via
+# Matter: basic on/off stays with Matter, this entry adds only working
+# Govee extras (e.g. H5086 electric reading), so no duplicate basic
+# switch entity is created. See plug_protocol.matter_routing_decision.
+CONF_SUPPRESS_BASIC_SWITCH = "suppress_basic_switch"
 TRANSPORT_CLOUD = "cloud"
 CLOUD_UNIQUE_ID = "govee_cloud"
 CONF_FADE = "fade"

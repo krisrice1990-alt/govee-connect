@@ -12,20 +12,45 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import DOMAIN
+from .sensor_family_protocol import FAMILY_SENSOR_MODELS, FamilySensorState, FamilySensorTracker
 from .sensor_protocol import ClimateAdvertisement, DualProbeAdvertisement, EncryptedEventAdvertisement, EnvironmentAdvertisement, MultiSensorAdvertisement, PresenceAdvertisement, ProbeAdvertisement, SixProbeAdvertisement, merge_probe_advertisements, parse_passive_sensor_advertisement, scanning_mode_for_model
 
 _LOGGER = logging.getLogger(__name__)
 
+PassiveSensorData = (
+    ClimateAdvertisement
+    | ProbeAdvertisement
+    | EnvironmentAdvertisement
+    | PresenceAdvertisement
+    | DualProbeAdvertisement
+    | SixProbeAdvertisement
+    | MultiSensorAdvertisement
+    | EncryptedEventAdvertisement
+    | FamilySensorState
+    | None
+)
 
-class GoveePassiveSensorCoordinator(DataUpdateCoordinator[ClimateAdvertisement | ProbeAdvertisement | EnvironmentAdvertisement | PresenceAdvertisement | DualProbeAdvertisement | SixProbeAdvertisement | MultiSensorAdvertisement | EncryptedEventAdvertisement | None]):
-    """Maintain state from BLE advertisements without opening GATT."""
+
+class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
+    """Maintain state from BLE advertisements without opening GATT.
+
+    H5107 (two-slot advertisement) and H5127 (occupancy/motion
+    advertisement) are decoded straight from advertisements into merged
+    ``FamilySensorState``.  Frames whose transport the evidence places on
+    GATT/IoT -- H5107 status/warning, H5109/H5310 pool, H5127 status --
+    enter through the ``ingest_*`` methods below taking the exact frames;
+    no transport is invented here and nothing uses the cloud.
+    """
 
     def __init__(self, hass, address: str, model: str) -> None:
-        super().__init__(hass, _LOGGER, name=f"Govee {model} ({address})")
+        super().__init__(hass, _LOGGER, name=f"Govee {model}")
         self.address = address
-        self.model = model
+        self.model = model.strip().upper()
         self._unsubscribe: CALLBACK_TYPE | None = None
         self._probe_seen: dict[int, float] = {}
+        self._family_tracker = (
+            FamilySensorTracker(self.model) if self.model in FAMILY_SENSOR_MODELS else None
+        )
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -48,12 +73,55 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[ClimateAdvertisement |
             else bluetooth.BluetoothScanningMode.PASSIVE,
         )
 
-    async def _async_update_data(self) -> ClimateAdvertisement | ProbeAdvertisement | EnvironmentAdvertisement | PresenceAdvertisement | DualProbeAdvertisement | SixProbeAdvertisement | MultiSensorAdvertisement | EncryptedEventAdvertisement | None:
+    async def _async_update_data(self) -> PassiveSensorData:
         info = bluetooth.async_last_service_info(self.hass, self.address, connectable=False)
         if info is None:
             return self.data
         reading = self._parse(info)
         return self._merge_reading(reading) if reading is not None else self.data
+
+    # -- exact-frame ingest (GATT/IoT frames; see class docstring) --------
+    def _publish_family(self, state: FamilySensorState | None) -> bool:
+        if state is None:
+            return False
+        self.async_set_updated_data(state)
+        return True
+
+    def ingest_h5107_status_frame(self, frame: bytes) -> bool:
+        """Merge one exact 17-byte H5107 status frame."""
+        return self._family_tracker is not None and self._publish_family(
+            self._family_tracker.update_h5107_status_frame(frame, now=time.monotonic())
+        )
+
+    def ingest_warning_range(self, frame: bytes) -> bool:
+        """Merge one exact 7-byte H5107/H5109 warning-range frame."""
+        return self._family_tracker is not None and self._publish_family(
+            self._family_tracker.update_warning_range(frame, now=time.monotonic())
+        )
+
+    def ingest_pool_frame(self, frame: bytes) -> bool:
+        """Merge one exact 17-byte H5109/H5310 pool frame."""
+        return self._family_tracker is not None and self._publish_family(
+            self._family_tracker.update_pool_frame(frame, now=time.monotonic())
+        )
+
+    def ingest_pool_scan_record(self, scan_record: bytes, *, sno: int | None = None) -> bool:
+        """Merge the pool frame at bytes 31..47 of a >=62-byte scan record."""
+        return self._family_tracker is not None and self._publish_family(
+            self._family_tracker.update_pool_scan_record(
+                scan_record, now=time.monotonic(), sno=sno
+            )
+        )
+
+    def ingest_h5127_status_frames(
+        self, frames, *, ble_software_version: str | None = None
+    ) -> bool:
+        """Merge exact H5127 status frames (radar sensitivity fw-gated)."""
+        return self._family_tracker is not None and self._publish_family(
+            self._family_tracker.update_presence_status_frames(
+                frames, ble_software_version=ble_software_version
+            )
+        )
 
     def _merge_reading(self, reading):
         """Merge rotating/partial packets into retained state."""
@@ -86,7 +154,27 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[ClimateAdvertisement |
         if reading := self._parse(info):
             self.async_set_updated_data(self._merge_reading(reading))
 
-    def _parse(self, info: bluetooth.BluetoothServiceInfoBleak) -> ClimateAdvertisement | ProbeAdvertisement | EnvironmentAdvertisement | PresenceAdvertisement | DualProbeAdvertisement | SixProbeAdvertisement | MultiSensorAdvertisement | EncryptedEventAdvertisement | None:
+    def _parse(self, info: bluetooth.BluetoothServiceInfoBleak) -> PassiveSensorData:
+        if self._family_tracker is not None:
+            # Family models merge into retained state, so a rotating
+            # slot/group packet never wipes the groups it does not carry.
+            if self.model == "H5107":
+                return self._family_tracker.update_h5107_advertisement(
+                    info.name, info.manufacturer_data, now=time.monotonic()
+                )
+            if self.model == "H5127":
+                reading = parse_passive_sensor_advertisement(
+                    info.name, info.manufacturer_data, tuple(info.service_uuids)
+                )
+                if isinstance(reading, PresenceAdvertisement) and reading.model == self.model:
+                    return self._family_tracker.update_presence(
+                        reading.occupied, reading.motion
+                    )
+                return None
+            # H5109/H5310: the evidence proves only the 17-byte frame /
+            # scan-record window, not a manufacturer-payload mapping, so
+            # advertisements alone yield no pool reading (ingest_* above).
+            return None
         reading = parse_passive_sensor_advertisement(info.name, info.manufacturer_data, tuple(info.service_uuids))
         if reading is None or reading.model != self.model:
             return None

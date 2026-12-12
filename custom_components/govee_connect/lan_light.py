@@ -22,7 +22,6 @@ from homeassistant.components.light.const import ColorMode, LightEntityFeature
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers import entity_platform
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.restore_state import RestoreEntity
 import voluptuous as vol
@@ -54,19 +53,9 @@ async def async_setup_entry(
     entities.extend(GoveeSegmentLight(hub, index) for index in range(hub.segment_count))
     async_add_entities(entities)
 
-    entity_platform.async_get_current_platform().async_register_entity_service(
-        SERVICE_SET_SEGMENT_COLOR,
-        {
-            vol.Required(ATTR_SEGMENTS): vol.All(
-                cv.ensure_list, [vol.All(vol.Coerce(int), vol.Range(min=1))]
-            ),
-            vol.Required(ATTR_RGB_COLOR): vol.All(
-                vol.Coerce(tuple), vol.ExactSequence((cv.byte, cv.byte, cv.byte))
-            ),
-            vol.Optional(ATTR_BRIGHTNESS): vol.All(vol.Coerce(int), vol.Range(min=0, max=255)),
-        },
-        "async_set_segment_color",
-    )
+    # set_segment_color is registered once for the whole domain in
+    # light_services.py with schema {segments, color}; the LAN entity
+    # implements the same method name/signature below.
 
 
 def _scale(color: RGBColor, brightness: int) -> RGBColor:
@@ -341,7 +330,7 @@ class GoveeLight(LightEntity, RestoreEntity):
     async def async_set_segment_color(
         self,
         segments: list[int],
-        rgb_color: RGBColor,
+        color: RGBColor,
         brightness: int | None = None,
     ) -> None:
         """Paint the given segments (1-based) one colour, others untouched."""
@@ -358,9 +347,9 @@ class GoveeLight(LightEntity, RestoreEntity):
             brightness is not None and brightness > 0 and hub.supports_native_segment_brightness
         )
         color = (
-            rgb_color
+            color
             if native_brightness
-            else _scale(rgb_color, 255 if brightness is None else brightness)
+            else _scale(color, 255 if brightness is None else brightness)
         )
         if not hub.is_on:
             await hub.async_turn_on()

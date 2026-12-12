@@ -55,19 +55,25 @@ from .coordinator_dreamview import (
     async_guard_dreamview_entry,
     async_recover_dreamview_claims,
 )
-from .editor import EDITOR_PANEL_PATH, async_register_editor_panel, editor_url
+from .editor import (
+    EDITOR_PANEL_PATH,
+    async_register_editor_panel,
+    async_register_frontend_card,
+    editor_url,
+)
 from .effect_setup import async_setup_effects, get_effect_backend
 from .cloud_coordinator import GoveeCloudCoordinator
 from .lan_coordinator import GoveeLANCoordinator
 from .light_services import async_register_light_services
 
-type GoveeBLEConfigEntry = ConfigEntry[GoveeBLECoordinator | GoveeApplianceCoordinator | GoveePassiveSensorCoordinator | GoveeCloudCoordinator]
+type GoveeBLEConfigEntry = ConfigEntry[GoveeBLECoordinator | GoveeApplianceCoordinator | GoveePassiveSensorCoordinator | GoveeCloudCoordinator | GoveeLANCoordinator]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 BLE_PLATFORMS = [Platform.LIGHT, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 LAN_PLATFORMS = [Platform.BINARY_SENSOR, Platform.LIGHT]
 CLOUD_PLATFORMS = [Platform.LIGHT, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 PASSIVE_SENSOR_PLATFORMS = [Platform.BINARY_SENSOR, Platform.EVENT, Platform.SENSOR]
+APPLIANCE_PLATFORMS = [Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 _LEGACY_ENTITY_SUFFIXES = {
     "_active_mode",
     "_blank_screen",
@@ -118,6 +124,10 @@ def _unsupported_model_issue_id(entry: GoveeBLEConfigEntry) -> str:
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_register_light_services(hass)
     await async_setup_effects(hass)
+    # Dashboard card registration is unconditional: the card must be in
+    # the picker even when no Effect Studio light entry exists (the
+    # panel below is the conditional piece).
+    await async_register_frontend_card(hass)
     await _async_update_editor_panel(hass)
     hass.async_create_task(async_recover_dreamview_claims(hass))
     return True
@@ -291,7 +301,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
         coordinator = GoveeApplianceCoordinator(hass, entry.unique_id, raw_model.strip().upper())
         await coordinator.async_config_entry_first_refresh()
         entry.runtime_data = coordinator
-        await hass.config_entries.async_forward_entry_setups(entry, [Platform.SENSOR, Platform.SWITCH])
+        await hass.config_entries.async_forward_entry_setups(entry, APPLIANCE_PLATFORMS)
         return True
     if await async_guard_dreamview_entry(hass, entry):
         raise ConfigEntryNotReady("Config entry is claimed by a DreamView sync centre")
@@ -408,7 +418,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) ->
             entry.runtime_data.cleanup()
         return unload_ok
     if isinstance(entry.runtime_data, GoveeApplianceCoordinator):
-        if unload_ok := await hass.config_entries.async_unload_platforms(entry, [Platform.SENSOR, Platform.SWITCH]):
+        if unload_ok := await hass.config_entries.async_unload_platforms(entry, APPLIANCE_PLATFORMS):
             await entry.runtime_data.async_shutdown()
         return unload_ok
     if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
@@ -420,7 +430,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) ->
         await effect_backend.preview.async_unload_device(entry.entry_id)
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, BLE_PLATFORMS):
         if (coordinator := getattr(entry, "runtime_data", None)) is not None:
-            await coordinator.disconnect()
+            await coordinator.async_shutdown()
         await _async_update_editor_panel(hass)
     elif effect_backend is not None:
         await effect_backend.preview.async_load_device(entry.entry_id)

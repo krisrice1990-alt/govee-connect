@@ -613,6 +613,27 @@
     },
     {
       "local_name": "H61F5_*"
+    },
+    {
+      "service_uuid": "494e5445-4c4c-495f-524f-434b535f2015"
+    },
+    {
+      "local_name": "GV508*"
+    },
+    {
+      "local_name": "*H508*"
+    },
+    {
+      "local_name": "*H5107*"
+    },
+    {
+      "local_name": "*H5109*"
+    },
+    {
+      "local_name": "*H5310*"
+    },
+    {
+      "local_name": "*H5127*"
     }
   ],
   "codeowners": [
@@ -621,7 +642,9 @@
   ],
   "config_flow": true,
   "dependencies": [
+    "bluetooth",
     "bluetooth_adapters",
+    "frontend",
     "http",
     "websocket_api"
   ],
@@ -638,5 +661,5 @@
     "govee-local-api>=3.1.0",
     "requests>=2.31.0"
   ],
-  "version": "0.3.0"
+  "version": "0.3.1"
 }

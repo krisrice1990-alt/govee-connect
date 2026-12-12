@@ -15,11 +15,11 @@ nothing from the zip was run or installed.
 |---|---|
 | BLE plugs H5080/H5082/H5083/H5089 | Implementable local switch (wired: per-outlet switch entities, secret-key handshake) |
 | BLE plug H5086 | Implementable local switch + electric reading (wired: switch + power/voltage/current/energy sensors; units source-derived, unproven) |
-| BLE plug H5085 | Implementable layout but Matter-intercept version-gated in app — not wired |
+| BLE plug H5085 | Implementable layout, wired 0.3.1 (discovery + switch); Matter-preferred in app (version-gated intercept), labelled as such; BLE acceptance on a Matter-paired unit unproven |
 | BLE plug H5081 | Insufficient evidence (no APK BLE package) — unsupported locally |
-| BLE appliances H710x–H717x | 54/57 models in 25 family groups implementable beyond power (mode/gear/temp/humidity/timer/lock/etc in `appliance_family_protocol.py`); H7106/H7112/H7149 insufficient beyond power (H7149 rhythm write only). Entity wiring for mode controls is follow-up; power entities already wired |
+| BLE appliances H710x–H717x | 54/57 models in 25 family groups implementable beyond power (mode/gear/temp/humidity/timer/lock/etc in `appliance_family_protocol.py`); H7106/H7112/H7149 insufficient beyond power (H7149 rhythm write only). Entity wiring for mode controls done 0.3.1 (`appliance_control_entities.py`); gated variants refuse rather than guess |
 | BLE climate sensors | Added H5053, H5111, H5171, H5220 advertisement parsing (wired into passive climate entities) |
-| BLE gateway/pool/presence | H5107 sub-sensors, H5109/H5310 pool frames, H5127 presence status fields implemented as parsers (`sensor_family_protocol.py`); coordinator/entity wiring follow-up |
+| BLE gateway/pool/presence | H5107 sub-sensors, H5109/H5310 pool frames, H5127 presence status fields implemented as parsers (`sensor_family_protocol.py`); coordinator/entity wiring done 0.3.1; pool/status/warning/presence-extra frames still need a GATT/IoT transport caller (ingest APIs tested, no transport invented) |
 | Buttons | Complete: H5122/H5125/H5126 + H5130 already parsed; no other button SKU in evidence |
 | Leak H5054/H5058/H5059/H5830 | Cloud/gateway-only in evidence — **unsupported locally**, no layout invented |
 | LAN ptReal | Envelope/segment/scene/music layouts implemented (`lan_ptreal_protocol.py`), incl. parameter-less library scenes the old helper dropped; per-model acceptance still gated/unproven; raw-hex wire variant not present in APK — not implemented |
@@ -27,9 +27,9 @@ nothing from the zip was run or installed.
 | Water timer H5901/H5044, cameras, Matter-only | Insufficient evidence / use HA Matter — unsupported locally in this integration |
 | Gateway/Wi-Fi sensors (cloud values) | Cloud-only — unsupported locally |
 
-Counts: plugs 5 implementable wired + 1 gated + 1 insufficient;
+Counts: plugs 6 implementable wired (H5085 Matter-preferred) + 1 insufficient;
 appliances 25/28 groups implementable, 3 models insufficient beyond
-power; sensors 4 climate models wired + 3 parser families follow-up;
+power; sensors 4 climate models wired + H5107/H5109/H5310/H5127 coordinator/entity wiring (transport caller for GATT/IoT frames still needed);
 lights/rest 21 family rows: 10 implementable (already), 2 cloud-only,
 9 insufficient (rows overlap; plug/appliance rows superseded by the
 plug/appliance sections below).
@@ -561,9 +561,12 @@ Delivered (disjoint files only):
 - `tests/test_sensor_lan_protocol.py` — 27 tests, exact fixtures + stateful
 - this inventory
 
-Not done: wiring into `sensor_protocol.py` / coordinators / config flow
-(other files, out of scope). The new parsers are ready to call but no
-entity will appear until a follow-up registers the models.
+Update 0.3.1: wiring done — H5107/H5109/H5310 registered in
+`PASSIVE_FAMILY_SENSOR_MODELS`, passive coordinator merges family
+state, sensor/binary_sensor entities are created as data arrives.
+Pool/status/warning/presence-extra frames arrive over GATT/IoT in the
+evidence, so those entities appear from ingested exact frames; a live
+GATT/IoT transport caller is still needed and not invented.
 
 ---
 
@@ -702,8 +705,21 @@ passive coordinator does not have — parser only, no transport claim.
   its code lives in the H5121 motion family
   (`com.govee.h5121.config.h5129`, sensitivity settings, CR123A). No
   motion advertisement layout was extracted, and the climate layout is
-  reference-only. Flagged, not changed: resolving it needs a real
-  advertisement capture or the H5121-family broadcast parser.
+  reference-only. **Needs capture, not resolved (0.3.1 re-check):** APK
+  7.7.10 catalogue goodsType 206, `h5121/config/h5129/H5129Config`
+  "Outdoor Motion Sensor" 2xCR123A, GATT setting commands distance-level
+  cmd 0x01 / light-sensor cmd 0x03; no APK temperature/humidity parser
+  lists H5129 (`H5072_75ThBroadParseImp.supportSku()` = H5072/H5075
+  only); no broadcast parser, model id, or byte layout for motion
+  exists in the evidence, and the reference climate fixture reuses the
+  H5075 payload byte-for-byte. Code unchanged. Needs a real H5129
+  advertisement capture (active + passive; name, manufacturer company
+  ids + raw hex, service UUIDs/data, scan-response hex, timestamps)
+  across idle, motion-in-dark, motion-in-light with light sensor on/off,
+  repeated triggers, plus hardware/firmware versions and gateway
+  binding state. Until then H5129 climate readings are unverified and
+  may be wrong; do not present H5129 as a proven climate or motion
+  sensor.
 - H5053 payload length and H5111/H5171/H5220 payload lengths are not
   stated by the widget parsers (scan-record windows); offsets are exact.
 - H5109/H5310 manufacturer-payload mapping is unproven; only the

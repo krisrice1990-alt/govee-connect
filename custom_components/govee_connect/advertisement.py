@@ -1,9 +1,31 @@
-"""Non-identifying Govee advertisement Pact and encryption evidence."""
+"""Non-identifying Govee advertisement Pact/encryption evidence, plus
+plug discovery mapping.
 
-from collections.abc import Mapping
+Plug mapping itself lives in :mod:`.plug_protocol` (pure, offline
+testable); this module re-exports it so discovery code has one
+advertisement entry point.  See plug_protocol for the evidence rules:
+the shared Govee control service UUID never names a plug model, the
+H5086 chart-data service UUID identifies an H5086, and otherwise an
+exact bounded SKU token in the advertised name names the model.
+"""
+
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from .govee_encryption import GoveeCryptoError, parse_wire
+from .plug_protocol import (
+    PlugAdvertisementMatch,
+    plug_advertisement_match,
+    plug_model_from_advertisement,
+)
+
+__all__ = [
+    "GoveeAdvertisement",
+    "PlugAdvertisementMatch",
+    "parse_govee_advertisement",
+    "plug_advertisement_match",
+    "plug_model_from_advertisement",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,3 +50,11 @@ def parse_govee_advertisement(manufacturer_data: Mapping[int, bytes]) -> GoveeAd
         if result.supports_encryption:
             return result
     return result
+
+
+def plug_match_from_service_info(
+    name: str | None,
+    service_uuids: Iterable[str] = (),
+) -> PlugAdvertisementMatch:
+    """Plug match for a BluetoothServiceInfo name/service-UUID pair."""
+    return plug_advertisement_match(name, service_uuids)

@@ -65,7 +65,15 @@ __all__ = [
     "parse_warning_range",
     "PresenceStatus",
     "parse_h5127_status_frames",
+    "presence_radar_sensitivity_allowed",
     "GatewaySubTracker",
+    "FAMILY_SENSOR_MODELS",
+    "SUB_SENSOR_FRESHNESS_SECONDS",
+    "FamilySensorState",
+    "FamilySensorTracker",
+    "FamilyEntityDescriptor",
+    "family_entity_descriptors",
+    "family_state_value",
 ]
 
 # ---------------------------------------------------------------------------
@@ -550,6 +558,25 @@ def _u16be(data: bytes, offset: int) -> int:
     return (data[offset] << 8) | data[offset + 1]
 
 
+def _version_tuple(version: str | None) -> tuple[int, ...] | None:
+    if not version:
+        return None
+    parts = version.strip().split(".")
+    if not parts or not all(part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def presence_radar_sensitivity_allowed(ble_software_version: str | None) -> bool:
+    """APK gate: radar sensitivity only on BLE software >= 1.00.10.
+
+    Compared numerically (``1.00.9`` < ``1.00.10``); a missing or
+    unparseable version does not pass the gate.
+    """
+    parsed = _version_tuple(ble_software_version)
+    return parsed is not None and parsed >= (1, 0, 10)
+
+
 def parse_h5127_status_frames(
     frames: list[bytes] | tuple[bytes, ...],
     *,
@@ -590,8 +617,7 @@ def parse_h5127_status_frames(
         elif (
             kind == 0x1A
             and valid[0] == 4
-            and ble_software_version is not None
-            and ble_software_version >= "1.00.10"
+            and presence_radar_sensitivity_allowed(ble_software_version)
         ):
             fields["radar_sensitivity"] = valid[3]
     return PresenceStatus(state_values=tuple(state), **fields)  # type: ignore[arg-type]
@@ -614,9 +640,14 @@ class GatewaySubTracker:
     """
 
     _by_sno: dict[int, GatewaySubClimate] = field(default_factory=dict)
+    _seen: dict[int, float] = field(default_factory=dict)
 
     def update(
-        self, readings: tuple[GatewaySubClimate, ...] | list[GatewaySubClimate]
+        self,
+        readings: tuple[GatewaySubClimate, ...] | list[GatewaySubClimate],
+        *,
+        now: float | None = None,
+        max_age: float = 600.0,
     ) -> dict[int, GatewaySubClimate]:
         for reading in readings:
             previous = self._by_sno.get(reading.sno)
@@ -630,8 +661,475 @@ class GatewaySubTracker:
                 ):
                     continue
             self._by_sno[reading.sno] = reading
+            if now is not None:
+                self._seen[reading.sno] = now
+        if now is not None:
+            self.prune(now=now, max_age=max_age)
+        return dict(self._by_sno)
+
+    def prune(self, *, now: float, max_age: float = 600.0) -> dict[int, GatewaySubClimate]:
+        """Drop sub-sensors not seen within *max_age* (caller policy).
+
+        Mirrors the rotating-probe freshness window in
+        ``sensor_protocol.merge_probe_advertisements``: a sno absent from
+        the current two slots is retained while fresh, then expires
+        instead of reporting a stale reading forever.
+        """
+        for sno, seen in list(self._seen.items()):
+            if now - seen > max_age:
+                self._seen.pop(sno, None)
+                self._by_sno.pop(sno, None)
         return dict(self._by_sno)
 
     @property
     def readings(self) -> dict[int, GatewaySubClimate]:
         return dict(self._by_sno)
+
+
+# ---------------------------------------------------------------------------
+# Coordinator state + entity descriptors for H5107/H5109/H5310/H5127
+#
+# Pure (no HA imports) so the advertisement -> state -> entity-value path is
+# unit-testable offline; passive_sensor_coordinator / sensor /
+# binary_sensor are thin HA wrappers over this.
+#
+# Transport honesty (inventory 1.3/1.5/1.6): only the H5107 two-slot
+# advertisement and the H5127 occupancy/motion advertisement have a proven
+# manufacturer-payload layout.  H5107 status/warning frames, the pool
+# 17-byte frames (scan-record window only; manufacturer-payload mapping
+# unproven) and H5127 status frames arrive over GATT/IoT in the APK
+# evidence, so they enter here through explicit ingest methods taking the
+# exact frames -- no transport is invented and no cloud is used.
+# ---------------------------------------------------------------------------
+
+FAMILY_SENSOR_MODELS = frozenset({"H5107", "H5109", "H5310", "H5127"})
+
+# Caller-side freshness for rotating groups (H5107 slots, pool sno),
+# mirroring sensor_protocol.PROBE_FRESHNESS_SECONDS for H5184/H5198.
+SUB_SENSOR_FRESHNESS_SECONDS = 600.0
+
+
+@dataclass(frozen=True, slots=True)
+class FamilySensorState:
+    """Merged state for one H5107/H5109/H5310/H5127 device."""
+
+    model: str
+    sub_sensors: dict[int, GatewaySubClimate] = field(default_factory=dict)
+    h5107_status: dict[int, H5107StatusFrame] = field(default_factory=dict)
+    # (sno, kind) -> range; kind is "temperature" / "humidity".
+    warnings: dict[tuple[int, str], WarningRange] = field(default_factory=dict)
+    pool: dict[int, PoolSubDevice] = field(default_factory=dict)
+    occupied: bool | None = None
+    motion: bool | None = None
+    presence_status: PresenceStatus | None = None
+    ble_software_version: str | None = None
+
+
+@dataclass(slots=True)
+class FamilySensorTracker:
+    """Stateful merge: rotating groups never wipe each other.
+
+    Each ingest merges only the group it carries (one sno, one warning
+    kind, one presence-status field set) into retained state, following
+    the H5184/H5198 rotating-probe pattern.  Sub-sensor/pool readings
+    expire after SUB_SENSOR_FRESHNESS_SECONDS without a refresh.
+    """
+
+    model: str
+    _sub_tracker: GatewaySubTracker = field(default_factory=GatewaySubTracker)
+    _status: dict[int, H5107StatusFrame] = field(default_factory=dict)
+    _status_seen: dict[int, float] = field(default_factory=dict)
+    _warnings: dict[tuple[int, str], WarningRange] = field(default_factory=dict)
+    _pool: dict[int, PoolSubDevice] = field(default_factory=dict)
+    _pool_seen: dict[int, float] = field(default_factory=dict)
+    _occupied: bool | None = None
+    _motion: bool | None = None
+    _presence_status: PresenceStatus | None = None
+    _ble_software_version: str | None = None
+    _has_data: bool = False
+
+    def __post_init__(self) -> None:
+        self.model = self.model.strip().upper()
+
+    @property
+    def state(self) -> FamilySensorState | None:
+        if not self._has_data:
+            return None
+        return FamilySensorState(
+            model=self.model,
+            sub_sensors=self._sub_tracker.readings,
+            h5107_status=dict(self._status),
+            warnings=dict(self._warnings),
+            pool=dict(self._pool),
+            occupied=self._occupied,
+            motion=self._motion,
+            presence_status=self._presence_status,
+            ble_software_version=self._ble_software_version,
+        )
+
+    def _expire_status(self, now: float) -> None:
+        for sno, seen in list(self._status_seen.items()):
+            if now - seen > SUB_SENSOR_FRESHNESS_SECONDS:
+                self._status_seen.pop(sno, None)
+                self._status.pop(sno, None)
+
+    def _expire_pool(self, now: float) -> None:
+        for sno, seen in list(self._pool_seen.items()):
+            if now - seen > SUB_SENSOR_FRESHNESS_SECONDS:
+                self._pool_seen.pop(sno, None)
+                self._pool.pop(sno, None)
+
+    # -- H5107 -------------------------------------------------------------
+    def update_h5107_advertisement(
+        self, name: str | None, manufacturer_data: Mapping[int, bytes], *, now: float
+    ) -> FamilySensorState | None:
+        if self.model != "H5107":
+            return None
+        slots = parse_h5107_advertisement(name, manufacturer_data)
+        if not slots:
+            return None
+        self._sub_tracker.update(slots, now=now, max_age=SUB_SENSOR_FRESHNESS_SECONDS)
+        self._expire_status(now)
+        self._has_data = True
+        return self.state
+
+    def update_h5107_status_frame(
+        self, frame: bytes, *, now: float
+    ) -> FamilySensorState | None:
+        if self.model != "H5107":
+            return None
+        status = parse_h5107_status_frame(frame)
+        if status is None:
+            return None
+        previous = self._status.get(status.sno)
+        if (
+            previous is not None
+            and status.epoch_seconds is not None
+            and previous.epoch_seconds is not None
+            and status.epoch_seconds < previous.epoch_seconds
+        ):
+            return self.state
+        if (
+            previous is not None
+            and status.epoch_seconds is None
+            and previous.epoch_seconds is not None
+        ):
+            return self.state
+        self._status[status.sno] = status
+        self._status_seen[status.sno] = now
+        self._expire_status(now)
+        # A status frame is also a current reading for that sub-sensor.
+        self._sub_tracker.update(
+            [
+                GatewaySubClimate(
+                    sno=status.sno,
+                    device_type=H5107_DEVICE_TYPE,
+                    online=status.online,
+                    battery_pct=status.battery_pct,
+                    temperature_c=status.temperature_c,
+                    humidity_pct=status.humidity_pct,
+                    epoch_seconds=status.epoch_seconds,
+                )
+            ],
+            now=now,
+            max_age=SUB_SENSOR_FRESHNESS_SECONDS,
+        )
+        self._has_data = True
+        return self.state
+
+    # -- warning ranges (H5107 / H5109) ------------------------------------
+    def update_warning_range(
+        self, frame: bytes, *, now: float
+    ) -> FamilySensorState | None:
+        if self.model not in ("H5107", "H5109") or not frame:
+            return None
+        warning = parse_warning_range(self.model, frame, sno=frame[0])
+        if warning is None:
+            return None
+        # Keyed by (sno, kind): a temperature range never wipes humidity.
+        self._warnings[(frame[0], warning.kind)] = warning
+        self._has_data = True
+        return self.state
+
+    # -- pool (H5109 / H5310) ----------------------------------------------
+    def _accept_pool(self, device: PoolSubDevice, *, now: float) -> FamilySensorState | None:
+        if device.model != self.model:
+            return None
+        previous = self._pool.get(device.sno)
+        if previous is not None and device.epoch_seconds < previous.epoch_seconds:
+            return self.state
+        self._pool[device.sno] = device
+        self._pool_seen[device.sno] = now
+        self._expire_pool(now)
+        self._has_data = True
+        return self.state
+
+    def update_pool_frame(self, frame: bytes, *, now: float) -> FamilySensorState | None:
+        device = parse_pool_subdevice_frame(frame)
+        return self._accept_pool(device, now=now) if device is not None else None
+
+    def update_pool_scan_record(
+        self, scan_record: bytes, *, now: float, sno: int | None = None
+    ) -> FamilySensorState | None:
+        device = parse_pool_scan_record(scan_record, sno=sno)
+        return self._accept_pool(device, now=now) if device is not None else None
+
+    # -- presence (H5127) ----------------------------------------------------
+    def update_presence(self, occupied: bool, motion: bool) -> FamilySensorState | None:
+        if self.model != "H5127":
+            return None
+        self._occupied, self._motion = occupied, motion
+        self._has_data = True
+        return self.state
+
+    def update_presence_status_frames(
+        self,
+        frames: list[bytes] | tuple[bytes, ...],
+        *,
+        ble_software_version: str | None = None,
+    ) -> FamilySensorState | None:
+        if self.model != "H5127":
+            return None
+        if ble_software_version is not None:
+            self._ble_software_version = ble_software_version
+        parsed = parse_h5127_status_frames(
+            frames, ble_software_version=self._ble_software_version
+        )
+        previous = self._presence_status or PresenceStatus()
+        # Rotating kinds: only fields this batch carries replace retained
+        # ones.  Radar sensitivity is firmware-gated: below the gate (or
+        # version unknown) it is cleared, never retained from an earlier
+        # batch decoded under a different version claim.
+        radar = (
+            parsed.radar_sensitivity
+            if presence_radar_sensitivity_allowed(self._ble_software_version)
+            else None
+        )
+        if radar is None and parsed.radar_sensitivity is None:
+            radar = (
+                previous.radar_sensitivity
+                if presence_radar_sensitivity_allowed(self._ble_software_version)
+                else None
+            )
+        self._presence_status = PresenceStatus(
+            state_values=parsed.state_values or previous.state_values,
+            only_identify_human=(
+                parsed.only_identify_human
+                if parsed.only_identify_human is not None
+                else previous.only_identify_human
+            ),
+            check_distance=(
+                parsed.check_distance
+                if parsed.check_distance is not None
+                else previous.check_distance
+            ),
+            no_human_judge_time=(
+                parsed.no_human_judge_time
+                if parsed.no_human_judge_time is not None
+                else previous.no_human_judge_time
+            ),
+            has_human_judge_time=(
+                parsed.has_human_judge_time
+                if parsed.has_human_judge_time is not None
+                else previous.has_human_judge_time
+            ),
+            target_exclusion_start=(
+                parsed.target_exclusion_start
+                if parsed.target_exclusion_start is not None
+                else previous.target_exclusion_start
+            ),
+            target_exclusion_end=(
+                parsed.target_exclusion_end
+                if parsed.target_exclusion_end is not None
+                else previous.target_exclusion_end
+            ),
+            radar_sensitivity=radar,
+        )
+        self._has_data = True
+        return self.state
+
+
+# ---------------------------------------------------------------------------
+# Entity descriptors: what sensor.py / binary_sensor.py create, and the
+# value each entity reads.  A descriptor exists only when the underlying
+# field has actually been received, so entities appear from real data
+# (advertisement or ingested exact frame), never speculatively.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class FamilyEntityDescriptor:
+    platform: str  # "sensor" or "binary_sensor"
+    unique_suffix: str
+    name: str
+    # Path into FamilySensorState, e.g. ("sub", 1, "temperature_c").
+    value_key: tuple[object, ...]
+    device_class: str | None = None
+    unit: str | None = None
+    diagnostic: bool = False
+    measurement: bool = False
+
+
+def _sensor(suffix, name, key, device_class=None, unit=None, diagnostic=False, measurement=False):
+    return FamilyEntityDescriptor(
+        "sensor", suffix, name, key, device_class, unit, diagnostic, measurement
+    )
+
+
+def _binary(suffix, name, key, device_class=None, diagnostic=False):
+    return FamilyEntityDescriptor(
+        "binary_sensor", suffix, name, key, device_class, None, diagnostic, False
+    )
+
+
+def family_entity_descriptors(
+    state: FamilySensorState | None,
+) -> tuple[FamilyEntityDescriptor, ...]:
+    if state is None:
+        return ()
+    out: list[FamilyEntityDescriptor] = []
+    for sno in sorted(state.sub_sensors):
+        label = f"Sub-sensor {sno}"
+        out += [
+            _sensor(f"sub_{sno}_temperature", f"{label} Temperature",
+                    ("sub", sno, "temperature_c"), "temperature", "°C", measurement=True),
+            _sensor(f"sub_{sno}_humidity", f"{label} Humidity",
+                    ("sub", sno, "humidity_pct"), "humidity", "%", measurement=True),
+            _sensor(f"sub_{sno}_battery", f"{label} Battery",
+                    ("sub", sno, "battery_pct"), "battery", "%", measurement=True),
+            _binary(f"sub_{sno}_online", f"{label} Online",
+                    ("sub", sno, "online"), "connectivity", diagnostic=True),
+        ]
+    for sno in sorted(state.h5107_status):
+        label = f"Sub-sensor {sno}"
+        out += [
+            _sensor(f"sub_{sno}_signal", f"{label} Signal",
+                    ("status", sno, "signal"), diagnostic=True),
+            _sensor(f"sub_{sno}_temperature_calibration_raw",
+                    f"{label} Temperature Calibration (raw)",
+                    ("status", sno, "temperature_calibration_raw"), diagnostic=True),
+            _sensor(f"sub_{sno}_humidity_calibration_raw",
+                    f"{label} Humidity Calibration (raw)",
+                    ("status", sno, "humidity_calibration_raw"), diagnostic=True),
+            _binary(f"sub_{sno}_power_save", f"{label} Power Save",
+                    ("status", sno, "power_save"), diagnostic=True),
+            _binary(f"sub_{sno}_temperature_calibration_enabled",
+                    f"{label} Temperature Calibration Enabled",
+                    ("status", sno, "temperature_calibration_enabled"), diagnostic=True),
+            _binary(f"sub_{sno}_humidity_calibration_enabled",
+                    f"{label} Humidity Calibration Enabled",
+                    ("status", sno, "humidity_calibration_enabled"), diagnostic=True),
+            _binary(f"sub_{sno}_long_life_enabled", f"{label} Long Life Enabled",
+                    ("status", sno, "long_life_enabled"), diagnostic=True),
+        ]
+    for sno, kind in sorted(state.warnings):
+        label = f"Sub-sensor {sno}" if state.model == "H5107" else f"Pool {sno}"
+        pretty = kind.title()
+        # Raw range values: scale unproven in the evidence, so no unit and
+        # the name says raw.  The binary is the range's enabled flag --
+        # not a claim that the current reading is out of range.
+        out += [
+            _binary(f"warning_{sno}_{kind}_enabled",
+                    f"{label} {pretty} Warning Enabled",
+                    ("warning", sno, kind, "enabled"), diagnostic=True),
+            _sensor(f"warning_{sno}_{kind}_minimum_raw",
+                    f"{label} {pretty} Warning Minimum (raw)",
+                    ("warning", sno, kind, "minimum_raw"), diagnostic=True),
+            _sensor(f"warning_{sno}_{kind}_maximum_raw",
+                    f"{label} {pretty} Warning Maximum (raw)",
+                    ("warning", sno, kind, "maximum_raw"), diagnostic=True),
+        ]
+    for sno in sorted(state.pool):
+        device = state.pool[sno]
+        label = f"Pool {sno}"
+        out += [
+            _sensor(f"pool_{sno}_temperature", f"{label} Temperature",
+                    ("pool", sno, "temperature_c"), "temperature", "°C", measurement=True),
+            _sensor(f"pool_{sno}_battery", f"{label} Battery",
+                    ("pool", sno, "battery_pct"), "battery", "%", measurement=True),
+            _sensor(f"pool_{sno}_signal", f"{label} Signal",
+                    ("pool", sno, "signal"), diagnostic=True),
+            _sensor(f"pool_{sno}_temperature_calibration",
+                    f"{label} Temperature Calibration",
+                    ("pool", sno, "temperature_calibration_c"),
+                    "temperature", "°C", diagnostic=True),
+            _binary(f"pool_{sno}_power_save", f"{label} Power Save",
+                    ("pool", sno, "power_save"), diagnostic=True),
+            _sensor(f"pool_{sno}_software_version", f"{label} Software Version",
+                    ("pool", sno, "software_version"), diagnostic=True),
+            _sensor(f"pool_{sno}_hardware_version", f"{label} Hardware Version",
+                    ("pool", sno, "hardware_version"), diagnostic=True),
+        ]
+        if device.model == "H5109":
+            out += [
+                _binary(f"pool_{sno}_temperature_calibration_enabled",
+                        f"{label} Temperature Calibration Enabled",
+                        ("pool", sno, "temperature_calibration_enabled"), diagnostic=True),
+                _binary(f"pool_{sno}_long_life_enabled", f"{label} Long Life Enabled",
+                        ("pool", sno, "long_life_enabled"), diagnostic=True),
+            ]
+        else:  # H5310
+            out += [
+                _binary(f"pool_{sno}_gateway_warning", f"{label} Gateway Warning",
+                        ("pool", sno, "gateway_warning"), "problem", diagnostic=True),
+                _binary(f"pool_{sno}_fahrenheit_open", f"{label} Fahrenheit",
+                        ("pool", sno, "fahrenheit_open"), diagnostic=True),
+                _sensor(f"pool_{sno}_close_warning_code",
+                        f"{label} Close Warning Code",
+                        ("pool", sno, "close_warning_code"), diagnostic=True),
+                _sensor(f"pool_{sno}_packed_third_raw",
+                        f"{label} Packed Third Value (raw)",
+                        ("pool", sno, "packed_third_raw"), diagnostic=True),
+            ]
+    status = state.presence_status
+    if status is not None:
+        if status.only_identify_human is not None:
+            out.append(_binary("only_identify_human", "Only Identify Human",
+                               ("presence", "only_identify_human"), diagnostic=True))
+        for field_name, label in (
+            ("check_distance", "Check Distance"),
+            ("no_human_judge_time", "No-Human Judge Time"),
+            ("has_human_judge_time", "Has-Human Judge Time"),
+            ("target_exclusion_start", "Target Exclusion Start"),
+            ("target_exclusion_end", "Target Exclusion End"),
+            # Present only when the firmware gate passed at decode time.
+            ("radar_sensitivity", "Radar Sensitivity"),
+        ):
+            if getattr(status, field_name) is not None:
+                out.append(_sensor(field_name, label, ("presence", field_name),
+                                   diagnostic=True))
+        for index, _value in enumerate(status.state_values):
+            out.append(_sensor(f"presence_state_{index + 1}",
+                               f"Presence State Value {index + 1}",
+                               ("presence_state", index), diagnostic=True))
+    return tuple(out)
+
+
+
+def family_state_value(state: FamilySensorState | None, value_key: tuple[object, ...]):
+    """Value for a descriptor key, or None when absent/expired/unknown."""
+    if state is None or not value_key:
+        return None
+    group = value_key[0]
+    if group == "sub" and len(value_key) == 3:
+        reading = state.sub_sensors.get(value_key[1])  # type: ignore[arg-type]
+        return getattr(reading, value_key[2], None) if reading else None  # type: ignore[arg-type]
+    if group == "status" and len(value_key) == 3:
+        reading = state.h5107_status.get(value_key[1])  # type: ignore[arg-type]
+        return getattr(reading, value_key[2], None) if reading else None  # type: ignore[arg-type]
+    if group == "warning" and len(value_key) == 4:
+        warning = state.warnings.get((value_key[1], value_key[2]))  # type: ignore[arg-type]
+        return getattr(warning, value_key[3], None) if warning else None  # type: ignore[arg-type]
+    if group == "pool" and len(value_key) == 3:
+        device = state.pool.get(value_key[1])  # type: ignore[arg-type]
+        return getattr(device, value_key[2], None) if device else None  # type: ignore[arg-type]
+    if group == "presence" and len(value_key) == 2:
+        status = state.presence_status
+        return getattr(status, value_key[1], None) if status else None  # type: ignore[arg-type]
+    if group == "presence_state" and len(value_key) == 2:
+        status = state.presence_status
+        index = value_key[1]
+        if status and isinstance(index, int) and 0 <= index < len(status.state_values):
+            return status.state_values[index]
+        return None
+    return None

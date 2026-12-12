@@ -840,6 +840,20 @@ def parse_child_lock_reply(frame: bytes, model: str) -> bool | None:
     return None
 
 
+def build_child_lock_query(model: str) -> bytes:
+    """Read child lock on the same command the write/parse pair uses.
+
+    ``AA 10`` for the cmd-0x10 families, ``AA 1F 02`` for the setting-switch
+    families; replies parse with :func:`parse_child_lock_reply`.
+    """
+    fam = require_family(model)
+    if fam.family in ("purifier_h7121", "purifier_h7122", "heater_h7130"):
+        return build_frame(PRO_READ, 0x10)
+    if fam.family in ("dehumidifier_h7150", "dehumidifier_h7151"):
+        return build_frame(PRO_READ, CMD_SETTING, bytes((2,)))
+    raise InsufficientEvidenceError(f"{fam.family}: child lock unproven")
+
+
 def build_shake_write(model: str, enabled: bool) -> bytes:
     """Fan oscillation on/off.
 
@@ -897,6 +911,24 @@ def parse_h7105_shake_reply(frame: bytes) -> H7105Shake | None:
         centre = 90.0
     speed = body[1] if 1 <= body[1] <= 3 else 1
     return H7105Shake(body[0] == 1, speed, max(body[2], 30), centre, symmetry)
+
+
+def build_shake_query(model: str) -> bytes:
+    """Read fan oscillation: H7111 ``AA 1F 01``, H7105 ``AA 1D``."""
+    fam = require_family(model)
+    if fam.family == "fan_h7111":
+        return build_frame(PRO_READ, CMD_SETTING, bytes((1,)))
+    if fam.family == "fan_h7105":
+        return build_frame(PRO_READ, 0x1D)
+    raise InsufficientEvidenceError(f"{fam.family}: shake read unproven")
+
+
+def parse_shake_reply(frame: bytes, model: str) -> bool | None:
+    """Oscillation on/off from an ``AA 1F 01`` (H7111) reply."""
+    fam = require_family(model)
+    if fam.family != "fan_h7111":
+        return None
+    return parse_setting_reply(frame, 1)
 
 
 def build_common_switch_query(model: str) -> bytes:
@@ -1184,6 +1216,15 @@ def parse_delay_start_reply(frame: bytes) -> DelayStartState | None:
                            int.from_bytes(body[3:7], "big", signed=True))
 
 
+def build_delay_start_query(model: str) -> bytes:
+    """Read delay/definite start: ``AA 23`` (reply: DelayStartInfo body)."""
+    fam = require_family(model)
+    if fam.family not in ("kettle_h7170", "kettle_h7171", "kettle_h7173",
+                          "ice_maker_h7172"):
+        raise InsufficientEvidenceError(f"{fam.family}: delay start unproven")
+    return build_frame(PRO_READ, CMD_DELAY_START)
+
+
 @dataclass(frozen=True)
 class KeepWarmState:
     is_keep_warm: bool
@@ -1218,6 +1259,14 @@ def parse_keep_warm_reply(frame: bytes) -> KeepWarmState | None:
     return KeepWarmState(body[0] != 0, _be16_signed(body[1:3]), body[3])
 
 
+def build_keep_warm_query(model: str) -> bytes:
+    """Read keep warm: ``AA 22`` (reply parses with parse_keep_warm_reply)."""
+    fam = require_family(model)
+    if fam.family not in ("kettle_h7170", "kettle_h7171", "kettle_h7173"):
+        raise InsufficientEvidenceError(f"{fam.family}: keep warm unproven")
+    return build_frame(PRO_READ, CMD_KEEP_WARM)
+
+
 def build_kettle_mode_temp_write(model: str, mode: str, temp_c: int) -> bytes:
     """Kettle mode + target: ``<pro> 05 <mode> <BE16 temp_c*100>``.
 
@@ -1241,6 +1290,37 @@ def build_ice_size_write(model: str, size_value: int) -> bytes:
     if fam.family != "ice_maker_h7172":
         raise InsufficientEvidenceError(f"{fam.family}: ice size unproven")
     return build_frame(PRO_WRITE, CMD_MODE, bytes((_byte(size_value, "size"),)))
+
+
+def build_ice_size_query(model: str) -> bytes:
+    """Read ice size: ``AA 05 00``; reply body[0] is the size value."""
+    fam = require_family(model)
+    if fam.family != "ice_maker_h7172":
+        raise InsufficientEvidenceError(f"{fam.family}: ice size unproven")
+    return build_frame(PRO_READ, CMD_MODE, bytes((0,)))
+
+
+def parse_ice_size_reply(frame: bytes) -> int | None:
+    """Ice-size reply body[0] (IceSizeController parse)."""
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_MODE:
+        return None
+    return parsed[2][0]
+
+
+def parse_gear_reply(frame: bytes, model: str) -> int | None:
+    """Gear level for the gear-only families (H7121/H7130, ``AA 05`` body[0]).
+
+    Their gear frame carries no mode byte, so :func:`parse_mode_reply`
+    would misread the level as a mode byte; this is the correct parse.
+    """
+    fam = require_family(model)
+    if fam.family not in ("purifier_h7121", "heater_h7130"):
+        return None
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_MODE:
+        return None
+    return parsed[2][0]
 
 
 def build_equipment_status_query(model: str) -> bytes:

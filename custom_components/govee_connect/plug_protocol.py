@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 SERVICE_UUID = "00010203-0405-0607-0809-0a0b0c0d1910"
@@ -52,6 +54,14 @@ PRO_READ = 0xAA
 PRO_NOTIFY = 0xEE
 
 CMD_SWITCH = 0x01
+# H5089 extra controllers (h5089 Controller4NlSwitch / Controller4TotalSwitch):
+# only the command bytes are evidenced; their payloads were NOT traced in
+# the inventory pass.  Do not invent payloads for either command.  The
+# total-switch *function* is instead covered by the evidenced mask byte
+# "all outlets" value (0xFF/0xF0) on CMD_SWITCH -- see
+# build_total_switch_write_frame.  The night light has no evidenced
+# payload at all, so build_night_light_write_frame refuses.
+CMD_NIGHT_LIGHT_H5089 = 0x00
 CMD_TOTAL_SWITCH_H5089 = 0x02
 CMD_DEVICE_BASIC_INFO_H5086 = 0x07
 CMD_INDICATOR_LIGHT = 0x16
@@ -89,6 +99,9 @@ class PlugCapability:
     energy: bool
     verdict: str
     evidence: str
+    # H5089 only: evidenced command bytes whose payloads are untraced.
+    night_light_cmd: int | None = None
+    total_switch_cmd: int | None = None
 
 
 # Model -> goodsType / outlet count:
@@ -139,7 +152,10 @@ MODEL_CAPABILITIES: dict[str, PlugCapability] = {
         "H5089", 307, 2, "mask", False, "implementable",
         "h5080/pact/V4BleIotSkuItem.smali f()=307; "
         "adjust/h5089/BleOp4H5089.smali; ble/controller/h5089/"
-        "Controller4TotalSwitch.smali (cmd 0x02)",
+        "Controller4TotalSwitch.smali (cmd 0x02, payload untraced); "
+        "Controller4NlSwitch (cmd 0x00, payload untraced)",
+        night_light_cmd=CMD_NIGHT_LIGHT_H5089,
+        total_switch_cmd=CMD_TOTAL_SWITCH_H5089,
     ),
     "H5081": PlugCapability(
         "H5081", None, None, None, False, "insufficient_evidence",
@@ -165,6 +181,220 @@ def _require_implementable(model: str) -> PlugCapability:
             "invent a transport from the model name"
         )
     return cap
+
+
+# --------------------------------------------------------------------------
+# Advertisement -> plug model mapping (discovery)
+#
+# What the evidence does and does not support:
+# * The shared GATT control service (SERVICE_UUID) is used by Govee
+#   lights, appliances and plugs alike (transport.py CONTROL_SERVICE_UUID
+#   is the same UUID), so that service UUID alone can NEVER name a plug
+#   model.  It is deliberately not a plug match below.
+# * The H5086 chart-data service (H5086_CHART_SERVICE_UUID) exists only
+#   in the h5086 package (BleComm.isChartData), so an advertisement
+#   carrying that service UUID identifies an H5086 even when the
+#   advertised name carries no SKU token.
+# * Otherwise the model comes from an exact, bounded SKU token in the
+#   advertised name -- the same identification basis the rest of this
+#   integration uses for BLE lights/appliances (const.model_from_ble_name
+#   prefixes Govee_/ihoment_/Minger_/GBK_/GVH_/GV).  A bounded token is
+#   required: "H50801" or "XH5080" must not match H5080.  This names the
+#   model; it does not infer a protocol -- the protocol comes from
+#   MODEL_CAPABILITIES, and H5081 (no BLE evidence) is reported as
+#   unsupported rather than matched.
+# * H5085 IS matched: its BLE layout is evidenced (goodsType 43 group,
+#   same FrameV1 mask-switch + secret call path as H5080/H5083).  The
+#   inventory gate is app-side Matter steering
+#   (H5085MatterHelper.intercept(), version-gated), not a missing BLE
+#   layout, so the plug is wired locally and labelled Matter-preferred
+#   (see MATTER_PREFERRED_PLUG_MODELS).  Whether a Matter-paired unit
+#   still accepts BLE secret reads is unproven either way.
+# --------------------------------------------------------------------------
+
+#: Plug models with an evidenced local BLE layout, wired for discovery.
+DISCOVERABLE_PLUG_MODELS = frozenset(
+    model
+    for model, cap in MODEL_CAPABILITIES.items()
+    if cap.verdict != "insufficient_evidence"
+)
+
+_PLUG_NAME_TOKEN = re.compile(
+    r"(?<![0-9A-Z])(?:GVH|GV)(508[0-9])(?![0-9A-Z])"
+    r"|(?<![0-9A-Z])H(508[0-9])(?![0-9A-Z])",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PlugAdvertisementMatch:
+    """Result of mapping one BLE advertisement to a plug model.
+
+    ``status`` is ``matched`` (``model`` set), ``unsupported`` (a plug
+    SKU with no evidenced BLE layout, e.g. H5081), ``conflict`` (name
+    and service UUIDs disagree -- do not guess), or ``not_plug``.
+    """
+
+    status: str
+    model: str | None = None
+
+
+def plug_advertisement_match(
+    name: str | None,
+    service_uuids: Iterable[str] = (),
+) -> PlugAdvertisementMatch:
+    """Map an advertised name + service UUIDs to a plug model, if any."""
+    services = {str(uuid).strip().lower() for uuid in service_uuids}
+    service_model = "H5086" if H5086_CHART_SERVICE_UUID in services else None
+
+    name_model = None
+    if name:
+        token = _PLUG_NAME_TOKEN.search(name)
+        if token is not None:
+            digits = token.group(1) or token.group(2)
+            name_model = f"H{digits}".upper()
+
+    if name_model is not None and service_model is not None and name_model != service_model:
+        return PlugAdvertisementMatch("conflict")
+    model = name_model or service_model
+    if model is None:
+        return PlugAdvertisementMatch("not_plug")
+    if model not in DISCOVERABLE_PLUG_MODELS:
+        # H5081 and any other H508x without an evidenced BLE layout.
+        return PlugAdvertisementMatch("unsupported", model)
+    return PlugAdvertisementMatch("matched", model)
+
+
+def plug_model_from_advertisement(
+    name: str | None,
+    service_uuids: Iterable[str] = (),
+) -> str | None:
+    """Discoverable plug model for an advertisement, or None."""
+    match = plug_advertisement_match(name, service_uuids)
+    return match.model if match.status == "matched" else None
+
+
+def plug_entity_keys(model: str) -> tuple[str, ...]:
+    """Switch-entity keys a plug model exposes, in creation order.
+
+    H5089 additionally exposes ``total`` (all outlets, evidenced mask
+    byte) and ``night_light`` (entity present but unavailable: cmd 0x00
+    payload untraced, no frame is ever sent for it).
+    """
+    cap = _require_implementable(model)
+    keys = [f"outlet_{index}" for index in range(cap.outlets or 1)]
+    if cap.total_switch_cmd is not None:
+        keys.append("total")
+    if cap.night_light_cmd is not None:
+        keys.append("night_light")
+    return tuple(keys)
+
+
+# --------------------------------------------------------------------------
+# Matter routing / de-duplication decision
+#
+# Evidence: H5085MatterHelper$init$1.intercept() steers pairing to
+# Matter unconditionally for H5083 and for goodsType 307 (H5089), and
+# version-gated for H5085.  Those three are therefore Matter-preferred:
+# setup guidance points at Home Assistant's Matter integration first,
+# while the evidenced BLE layout remains available locally (local-first
+# is preserved -- BLE here is local, cloud is never substituted).
+#
+# De-duplication: if the same physical device is already in HA via
+# Matter, creating basic switch entities here would duplicate Matter's.
+# The entry is then either skipped (basic-only plug) or created with
+# the basic switch suppressed when this integration adds a *working*
+# extra Matter does not provide here (H5086 electric reading).  The
+# H5089 night light is not a working extra yet (payload untraced), so
+# it does not justify a duplicate entry today.  For non-plug models
+# with a LAN path, extras belong on LAN and basic control stays with
+# Matter; suppressing the LAN basic entity is the LAN platform's job
+# and is only labelled here, not implemented in this module.
+# Detecting "same device in Matter" is best-effort (device-registry MAC
+# connection on a Matter entry); Matter node identity is not the BLE
+# MAC in general, so a negative result never proves absence.
+# --------------------------------------------------------------------------
+
+MATTER_PREFERRED_PLUG_MODELS = frozenset({"H5083", "H5085", "H5089"})
+
+#: Working extras (beyond basic on/off) this integration adds per plug.
+PLUG_WORKING_EXTRAS: dict[str, tuple[str, ...]] = {
+    "H5086": ("electric_reading",),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class MatterRoutingDecision:
+    route: str  # local_ble | matter_existing | matter_existing_plus_extras
+    #             | matter_setup | matter_existing_plus_lan_extras
+    create_entry: bool
+    suppress_basic_switch: bool
+    matter_preferred: bool
+    guidance: str
+
+
+def matter_routing_decision(
+    model: str,
+    *,
+    matter_same_device: bool = False,
+    local_ble_available: bool = True,
+    lan_available: bool = False,
+) -> MatterRoutingDecision:
+    """Decide Matter vs local routing without duplicate basic entities."""
+    model = model.strip().upper()
+    matter_preferred = model in MATTER_PREFERRED_PLUG_MODELS
+    extras = PLUG_WORKING_EXTRAS.get(model, ())
+
+    if matter_same_device:
+        if extras and local_ble_available:
+            return MatterRoutingDecision(
+                "matter_existing_plus_extras", True, True, matter_preferred,
+                "Already in Home Assistant via Matter: basic on/off stays "
+                "with Matter; this entry adds only the Govee extras "
+                f"({', '.join(extras)}) over local Bluetooth.",
+            )
+        if lan_available:
+            return MatterRoutingDecision(
+                "matter_existing_plus_lan_extras", True, True, matter_preferred,
+                "Already in Home Assistant via Matter: basic control "
+                "stays with Matter; Govee extras are added over LAN "
+                "where the LAN platform supports them.",
+            )
+        return MatterRoutingDecision(
+            "matter_existing", False, True, matter_preferred,
+            "Already in Home Assistant via Matter, and this integration "
+            "has no working extra to add for this model, so no duplicate "
+            "basic entities are created here.",
+        )
+
+    if local_ble_available:
+        guidance = (
+            "Local Bluetooth control is available here with no account. "
+            "This model is Matter-preferred in the Govee app: for Matter "
+            "setup use Home Assistant's Matter integration instead, and "
+            "do not set the same plug up in both places."
+            if matter_preferred
+            else "Local Bluetooth control is available here with no account."
+        )
+        return MatterRoutingDecision(
+            "local_ble", True, False, matter_preferred, guidance
+        )
+
+    if lan_available:
+        return MatterRoutingDecision(
+            "matter_existing_plus_lan_extras", True, False, matter_preferred,
+            "No local Bluetooth path here; Govee extras via LAN, basic "
+            "control via Home Assistant's Matter integration where the "
+            "device supports Matter.",
+        )
+
+    return MatterRoutingDecision(
+        "matter_setup", False, False, matter_preferred,
+        "No local path in this integration for this model. If the "
+        "device supports Matter, set it up with Home Assistant's Matter "
+        "integration; Matter support varies by hardware/firmware "
+        "revision, not just model number.",
+    )
 
 
 # --------------------------------------------------------------------------
@@ -368,6 +598,38 @@ def build_switch_read_frame(model: str) -> bytes:
     """Read switch state (also the heartbeat command, cmd 0x01)."""
     _require_implementable(model)
     return build_frame(PRO_READ, CMD_SWITCH)
+
+
+def build_total_switch_write_frame(model: str, on: bool) -> bytes:
+    """All-outlets write for multi-outlet mask plugs (H5082/H5089).
+
+    This is the evidenced CMD_SWITCH mask byte "all" value
+    (0xFF on / 0xF0 off, SwitchControllerV2.q()).  It is NOT the H5089
+    Controller4TotalSwitch cmd 0x02 frame: that command byte is
+    evidenced but its payload was not traced, so it is never sent.
+    """
+    cap = _require_implementable(model)
+    if cap.switch_style != "mask" or (cap.outlets or 1) < 2:
+        raise ValueError(f"{cap.model} has no multi-outlet total switch")
+    return build_switch_write_frame(model, on, outlet=None)
+
+
+def build_night_light_write_frame(model: str, on: bool) -> bytes:
+    """Refuse: H5089 night-light cmd 0x00 payload is not evidenced.
+
+    Controller4NlSwitch establishes the command byte only.  Sending a
+    guessed payload (e.g. plain 1/0 by analogy with other controllers)
+    would be an invented protocol, so this always raises until a
+    payload layout is traced from APK evidence or a hardware capture.
+    """
+    cap = _require_implementable(model)
+    if cap.night_light_cmd is None:
+        raise ValueError(f"{cap.model} has no evidenced night light")
+    raise ValueError(
+        f"{cap.model} night light: cmd 0x{cap.night_light_cmd:02x} is "
+        "evidenced but its payload layout is not traced; refusing to "
+        "invent a frame"
+    )
 
 
 def parse_switch_frame(

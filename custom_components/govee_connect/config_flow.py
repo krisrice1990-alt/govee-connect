@@ -19,6 +19,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
 
+from .advertisement import plug_advertisement_match
 from .ble_connection import async_validate_ble_connection
 from .const import (
     CONF_ALWAYS_INCLUDE_CUSTOM_EFFECTS,
@@ -35,6 +36,7 @@ from .const import (
     CONF_API_KEY,
     CONF_CLOUD_FALLBACK,
     CONF_MODEL,
+    CONF_SUPPRESS_BASIC_SWITCH,
     CONF_TRANSPORT,
     CLOUD_UNIQUE_ID,
     TRANSPORT_CLOUD,
@@ -56,6 +58,7 @@ from .const import (
 )
 from .effect_setup import get_effect_backend
 from .firmware_version import FirmwareVersion
+from .plug_protocol import matter_routing_decision
 from .h6102_protocol import H6102_PACTS
 from .schema_compat import vol
 from .sensor_protocol import PASSIVE_SENSOR_MODELS, sensor_model_from_ble_name
@@ -73,32 +76,87 @@ def _normalize_manual_address(address: str) -> str:
     return ":".join(compact[index : index + 2] for index in range(0, 12, 2))
 
 
+def _advertised_model(name: str | None, service_uuids: Any = ()) -> str | None:
+    """Model named by an advertisement, plugs included.
+
+    Plug mapping runs first: it recognises the H5086 chart-data service
+    UUID (name may carry no SKU) and reports name/service conflicts and
+    unsupported plug SKUs (H5081) instead of guessing.  A conflict or
+    unsupported plug returns None here and the caller aborts as
+    not_supported rather than falling through to a guessed model.
+    """
+    plug_match = plug_advertisement_match(name, service_uuids or ())
+    if plug_match.status == "matched":
+        return plug_match.model
+    if plug_match.status in {"conflict", "unsupported"}:
+        return None
+    return (
+        model_from_ble_name(name or "")
+        or sensor_model_from_ble_name(name or "")
+        or (
+            "H5055"
+            if _H5055_SERVICE_UUID in {uuid.lower() for uuid in (service_uuids or ())}
+            else None
+        )
+    )
+
+
 class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 8
 
-    _discovered: dict[str, str]
-    _pending_device: dict[str, str]
+    _discovered: dict[str, Any]
+    _pending_device: dict[str, Any]
 
     @staticmethod
     @callback
     def async_get_options_flow(_config_entry: ConfigEntry) -> GoveeOptionsFlow:
         return GoveeOptionsFlow()
 
+    def _matter_same_device(self, address: str) -> bool:
+        """Best-effort: is this MAC already a Matter device in HA?
+
+        Matter node identity is not the BLE MAC in general, so this only
+        catches devices whose Matter device-registry entry carries the
+        same MAC connection.  A negative result never proves the device
+        is absent from Matter; guidance text says so.
+        """
+        from homeassistant.helpers import device_registry as dr
+
+        wanted = address.strip().lower()
+        registry = dr.async_get(self.hass)
+        for device in registry.devices.values():
+            macs = {
+                str(value).strip().lower()
+                for kind, value in device.connections
+                if kind == dr.CONNECTION_NETWORK_MAC
+            }
+            if wanted not in macs:
+                continue
+            for entry_id in device.config_entries:
+                entry = self.hass.config_entries.async_get_entry(entry_id)
+                if entry is not None and entry.domain == "matter":
+                    return True
+        return False
+
     async def async_step_bluetooth(self, discovery_info: BluetoothServiceInfo) -> ConfigFlowResult:
-        model = (
-            model_from_ble_name(discovery_info.name)
-            or sensor_model_from_ble_name(discovery_info.name)
-            or (
-                "H5055"
-                if _H5055_SERVICE_UUID in {uuid.lower() for uuid in discovery_info.service_uuids}
-                else None
-            )
-        )
+        model = _advertised_model(discovery_info.name, discovery_info.service_uuids)
         if model is None:
             return self.async_abort(reason="not_supported")
         await self.async_set_unique_id(discovery_info.address.strip().upper())
         self._abort_if_unique_id_configured()
+        decision = matter_routing_decision(
+            model,
+            matter_same_device=self._matter_same_device(discovery_info.address),
+            local_ble_available=True,
+        )
+        if not decision.create_entry:
+            # Already in HA via Matter with no working extra to add here:
+            # do not create duplicate basic entities.
+            return self.async_abort(reason="matter_duplicate")
         self._discovered = {CONF_MODEL: model}
+        if decision.suppress_basic_switch:
+            self._discovered[CONF_SUPPRESS_BASIC_SWITCH] = True
+        self._matter_guidance = decision.guidance
         # Model only, never the BLE name/MAC (no PII).
         self.context["title_placeholders"] = {"name": model}
         return await self.async_step_bluetooth_confirm()
@@ -107,7 +165,13 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
         model = self._discovered[CONF_MODEL]
         if user_input is None:
             self._set_confirm_only()
-            return self.async_show_form(step_id="bluetooth_confirm", description_placeholders={"model": model})
+            return self.async_show_form(
+                step_id="bluetooth_confirm",
+                description_placeholders={
+                    "model": model,
+                    "matter_note": getattr(self, "_matter_guidance", ""),
+                },
+            )
         return await self._async_finish_new_device(self._discovered)
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -121,6 +185,7 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
                             {
                                 "ble": "Local — Bluetooth (no account)",
                                 "lan": "Local — LAN / Wi-Fi (no account)",
+                                "matter": "Matter — set up in Home Assistant's Matter integration (basic control; Govee extras via LAN/Bluetooth here)",
                                 "cloud": "Cloud — Govee API key (only for devices with no local path)",
                             }
                         )
@@ -129,9 +194,46 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
             )
         if user_input["transport"] == "lan":
             return await self.async_step_lan()
+        if user_input["transport"] == "matter":
+            return await self.async_step_matter()
         if user_input["transport"] == "cloud":
             return await self.async_step_cloud()
         return await self.async_step_manual_ble()
+
+    async def async_step_matter(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Point Matter-capable models at HA's Matter integration.
+
+        This integration does not implement Matter and creates no entry
+        here, so no duplicate basic entities appear.  Govee extras stay
+        available by adding the same device over LAN (or Bluetooth for
+        plugs with a working extra, e.g. H5086 electric reading); the
+        Matter de-duplication check then suppresses the duplicate basic
+        switch.  Matter support varies by hardware/firmware revision,
+        not just model number, and is not inferred from the SKU.
+        """
+        if user_input is not None:
+            return self.async_abort(reason="matter_setup")
+        matter_configured = any(
+            entry.domain == "matter"
+            for entry in self.hass.config_entries.async_entries()
+        )
+        self._set_confirm_only()
+        return self.async_show_form(
+            step_id="matter",
+            description_placeholders={
+                "matter_state": (
+                    "Home Assistant's Matter integration is already set up: "
+                    "add the device there (Settings → Devices & services → "
+                    "Add integration → Matter, or the device's Matter "
+                    "pairing code)."
+                    if matter_configured
+                    else "Home Assistant's Matter integration is not set up "
+                    "yet: add it first (Settings → Devices & services → "
+                    "Add integration → Matter), then pair the device with "
+                    "its Matter pairing code."
+                ),
+            },
+        )
 
     async def async_step_cloud(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Optional Govee Developer API key. No account password, ever."""
@@ -212,12 +314,19 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
             passive_sensor = sensor_model_from_ble_name(selected_model) is not None
             service_info = bluetooth.async_last_service_info(self.hass, address, connectable=not passive_sensor)
             advertised_model = (
-                model_from_ble_name(service_info.name) or sensor_model_from_ble_name(service_info.name)
+                _advertised_model(service_info.name, service_info.service_uuids)
                 if service_info is not None
                 else None
             )
             if advertised_model is not None and advertised_model != selected_model:
                 return self._show_user_form(errors={"base": "model_mismatch"}, step_id="manual_ble")
+            decision = matter_routing_decision(
+                selected_model,
+                matter_same_device=self._matter_same_device(address),
+                local_ble_available=True,
+            )
+            if not decision.create_entry:
+                return self._show_user_form(errors={"base": "matter_duplicate"}, step_id="manual_ble")
             if not passive_sensor:
                 try:
                     await async_validate_ble_connection(self.hass, address)
@@ -229,7 +338,10 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
             self._abort_if_unique_id_configured()
             if selected_model == "H6102":
                 return await self.async_step_h6102_firmware()
-            return await self._async_finish_new_device({CONF_MODEL: selected_model})
+            data: dict[str, Any] = {CONF_MODEL: selected_model}
+            if decision.suppress_basic_switch:
+                data[CONF_SUPPRESS_BASIC_SWITCH] = True
+            return await self._async_finish_new_device(data)
         return self._show_user_form(step_id="manual_ble")
 
     async def async_step_lan(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -244,6 +356,10 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
             # Reuse the reauth form to replace the API key.
             self._reauth_entry = entry  # type: ignore[attr-defined]
             return await self.async_step_reauth_confirm(user_input)
+        if CONF_LAN_IP in entry.data:
+            # LAN entries have no BLE model to reconfigure; do not show
+            # the Bluetooth picker or write a model into LAN data.
+            return self.async_abort(reason="not_supported")
         if user_input is not None:
             selected_model = user_input[CONF_MODEL]
             assert entry.unique_id is not None
@@ -252,7 +368,7 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
                 self.hass, entry.unique_id, connectable=not passive_sensor
             )
             advertised_model = (
-                model_from_ble_name(service_info.name) or sensor_model_from_ble_name(service_info.name)
+                _advertised_model(service_info.name, service_info.service_uuids)
                 if service_info is not None
                 else None
             )
@@ -291,7 +407,7 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
             data[CONF_H6102_PACT] = pact
         return await self._async_finish_new_device(data)
 
-    async def _async_finish_new_device(self, data: dict[str, str]) -> ConfigFlowResult:
+    async def _async_finish_new_device(self, data: dict[str, Any]) -> ConfigFlowResult:
         model = data[CONF_MODEL]
         self._pending_device = data
         if is_appliance_model(model) or sensor_model_from_ble_name(model) is not None:
@@ -477,6 +593,13 @@ class GoveeOptionsFlow(OptionsFlowWithReload):
         raw_model = self.config_entry.data.get(CONF_MODEL)
         model = resolve_model(raw_model) if isinstance(raw_model, str) else None
         if model is None:
+            # Plugs/appliances/passive sensors have no effect options;
+            # that is "no options", not an unsupported model.
+            if isinstance(raw_model, str) and (
+                is_appliance_model(raw_model)
+                or sensor_model_from_ble_name(raw_model) is not None
+            ):
+                return self.async_abort(reason="no_options")
             return self.async_abort(reason="not_supported")
         supported = supported_effect_categories(model)
         readable = MODEL_PROFILES[model].state_readable

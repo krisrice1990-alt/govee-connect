@@ -1,9 +1,19 @@
-"""Small local-BLE coordinator for APK-verified Govee appliances."""
+"""Small local-BLE coordinator for APK-verified Govee appliances.
+
+Beyond primary power this wires the mode/gear/setting frames from
+``appliance_family_protocol`` (exact APK serializer layouts; nothing here
+is hardware-proven).  Controls whose payload the APK gates on data this
+coordinator does not have -- heater auto variant (SKU/firmware/goodsType),
+the H7151 child-lock pro flag, H7130 delay-off V1/V2, kettle mode writes
+for H7170/H7171, auto payloads for H7140/H7143/H7145/H7151 -- are refused
+with :class:`InsufficientEvidenceError` instead of guessed.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -12,6 +22,60 @@ from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from .appliance_family_protocol import (
+    AirQualityState,
+    AutoHumidityState,
+    ConstantTempState,
+    DelayStartState,
+    FilterState,
+    H7105Shake,
+    InsufficientEvidenceError,
+    KeepWarmState,
+    LocalVerdict,
+    ModeState,
+    TimerGroup,
+    build_air_quality_query,
+    build_auto_humidity_write,
+    build_child_lock_query,
+    build_child_lock_write,
+    build_constant_temp_query,
+    build_constant_temp_write,
+    build_delay_start_query,
+    build_delay_start_write,
+    build_equipment_status_query,
+    build_filter_query,
+    build_gear_write,
+    build_h7105_shake_write,
+    build_heater_auto_write,
+    build_ice_size_query,
+    build_ice_size_write,
+    build_keep_warm_query,
+    build_keep_warm_write,
+    build_kettle_mode_temp_write,
+    build_mode_query,
+    build_mode_value_write,
+    build_shake_query,
+    build_shake_write,
+    build_state_query,
+    build_timer_group_query,
+    build_timer_group_write,
+    family_for_model,
+    parse_air_quality_reply,
+    parse_air_quality_value_reply,
+    parse_auto_humidity_reply,
+    parse_child_lock_reply,
+    parse_constant_temp_reply,
+    parse_delay_start_reply,
+    parse_equipment_status_reply,
+    parse_filter_reply,
+    parse_gear_reply,
+    parse_h7105_shake_reply,
+    parse_ice_size_reply,
+    parse_keep_warm_reply,
+    parse_mode_reply,
+    parse_shake_reply,
+    parse_timer_group_reply,
+)
 from .appliance_protocol import (
     build_h7172_power_query,
     build_h7172_power_write,
@@ -33,23 +97,147 @@ _LOGGER = logging.getLogger(__name__)
 # without monopolising the device's single BLE central connection.
 APPLIANCE_DISCONNECT_DELAY = 15
 
+# Models whose auto mode is the evidenced auto-humidity serializer.
+_AUTO_HUMIDITY_MODELS = frozenset({"H7141", "H7142", "H7160", "H7150"})
+# Families whose auto payload is gated or not wrapped: never send [auto, 0].
+_AUTO_REFUSED_FAMILIES = frozenset({
+    "heater_h7132", "heater_h7133", "heater_h7135",
+    "humidifier_h7140", "humidifier_h7143", "humidifier_h7145",
+    "dehumidifier_h7151", "humidifier_h7149",
+})
+_GEAR_ONLY_FAMILIES = frozenset({"purifier_h7121", "heater_h7130"})
+_KETTLE_MODE_TEMP_MODELS = frozenset({"H7173", "H7175"})
+# H7151-family child lock is excluded: LockControllerV1's pro byte depends
+# on a constructor flag we cannot observe, so we refuse rather than guess.
+_CHILD_LOCK_FAMILIES = frozenset({
+    "purifier_h7121", "purifier_h7122", "heater_h7130", "dehumidifier_h7150",
+})
+_TIMER_FAMILIES = frozenset({
+    "purifier_h7122", "heater_h7130", "heater_h7133", "heater_h7135",
+    "dehumidifier_h7151",
+})
+# Air-quality state (cmd 0x19 BE16/status/percent) is evidenced for these;
+# H7122 uses its cmd 0x1C value read instead, H7126's state body is not
+# the air-quality shape in evidence.
+_AIR_STATE_FAMILIES = frozenset({"purifier_h7120", "purifier_h7123"})
+
+
+def controllable_modes(model: str) -> tuple[str, ...]:
+    """Mode names a select entity may actually send for ``model``.
+
+    Per-package numbering stays in the protocol table; this only decides
+    which modes have an evidenced write payload.  ``custom`` (schedule /
+    bean payloads), gated heater ``auto``, unwrapped humidifier ``auto``
+    and kettle modes without a mode-temperature serializer are excluded.
+    """
+    fam = family_for_model(model)
+    if fam is None or fam.mode_write_pro is None:
+        return ()
+    if fam.family in ("humidifier_h7149", "purifier_h7126"):
+        return ()  # gear number only; auto/custom payloads unproven
+    if fam.family.startswith("kettle_"):
+        if model.strip().upper() not in _KETTLE_MODE_TEMP_MODELS:
+            return ()
+        return tuple(fam.modes)
+    modes = []
+    for mode in fam.modes:
+        if mode == "custom":
+            continue
+        if mode == "auto" and fam.family in _AUTO_REFUSED_FAMILIES:
+            continue
+        modes.append(mode)
+    # A lone "gear" option adds nothing over the gear number entity.
+    if modes == ["gear"]:
+        return ()
+    return tuple(modes)
+
+
+def appliance_features(model: str) -> frozenset[str]:
+    """Controllable/readable appliance features evidenced for ``model``."""
+    model = model.strip().upper()
+    fam = family_for_model(model)
+    if fam is None or model in PLUG_MODELS:
+        return frozenset()
+    if fam.verdict is LocalVerdict.INSUFFICIENT and fam.family != "humidifier_h7149":
+        return frozenset()
+    features: set[str] = set()
+    if "gear" in fam.modes or fam.family in _GEAR_ONLY_FAMILIES:
+        features.add("gear")
+    if controllable_modes(model):
+        features.add("mode")
+    if model in _AUTO_HUMIDITY_MODELS:
+        features.add("auto_humidity")
+    if fam.family in ("heater_h7130", "heater_h7132", "heater_h7135"):
+        features.add("constant_temp")
+    if fam.family == "heater_h7133":
+        features.add("constant_temp_read")  # APK controller is read-only
+    if fam.family in _CHILD_LOCK_FAMILIES:
+        features.add("child_lock")
+    if fam.family in ("fan_h7111", "fan_h7105"):
+        features.add("shake")
+    if fam.family in _AIR_STATE_FAMILIES or fam.family == "purifier_h7122":
+        features.add("air_quality")
+    if "filter_state" in fam.capabilities:
+        features.add("filter")
+    if fam.family in _TIMER_FAMILIES:
+        features.add("timer")
+    if fam.family in ("kettle_h7170", "kettle_h7171", "kettle_h7173",
+                      "ice_maker_h7172"):
+        features.add("delay_start")
+    if fam.family in ("kettle_h7170", "kettle_h7171", "kettle_h7173"):
+        features.add("keep_warm")
+    if model in _KETTLE_MODE_TEMP_MODELS:
+        features.add("kettle_mode_temp")
+    if fam.family == "ice_maker_h7172":
+        features.add("ice_size")
+    if "equipment_status" in fam.capabilities:
+        features.add("equipment_status")
+    return frozenset(features)
+
 
 class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Local Bluetooth control for APK-confirmed Govee appliance families."""
 
     def __init__(self, hass, address: str, model: str) -> None:
-        super().__init__(hass, _LOGGER, name=f"Govee {model} ({address})", update_interval=timedelta(seconds=60))
+        super().__init__(hass, _LOGGER, name=f"Govee {model}", update_interval=timedelta(seconds=60))
         self.address = address
-        self.model = model
+        self.model = model.strip().upper()
+        self.family = family_for_model(self.model)
+        self.features = appliance_features(self.model)
         self.is_on: bool | None = None
         self.work_status: str = "unknown"
         self.temperature_c: float | None = None
+        # Family-control state, filled from status replies / optimistic writes.
+        self.mode_state: ModeState | None = None
+        self.gear: int | None = None
+        self.auto_humidity: AutoHumidityState | None = None
+        self.pending_auto_humidity_pct: int | None = None
+        self.constant_temp: ConstantTempState | None = None
+        self.child_lock: bool | None = None
+        self.shake_on: bool | None = None
+        self.shake_state: H7105Shake | None = None
+        self.pending_shake_speed: int | None = None
+        self.pending_shake_angle: int | None = None
+        self.air_quality: AirQualityState | None = None
+        self.air_quality_value: int | None = None
+        self.filter_state: FilterState | None = None
+        self.timer_group: TimerGroup | None = None
+        self.delay_start: DelayStartState | None = None
+        self.pending_delay_minutes: int | None = None
+        self.keep_warm: KeepWarmState | None = None
+        self.pending_keep_warm_minutes: int | None = None
+        self.kettle_target_temp_c: int | None = None
+        self.ice_size: int | None = None
+        self.equipment_status: int | None = None
+        # Heater auto variant is APK-gated; None means refuse to guess.
+        self.heater_auto_variant: str | None = None
         self.plug_session = PlugSessionState(model) if model in PLUG_MODELS else None
         self._plug_reply = asyncio.Event()
         self._client: BleakClient | None = None
         self._lock = asyncio.Lock()
         self._power_reply = asyncio.Event()
         self._temperature_reply = asyncio.Event()
+        self._family_reply = asyncio.Event()
         self._cancel_disconnect: CALLBACK_TYPE | None = None
         self._disconnect_generation = 0
 
@@ -61,6 +249,44 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             manufacturer="Govee",
             model=f"{self.model} — Local — Bluetooth",
         )
+
+    # -- polling ---------------------------------------------------------
+
+    def family_query_frames(self) -> list[bytes]:
+        """Evidenced status reads for this model's features, in poll order."""
+        frames: list[bytes] = []
+        fam = self.family
+        if fam is None:
+            return frames
+        if "ice_size" in self.features:
+            frames.append(build_ice_size_query(self.model))
+        elif "gear" in self.features or "mode" in self.features:
+            if fam.family != "humidifier_h7149":  # rhythm write-only
+                frames.append(build_mode_query(self.model))
+        if "auto_humidity" in self.features:
+            frames.append(build_mode_query(self.model, selector=3))
+        if "constant_temp" in self.features or "constant_temp_read" in self.features:
+            frames.append(build_constant_temp_query(self.model))
+        if "child_lock" in self.features:
+            frames.append(build_child_lock_query(self.model))
+        if "shake" in self.features:
+            frames.append(build_shake_query(self.model))
+        if fam.family in _AIR_STATE_FAMILIES:
+            frames.append(build_state_query(self.model))
+        if fam.family == "purifier_h7122":
+            frames.append(build_air_quality_query(self.model))
+        if "filter" in self.features:
+            frames.append(build_filter_query(self.model))
+        if "timer" in self.features:
+            frames.append(build_timer_group_query(self.model, 0))
+        if "keep_warm" in self.features:
+            frames.append(build_keep_warm_query(self.model))
+        if "delay_start" in self.features:
+            frames.append(build_delay_start_query(self.model))
+        if "equipment_status" in self.features and "filter" not in self.features \
+                and fam.family not in _AIR_STATE_FAMILIES:
+            frames.append(build_equipment_status_query(self.model))
+        return frames
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -97,11 +323,44 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                             await self._temperature_reply.wait()
                     except TimeoutError:
                         pass
+                queries = self.family_query_frames()
+                if queries:
+                    self._family_reply.clear()
+                    for frame in queries:
+                        await self._write(frame)
+                    try:
+                        async with asyncio.timeout(3):
+                            await self._family_reply.wait()
+                    except TimeoutError:
+                        pass
                 snapshot = self._snapshot()
                 self._reset_disconnect_timer()
                 return snapshot
         except (BleakError, TimeoutError) as err:
             raise UpdateFailed(f"Unable to read Govee {self.model}: {err}") from err
+
+    # -- writes ----------------------------------------------------------
+
+    async def _async_write_family(
+        self, frame: bytes, *, readback: bytes | None = None, optimistic=None
+    ) -> None:
+        """Write one exact family frame, update state, read back if evidenced."""
+        async with self._lock:
+            await self._ensure_connected()
+            await self._write(frame)
+            if optimistic is not None:
+                optimistic()
+            self.async_set_updated_data(self._snapshot())
+            if readback is not None:
+                await self._write(readback)
+            self._reset_disconnect_timer()
+
+    def _require(self, feature: str) -> None:
+        if feature not in self.features:
+            raise InsufficientEvidenceError(
+                f"{self.model}: {feature} has no evidenced local layout; "
+                "refusing to guess"
+            )
 
     async def async_set_power(self, enabled: bool, outlet: int = 0) -> None:
         async with self._lock:
@@ -132,6 +391,355 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._write(build_h7172_power_query())
             self._reset_disconnect_timer()
 
+    async def async_set_mode(self, mode: str) -> None:
+        """Select a mode using this package's own mode numbering."""
+        fam = self.family
+        if fam is None or mode not in fam.modes:
+            raise InsufficientEvidenceError(
+                f"{self.model}: mode {mode!r} is not in this package's table"
+            )
+        if mode == "custom":
+            raise InsufficientEvidenceError(
+                f"{self.model}: custom schedule/bean payload is not wired; "
+                "refusing to send a bare custom mode byte"
+            )
+        if "kettle_mode_temp" in self.features:
+            await self.async_set_kettle_mode_temp(mode=mode)
+            return
+        if fam.family.startswith("kettle_"):
+            raise InsufficientEvidenceError(
+                f"{self.model}: kettle mode write serializer unproven "
+                "(only H7173/H7175 mode+temperature is evidenced)"
+            )
+        if mode == "gear":
+            if self.gear is None:
+                raise ValueError(
+                    "set the gear level first; current gear is unknown"
+                )
+            await self.async_set_gear(self.gear)
+            return
+        if mode == "auto" and "auto_humidity" in self.features:
+            target = (
+                self.auto_humidity.target_pct if self.auto_humidity
+                else self.pending_auto_humidity_pct
+            )
+            if target is None:
+                raise ValueError(
+                    "set the target humidity first; no auto target is known"
+                )
+            await self.async_set_auto_humidity(target)
+            return
+        if mode == "auto" and fam.family in _AUTO_REFUSED_FAMILIES:
+            raise InsufficientEvidenceError(
+                f"{self.model}: auto payload is gated/unwrapped in the APK "
+                "evidence; refusing to guess its layout"
+            )
+        if mode not in controllable_modes(self.model):
+            raise InsufficientEvidenceError(
+                f"{self.model}: mode {mode!r} has no evidenced write payload"
+            )
+        frame = build_mode_value_write(self.model, mode, 0)
+        mode_byte = fam.modes[mode]
+
+        def optimistic() -> None:
+            self.mode_state = ModeState(mode, mode_byte, 0, b"")
+
+        readback = None if fam.family == "humidifier_h7149" \
+            else build_mode_query(self.model)
+        await self._async_write_family(frame, readback=readback,
+                                       optimistic=optimistic)
+
+    async def async_set_gear(self, gear: int) -> None:
+        self._require("gear")
+        frame = build_gear_write(self.model, gear)
+
+        def optimistic() -> None:
+            self.gear = gear
+            if self.family and "gear" in self.family.modes:
+                self.mode_state = ModeState(
+                    "gear", self.family.modes["gear"], gear, b"")
+
+        readback = None
+        if self.family and self.family.family != "humidifier_h7149":
+            readback = build_mode_query(self.model)
+        await self._async_write_family(frame, readback=readback,
+                                       optimistic=optimistic)
+
+    async def async_set_auto_humidity(
+        self, target_pct: int, *, auto_close: bool | None = None,
+        comfortable: bool | None = None,
+    ) -> None:
+        self._require("auto_humidity")
+        if auto_close is None:
+            auto_close = self.auto_humidity.auto_close if self.auto_humidity else False
+        if comfortable is None:
+            comfortable = self.auto_humidity.comfortable if self.auto_humidity else False
+        frame = build_auto_humidity_write(
+            self.model, target_pct, auto_close=auto_close,
+            comfortable=comfortable)
+
+        def optimistic() -> None:
+            self.auto_humidity = AutoHumidityState(
+                target_pct, auto_close, comfortable)
+            self.pending_auto_humidity_pct = target_pct
+            self.mode_state = ModeState("auto", 3, target_pct, b"")
+
+        await self._async_write_family(
+            frame, readback=build_mode_query(self.model, selector=3),
+            optimistic=optimistic)
+
+    async def async_set_constant_temp(
+        self, *, is_open: bool | None = None, target_temp: float | None = None
+    ) -> None:
+        """Constant-temperature on/off and/or target, preserving known fields.
+
+        The unit flag and auto-off switch come from the last device reply;
+        without one we refuse rather than assume Fahrenheit/Celsius.
+        """
+        self._require("constant_temp")
+        known = self.constant_temp
+        if known is None:
+            raise ValueError(
+                "constant-temperature state is unknown yet; "
+                "wait for a device reply before changing it"
+            )
+        open_ = known.is_open if is_open is None else is_open
+        raw = known.target_temp_raw if target_temp is None \
+            else int(round(target_temp * 100))
+        frame = build_constant_temp_write(
+            self.model, is_open=open_, auto_off_switch=known.auto_off_switch,
+            target_temp_raw=raw,
+            target_is_fahrenheit=known.target_is_fahrenheit)
+
+        def optimistic() -> None:
+            self.constant_temp = ConstantTempState(
+                open_, known.auto_off_switch, raw,
+                known.target_is_fahrenheit, b"")
+
+        await self._async_write_family(
+            frame, readback=build_constant_temp_query(self.model),
+            optimistic=optimistic)
+
+    async def async_set_heater_auto(
+        self, *, variant: str | None = None, is_auto_off: bool = False,
+        target_temp_raw: int = 0, target_is_fahrenheit: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        """Heater auto mode; refuses unless a variant is explicitly evidenced."""
+        variant = variant or self.heater_auto_variant
+        if variant is None:
+            raise InsufficientEvidenceError(
+                f"{self.model}: heater auto payload variant is gated by "
+                "SKU/firmware/goodsType in the APK and is not known for "
+                "this device; refusing to guess"
+            )
+        frame = build_heater_auto_write(
+            self.model, variant=variant, is_auto_off=is_auto_off,
+            target_temp_raw=target_temp_raw,
+            target_is_fahrenheit=target_is_fahrenheit, **kwargs)
+        await self._async_write_family(
+            frame, readback=build_mode_query(self.model))
+
+    async def async_set_child_lock(self, enabled: bool) -> None:
+        self._require("child_lock")
+        frame = build_child_lock_write(self.model, enabled)
+
+        def optimistic() -> None:
+            self.child_lock = enabled
+
+        await self._async_write_family(
+            frame, readback=build_child_lock_query(self.model),
+            optimistic=optimistic)
+
+    async def async_set_shake(
+        self, enabled: bool, *, speed: int | None = None,
+        angle: int | None = None,
+    ) -> None:
+        self._require("shake")
+        assert self.family is not None
+        if self.family.family == "fan_h7111":
+            frame = build_shake_write(self.model, enabled)
+
+            def optimistic() -> None:
+                self.shake_on = enabled
+
+            await self._async_write_family(
+                frame, readback=build_shake_query(self.model),
+                optimistic=optimistic)
+            return
+        # H7105 rich ShakeBean frame.
+        if not enabled:
+            direction = self.shake_state.direction if self.shake_state else 0
+            frame = build_h7105_shake_write(H7105Shake(
+                False, 1, 30, 90.0, 0, direction))
+
+            def optimistic_off() -> None:
+                self.shake_on = False
+                if self.shake_state is not None:
+                    self.shake_state = H7105Shake(
+                        False, self.shake_state.speed, self.shake_state.angle,
+                        self.shake_state.center_axle_angle,
+                        self.shake_state.symmetry, direction)
+
+            await self._async_write_family(
+                frame, readback=build_shake_query(self.model),
+                optimistic=optimistic_off)
+            return
+        known = self.shake_state
+        speed = speed if speed is not None else (
+            known.speed if known else self.pending_shake_speed)
+        angle = angle if angle is not None else (
+            known.angle if known else self.pending_shake_angle)
+        if speed is None or angle is None:
+            raise ValueError(
+                "set oscillation speed and angle first; "
+                "current shake settings are unknown"
+            )
+        # Centre/symmetry defaults are the APK parser's own defaults
+        # (centre 90.0, symmetry 0) when no device state is known.
+        centre = known.center_axle_angle if known else 90.0
+        symmetry = known.symmetry if known else 0
+        shake = H7105Shake(True, speed, angle, centre, symmetry)
+        frame = build_h7105_shake_write(shake)
+
+        def optimistic_on() -> None:
+            self.shake_on = True
+            self.shake_state = shake
+
+        await self._async_write_family(
+            frame, readback=build_shake_query(self.model),
+            optimistic=optimistic_on)
+
+    async def async_set_timer_group(
+        self, *, enable: bool | None = None, hour: int | None = None,
+        minute: int | None = None,
+    ) -> None:
+        """Edit timer group 0, preserving every other field from the reply."""
+        self._require("timer")
+        known = self.timer_group
+        if known is None:
+            raise ValueError(
+                "timer state is unknown yet; refusing to invent a schedule"
+            )
+        timer = TimerGroup(
+            group=known.group,
+            enable=known.enable if enable is None else enable,
+            open_=known.open_,
+            hour=known.hour if hour is None else hour,
+            minute=known.minute if minute is None else minute,
+            repeat=known.repeat, mode=known.mode,
+            mode_value=known.mode_value, night_light=known.night_light,
+            rewu=known.rewu, shake=known.shake)
+        # H7122's serializer appends BE16 area; its value is not in the
+        # parsed reply, so the evidenced zero-area form is used.
+        area = 0 if self.family and self.family.family == "purifier_h7122" else None
+        frame = build_timer_group_write(self.model, timer, area=area)
+
+        def optimistic() -> None:
+            self.timer_group = timer
+
+        await self._async_write_family(
+            frame,
+            readback=build_timer_group_query(self.model, known.group),
+            optimistic=optimistic)
+
+    async def async_set_delay_start(
+        self, is_on: bool, *, minutes: int | None = None,
+        timestamp: int | None = None,
+    ) -> None:
+        self._require("delay_start")
+        if minutes is None:
+            minutes = (
+                self.delay_start.set_minutes if self.delay_start
+                else self.pending_delay_minutes)
+        if minutes is None:
+            raise ValueError(
+                "set the delay minutes first; no delay is known")
+        if timestamp is None:
+            # The APK passes epoch seconds it computes at send time; the
+            # exact device semantics of this field are unproven.
+            timestamp = int(time.time())
+        frame = build_delay_start_write(
+            self.model, is_on=is_on, set_minutes=minutes,
+            timestamp=timestamp)
+
+        def optimistic() -> None:
+            self.delay_start = DelayStartState(is_on, minutes, timestamp)
+            self.pending_delay_minutes = minutes
+
+        await self._async_write_family(
+            frame, readback=build_delay_start_query(self.model),
+            optimistic=optimistic)
+
+    async def async_set_keep_warm(
+        self, is_on: bool, *, minutes: int | None = None
+    ) -> None:
+        self._require("keep_warm")
+        if minutes is None:
+            minutes = (
+                self.keep_warm.set_minutes if self.keep_warm
+                else self.pending_keep_warm_minutes)
+        if minutes is None:
+            raise ValueError(
+                "set the keep-warm minutes first; no duration is known")
+        frame = build_keep_warm_write(
+            self.model, is_keep_warm=is_on, set_minutes=minutes)
+
+        def optimistic() -> None:
+            self.keep_warm = KeepWarmState(is_on, minutes, 0)
+            self.pending_keep_warm_minutes = minutes
+
+        await self._async_write_family(
+            frame, readback=build_keep_warm_query(self.model),
+            optimistic=optimistic)
+
+    async def async_set_kettle_mode_temp(
+        self, *, mode: str | None = None, temp_c: int | None = None
+    ) -> None:
+        """Kettle mode+target temperature (H7173/H7175 serializer only).
+
+        Setting only the temperature before a mode is known stores it as
+        the pending target (no frame); selecting a mode then sends the
+        exact mode+temperature frame.  Selecting a mode with no known
+        target refuses rather than inventing a temperature.
+        """
+        self._require("kettle_mode_temp")
+        if temp_c is not None:
+            self.kettle_target_temp_c = temp_c
+        if mode is None:
+            mode = self.mode_state.mode if self.mode_state else None
+            if mode is None:
+                self.async_set_updated_data(self._snapshot())
+                return
+        if self.kettle_target_temp_c is None:
+            raise ValueError(
+                "set the target temperature first; no kettle target is known"
+            )
+        frame = build_kettle_mode_temp_write(
+            self.model, mode, self.kettle_target_temp_c)
+        assert self.family is not None
+        mode_byte = self.family.modes[mode]
+
+        def optimistic() -> None:
+            self.mode_state = ModeState(mode, mode_byte, 0, b"")
+
+        await self._async_write_family(
+            frame, readback=build_mode_query(self.model),
+            optimistic=optimistic)
+
+    async def async_set_ice_size(self, size_value: int) -> None:
+        self._require("ice_size")
+        frame = build_ice_size_write(self.model, size_value)
+
+        def optimistic() -> None:
+            self.ice_size = size_value
+
+        await self._async_write_family(
+            frame, readback=build_ice_size_query(self.model),
+            optimistic=optimistic)
+
+    # -- transport / notify ----------------------------------------------
+
     async def _plug_authenticate(self) -> None:
         """APK secret-key handshake; token held in memory only, never logged."""
         assert self.plug_session is not None
@@ -159,7 +767,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _write(self, frame: bytes) -> None:
         assert self._client is not None
-        _LOGGER.debug("H7172 appliance tx %s: %s", self.address, frame.hex())
+        _LOGGER.debug("Appliance tx %s: %s", self.address, frame.hex())
         await self._client.write_gatt_char(WRITE_UUID, frame, response=False)
 
     def _notify(self, _sender: int, data: bytearray) -> None:
@@ -171,20 +779,131 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._plug_reply.set()
             self.async_set_updated_data(self._snapshot())
             return
-        _LOGGER.debug("H7172 appliance rx %s: %s", self.address, frame.hex())
+        _LOGGER.debug("Appliance rx %s: %s", self.address, frame.hex())
+        changed = False
         power = parse_h7172_power_reply(frame)
         if power is not None:
             self.is_on = power
             self._power_reply.set()
-        status = parse_h7172_work_status(frame)
-        if status is not None:
-            self.work_status = status
-        temperature = parse_kettle_temperature_reply(frame)
-        if temperature is not None:
-            self.temperature_c = temperature
-            self._temperature_reply.set()
-        if power is not None or status is not None or temperature is not None:
+            changed = True
+        if self.model in ICE_MAKER_MODELS:
+            status = parse_h7172_work_status(frame)
+            if status is not None:
+                self.work_status = status
+                changed = True
+        if self.model in KETTLE_TEMPERATURE_MODELS:
+            temperature = parse_kettle_temperature_reply(frame)
+            if temperature is not None:
+                self.temperature_c = temperature
+                self._temperature_reply.set()
+                changed = True
+        if self._apply_family_reply(frame):
+            self._family_reply.set()
+            changed = True
+        if changed:
             self.async_set_updated_data(self._snapshot())
+
+    def _apply_family_reply(self, frame: bytes) -> bool:
+        """Fold one status reply into family state; True if recognised."""
+        fam = self.family
+        if fam is None or not self.features:
+            return False
+        # Mode / gear / ice-size share cmd 0x05 with family-specific bodies.
+        if "ice_size" in self.features:
+            ice = parse_ice_size_reply(frame)
+            if ice is not None:
+                self.ice_size = ice
+                return True
+        elif fam.family in _GEAR_ONLY_FAMILIES:
+            gear = parse_gear_reply(frame, self.model)
+            if gear is not None:
+                self.gear = gear
+                return True
+        elif "gear" in self.features or "mode" in self.features:
+            auto = parse_auto_humidity_reply(frame, self.model) \
+                if "auto_humidity" in self.features else None
+            if auto is not None:
+                self.auto_humidity = auto
+                self.pending_auto_humidity_pct = auto.target_pct
+            mode = parse_mode_reply(frame, self.model)
+            if mode is not None:
+                if fam.family.startswith("kettle_"):
+                    # Value byte is the target-temp high byte, not a level.
+                    mode = ModeState(mode.mode, mode.mode_byte, 0, mode.raw_body)
+                self.mode_state = mode
+                if mode.mode == "gear":
+                    self.gear = mode.value
+                if mode.mode == "auto" and auto is None \
+                        and self.model in ("H7141", "H7142", "H7160"):
+                    # Selector-0 reply: value is pct | auto_close<<7.
+                    self.auto_humidity = AutoHumidityState(
+                        mode.value & 0x7F, bool(mode.value & 0x80))
+                return True
+            if auto is not None:
+                return True
+        if "constant_temp" in self.features or "constant_temp_read" in self.features:
+            constant = parse_constant_temp_reply(frame)
+            if constant is not None:
+                self.constant_temp = constant
+                return True
+        if "child_lock" in self.features:
+            lock = parse_child_lock_reply(frame, self.model)
+            if lock is not None:
+                self.child_lock = lock
+                return True
+        if "shake" in self.features:
+            if fam.family == "fan_h7105":
+                shake = parse_h7105_shake_reply(frame)
+                if shake is not None:
+                    self.shake_state = shake
+                    self.shake_on = shake.is_switch
+                    return True
+            else:
+                shake_on = parse_shake_reply(frame, self.model)
+                if shake_on is not None:
+                    self.shake_on = shake_on
+                    return True
+        if fam.family == "purifier_h7122":
+            value = parse_air_quality_value_reply(frame)
+            if value is not None:
+                self.air_quality_value = value
+                return True
+        if fam.family in _AIR_STATE_FAMILIES:
+            air = parse_air_quality_reply(frame)
+            if air is not None:
+                self.air_quality = air
+                return True
+        if "filter" in self.features:
+            filt = parse_filter_reply(frame, self.model)
+            if filt is not None:
+                self.filter_state = filt
+                return True
+        if "timer" in self.features:
+            timer = parse_timer_group_reply(frame)
+            if timer is not None:
+                self.timer_group = timer
+                return True
+        if "keep_warm" in self.features:
+            keep = parse_keep_warm_reply(frame)
+            if keep is not None:
+                self.keep_warm = keep
+                self.pending_keep_warm_minutes = keep.set_minutes
+                return True
+        if "delay_start" in self.features:
+            delay = parse_delay_start_reply(frame)
+            if delay is not None:
+                self.delay_start = delay
+                self.pending_delay_minutes = delay.set_minutes
+                return True
+        if "equipment_status" in self.features:
+            equipment = parse_equipment_status_reply(frame)
+            if equipment is not None:
+                self.equipment_status = equipment
+                return True
+        return False
+
+    def snapshot(self) -> dict[str, Any]:
+        return self._snapshot()
 
     def _snapshot(self) -> dict[str, Any]:
         electric = self.plug_session.electric if self.plug_session else None
@@ -192,6 +911,52 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "is_on": self.is_on,
             "work_status": self.work_status,
             "temperature_c": self.temperature_c,
+            "mode": self.mode_state.mode if self.mode_state else None,
+            "mode_byte": self.mode_state.mode_byte if self.mode_state else None,
+            "mode_value": self.mode_state.value if self.mode_state else None,
+            "gear": self.gear,
+            "auto_humidity_pct": (
+                self.auto_humidity.target_pct if self.auto_humidity
+                else self.pending_auto_humidity_pct),
+            "auto_humidity_auto_close": (
+                self.auto_humidity.auto_close if self.auto_humidity else None),
+            "constant_temp_open": (
+                self.constant_temp.is_open if self.constant_temp else None),
+            "constant_temp_target": (
+                self.constant_temp.target_temp_raw / 100
+                if self.constant_temp else None),
+            "constant_temp_fahrenheit": (
+                self.constant_temp.target_is_fahrenheit
+                if self.constant_temp else None),
+            "child_lock": self.child_lock,
+            "shake_on": self.shake_on,
+            "air_quality_value": (
+                self.air_quality.air_value if self.air_quality
+                else self.air_quality_value),
+            "air_quality_status": (
+                self.air_quality.air_status if self.air_quality else None),
+            "air_quality_percent": (
+                self.air_quality.percent_value if self.air_quality else None),
+            "filter_needs_replacement": (
+                self.filter_state.needs_replacement if self.filter_state else None),
+            "filter_values": (
+                self.filter_state.values if self.filter_state else None),
+            "timer_enable": self.timer_group.enable if self.timer_group else None,
+            "timer_hour": self.timer_group.hour if self.timer_group else None,
+            "timer_minute": (
+                self.timer_group.minute if self.timer_group else None),
+            "delay_start_on": (
+                self.delay_start.is_on if self.delay_start else None),
+            "delay_start_minutes": (
+                self.delay_start.set_minutes if self.delay_start
+                else self.pending_delay_minutes),
+            "keep_warm_on": self.keep_warm.is_keep_warm if self.keep_warm else None,
+            "keep_warm_minutes": (
+                self.keep_warm.set_minutes if self.keep_warm
+                else self.pending_keep_warm_minutes),
+            "kettle_target_temp_c": self.kettle_target_temp_c,
+            "ice_size": self.ice_size,
+            "equipment_status": self.equipment_status,
             "plug_switch_states": self.plug_session.switch_states if self.plug_session else None,
             "plug_power_w": electric.power_w if electric else None,
             "plug_voltage_v": electric.voltage_v if electric else None,

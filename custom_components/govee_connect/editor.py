@@ -1,4 +1,18 @@
-"""Stable frontend route contract for per-device configuration."""
+"""Stable frontend route contract: Effect Studio panel + dashboard card.
+
+Two distinct frontend pieces are registered from the same static path:
+
+* the Effect Studio sidebar panel (``ha-govee-led-ble-editor``), served
+  by editor-loader.js when a packaged frontend manifest exists, else
+  the editor.js fallback element -- in this tree frontend/ contains no
+  manifest.json / effect-studio-bootstrap.js, so the fallback element
+  is what actually loads;
+* the dashboard card (``govee-connect-card``, frontend/govee-connect-card.js),
+  added with ``frontend.add_extra_js_url`` so it appears in the card
+  picker via ``window.customCards``.  Its editor element
+  (``govee-connect-card-editor``) provides the design dropdown
+  (simple/compact).
+"""
 
 import json
 import logging
@@ -29,7 +43,12 @@ EDITOR_STATIC_URL = f"/{DOMAIN}_static"
 EDITOR_FALLBACK_MODULE_URL = f"{EDITOR_STATIC_URL}/editor.js"
 EDITOR_LOADER_MODULE_URL = f"{EDITOR_STATIC_URL}/editor-loader.js?asset_version={EDITOR_ASSET_VERSION}"
 EDITOR_BOOTSTRAP_FILENAME = "effect-studio-bootstrap.js"
+CARD_ELEMENT_NAME = "govee-connect-card"
+CARD_EDITOR_ELEMENT_NAME = "govee-connect-card-editor"
+CARD_FILENAME = "govee-connect-card.js"
+CARD_MODULE_URL = f"{EDITOR_STATIC_URL}/{CARD_FILENAME}?asset_version={EDITOR_ASSET_VERSION}"
 _EDITOR_STATIC_REGISTERED = "editor_static_registered"
+_CARD_REGISTERED = "dashboard_card_registered"
 _EDITOR_STATIC_PATH = Path(__file__).parent / "frontend"
 _EDITOR_MANIFEST = _EDITOR_STATIC_PATH / "manifest.json"
 _EDITOR_LOADER = _EDITOR_STATIC_PATH / "editor-loader.js"
@@ -65,18 +84,37 @@ def editor_url(config_entry_id: str) -> str:
     return f"homeassistant://{EDITOR_PANEL_PATH}/{EDITOR_ROUTE_SEGMENT}/{config_entry_id}"
 
 
-async def async_register_editor_panel(
-    hass: HomeAssistant,
-    *,
-    advanced_available: bool = False,
-) -> None:
-    """Register the stable Effect Studio sidebar panel."""
+async def _async_register_static_path(hass: HomeAssistant) -> None:
+    """Register frontend/ once, shared by the panel and the card."""
     domain_data = hass.data.setdefault(DOMAIN, {})
     if not domain_data.get(_EDITOR_STATIC_REGISTERED):
         await hass.http.async_register_static_paths(
             [StaticPathConfig(EDITOR_STATIC_URL, str(_EDITOR_STATIC_PATH), cache_headers=False)]
         )
         domain_data[_EDITOR_STATIC_REGISTERED] = True
+
+
+async def async_register_frontend_card(hass: HomeAssistant) -> None:
+    """Register the dashboard card so it appears in the card picker.
+
+    Must run during integration setup (not only when an Effect Studio
+    light exists), otherwise the card JS is never loaded and the card
+    cannot be picked.  Idempotent across entry reloads.
+    """
+    await _async_register_static_path(hass)
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    if not domain_data.get(_CARD_REGISTERED):
+        frontend.add_extra_js_url(hass, CARD_MODULE_URL)
+        domain_data[_CARD_REGISTERED] = True
+
+
+async def async_register_editor_panel(
+    hass: HomeAssistant,
+    *,
+    advanced_available: bool = False,
+) -> None:
+    """Register the stable Effect Studio sidebar panel."""
+    await _async_register_static_path(hass)
     module_url = _editor_module_url(advanced_available=advanced_available)
     frontend.async_register_built_in_panel(
         hass,

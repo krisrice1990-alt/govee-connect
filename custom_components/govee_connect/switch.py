@@ -12,8 +12,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import GoveeBLEConfigEntry
 from .appliance_coordinator import GoveeApplianceCoordinator
 from .appliance_entity import GoveeApplianceEntity
-from .const import ICE_MAKER_MODELS, PLUG_MODELS
-from .plug_protocol import capability_for
+from .const import CONF_SUPPRESS_BASIC_SWITCH, ICE_MAKER_MODELS, PLUG_MODELS
+from .plug_protocol import build_night_light_write_frame, capability_for, plug_entity_keys
 from .const import DOMAIN
 from .entity import GoveeBLEEntity
 
@@ -33,10 +33,26 @@ async def async_setup_entry(
     if isinstance(entry.runtime_data, GoveeApplianceCoordinator):
         coordinator = entry.runtime_data
         if coordinator.model in PLUG_MODELS:
-            outlets = capability_for(coordinator.model).outlets or 1
-            async_add_entities([GoveePlugSwitch(coordinator, outlet) for outlet in range(outlets)])
+            # Matter de-duplication: when the same device is already in
+            # HA via Matter, basic on/off stays with Matter and this
+            # entry adds only working extras (sensor platform), so no
+            # duplicate basic switch entities are created here.
+            suppress_basic = bool(entry.data.get(CONF_SUPPRESS_BASIC_SWITCH))
+            entities: list[SwitchEntity] = []
+            for key in plug_entity_keys(coordinator.model):
+                if key.startswith("outlet_"):
+                    if not suppress_basic:
+                        entities.append(GoveePlugSwitch(coordinator, int(key.removeprefix("outlet_"))))
+                elif key == "total":
+                    if not suppress_basic:
+                        entities.append(GoveePlugTotalSwitch(coordinator))
+                elif key == "night_light":
+                    entities.append(GoveePlugNightLightSwitch(coordinator))
+            async_add_entities(entities)
         else:
-            async_add_entities([GoveeIceMakerSwitch(coordinator)])
+            from .appliance_control_entities import appliance_switch_entities
+            async_add_entities([GoveeIceMakerSwitch(coordinator),
+                                *appliance_switch_entities(coordinator)])
         return
     added: set[str] = set()
 
@@ -148,3 +164,78 @@ class GoveePlugSwitch(GoveeApplianceEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.coordinator.async_set_power(False, self._outlet)
+
+
+class GoveePlugTotalSwitch(GoveeApplianceEntity, SwitchEntity):
+    """All outlets of a multi-outlet plug (H5089; also H5082-capable).
+
+    Uses only evidenced frames: per-outlet mask writes on cmd 0x01 via
+    the coordinator (the same bytes plug_protocol's
+    build_total_switch_write_frame covers with the mask "all" value).
+    The H5089 Controller4TotalSwitch cmd 0x02 payload is untraced and
+    is never sent.  State is derived: on only when every outlet is on.
+    """
+
+    _attr_name = "All outlets"
+
+    def __init__(self, coordinator: GoveeApplianceCoordinator) -> None:
+        super().__init__(coordinator)
+        self._outlets = capability_for(coordinator.model).outlets or 1
+        self._attr_unique_id = f"{coordinator.address.replace(':', '').lower()}_plug_total"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def is_on(self) -> bool | None:
+        states = (self.coordinator.data or {}).get("plug_switch_states")
+        if not states or len(states) < self._outlets:
+            return None
+        return all(states[: self._outlets])
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        for outlet in range(self._outlets):
+            await self.coordinator.async_set_power(True, outlet)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        for outlet in range(self._outlets):
+            await self.coordinator.async_set_power(False, outlet)
+
+
+class GoveePlugNightLightSwitch(GoveeApplianceEntity, SwitchEntity):
+    """H5089 night light: present but unavailable, honestly.
+
+    Controller4NlSwitch evidences cmd 0x00 only; its payload layout was
+    not traced, so no frame is ever sent for this entity
+    (plug_protocol.build_night_light_write_frame refuses).  It is
+    disabled by default and unavailable if enabled, until a payload
+    layout is traced from APK evidence or a hardware capture.
+    """
+
+    _attr_name = "Night light"
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator: GoveeApplianceCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}_plug_night_light"
+        )
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        return False
+
+    @property
+    def is_on(self) -> bool | None:
+        return None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._refuse(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._refuse(False)
+
+    async def _refuse(self, on: bool) -> None:
+        try:
+            build_night_light_write_frame(self.coordinator.model, on)
+        except ValueError as error:
+            raise HomeAssistantError(str(error)) from error

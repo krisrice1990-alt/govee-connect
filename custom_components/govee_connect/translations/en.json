@@ -79,6 +79,11 @@
           "unknown": "Unknown"
         }
       }
+    },
+    "light": {
+      "segment": {
+        "name": "Segment {segment}"
+      }
     }
   },
   "config": {
@@ -102,7 +107,7 @@
       },
       "bluetooth_confirm": {
         "title": "Govee {model}",
-        "description": "Do you want to set up the Govee {model} found via Bluetooth?"
+        "description": "Do you want to set up the Govee {model} found via Bluetooth? {matter_note}"
       },
       "user": {
         "title": "Add Govee device",
@@ -176,6 +181,10 @@
         "data": {
           "api_key": "Govee Developer API key"
         }
+      },
+      "matter": {
+        "title": "Matter devices",
+        "description": "{matter_state} Basic control of Matter models belongs in Home Assistant's Matter integration, so no duplicate Govee Connect entry is created for it. Govee-specific extras stay available through a local Bluetooth or LAN entry where the device supports them."
       }
     },
     "error": {
@@ -189,12 +198,15 @@
       "no_device_selected": "Select a discovered device or enter both an IP address and model.",
       "invalid_api_key": "That API key was rejected by Govee. Check the key, or ask Govee for a new one (a new key cancels older keys).",
       "cannot_connect_cloud": "Could not reach Govee cloud. Check internet access and try again.",
-      "rate_limited": "Govee cloud rate limit reached. Wait a few minutes and try again."
+      "rate_limited": "Govee cloud rate limit reached. Wait a few minutes and try again.",
+      "matter_duplicate": "This device is already in Home Assistant through Matter."
     },
     "abort": {
       "already_configured": "Device is already configured",
       "no_options": "This model has no configurable Effect Studio options",
-      "not_supported": "This device is not a supported Govee model"
+      "not_supported": "This device is not a supported Govee model",
+      "matter_duplicate": "This device is already in Home Assistant through Matter, so Govee Connect did not create a duplicate entry.",
+      "matter_setup": "Add this device through Home Assistant's Matter integration for basic control. Govee Connect does not create a Matter entry."
     }
   },
   "exceptions": {

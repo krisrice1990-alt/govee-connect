@@ -12,6 +12,13 @@ from .appliance_entity import GoveePassiveSensorEntity
 from .const import ICE_MAKER_MODELS, KETTLE_TEMPERATURE_MODELS, PLUG_MODELS
 from .coordinator import GoveeBLECoordinator
 from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
+from .sensor_family_protocol import (
+    FAMILY_SENSOR_MODELS,
+    FamilyEntityDescriptor,
+    FamilySensorState,
+    family_entity_descriptors,
+    family_state_value,
+)
 from .sensor_protocol import (
     ClimateAdvertisement,
     DualProbeAdvertisement,
@@ -46,7 +53,30 @@ async def async_setup_entry(
         return
     coordinator = entry.runtime_data
     if isinstance(coordinator, GoveePassiveSensorCoordinator):
-        if coordinator.model in PASSIVE_CLIMATE_SENSOR_MODELS:
+        if coordinator.model in FAMILY_SENSOR_MODELS:
+            # H5107/H5109/H5310/H5127: entities are created as data
+            # actually arrives (advertisement slots, ingested exact
+            # frames), one per sub-sensor/field, never speculatively.
+            added: set[str] = set()
+
+            def add_family_entities() -> None:
+                state = coordinator.data
+                new = [
+                    GoveeFamilySensor(coordinator, descriptor)
+                    for descriptor in family_entity_descriptors(
+                        state if isinstance(state, FamilySensorState) else None
+                    )
+                    if descriptor.platform == "sensor"
+                    and descriptor.unique_suffix not in added
+                ]
+                for entity in new:
+                    added.add(entity.descriptor.unique_suffix)
+                if new:
+                    async_add_entities(new)
+
+            add_family_entities()
+            entry.async_on_unload(coordinator.async_add_listener(add_family_entities))
+        elif coordinator.model in PASSIVE_CLIMATE_SENSOR_MODELS:
             async_add_entities([
                 GoveePassiveTemperatureSensor(coordinator),
                 GoveePassiveHumiditySensor(coordinator),
@@ -86,17 +116,20 @@ async def async_setup_entry(
             ])
         return
     if isinstance(coordinator, GoveeApplianceCoordinator):
+        from .appliance_control_entities import appliance_sensor_entities
+        entities = appliance_sensor_entities(coordinator)
         if coordinator.model in ICE_MAKER_MODELS:
-            async_add_entities([GoveeIceMakerWorkStatus(coordinator)])
+            entities.append(GoveeIceMakerWorkStatus(coordinator))
         elif coordinator.model in KETTLE_TEMPERATURE_MODELS:
-            async_add_entities([GoveeKettleTemperatureSensor(coordinator)])
+            entities.append(GoveeKettleTemperatureSensor(coordinator))
         elif coordinator.model in PLUG_MODELS and coordinator.model == "H5086":
-            async_add_entities([
+            entities.extend([
                 GoveePlugElectricSensor(coordinator, "plug_power_w", "Power", "W"),
                 GoveePlugElectricSensor(coordinator, "plug_voltage_v", "Voltage", "V"),
                 GoveePlugElectricSensor(coordinator, "plug_current_a", "Current", "A"),
                 GoveePlugElectricSensor(coordinator, "plug_energy_kwh", "Energy", "kWh"),
             ])
+        async_add_entities(entities)
         return
     if coordinator.model != "H6199":
         return
@@ -478,3 +511,41 @@ class GoveePlugElectricSensor(GoveeApplianceEntity, SensorEntity):
     @property
     def native_value(self):
         return (self.coordinator.data or {}).get(self._key)
+
+
+_SENSOR_DEVICE_CLASSES = {
+    "temperature": SensorDeviceClass.TEMPERATURE,
+    "humidity": SensorDeviceClass.HUMIDITY,
+    "battery": SensorDeviceClass.BATTERY,
+}
+
+
+class GoveeFamilySensor(GoveePassiveSensorEntity, SensorEntity):
+    """One H5107/H5109/H5310/H5127 field, created when its data arrives."""
+
+    def __init__(
+        self, coordinator: GoveePassiveSensorCoordinator, descriptor: FamilyEntityDescriptor
+    ) -> None:
+        super().__init__(coordinator)
+        self.descriptor = descriptor
+        self._attr_name = descriptor.name
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}_{descriptor.unique_suffix}"
+        )
+        self._attr_device_info = coordinator.device_info
+        if descriptor.device_class in _SENSOR_DEVICE_CLASSES:
+            self._attr_device_class = _SENSOR_DEVICE_CLASSES[descriptor.device_class]
+        if descriptor.unit is not None:
+            self._attr_native_unit_of_measurement = descriptor.unit
+        if descriptor.diagnostic:
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        if descriptor.measurement:
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def native_value(self):
+        data = self.coordinator.data
+        return family_state_value(
+            data if isinstance(data, FamilySensorState) else None,
+            self.descriptor.value_key,
+        )

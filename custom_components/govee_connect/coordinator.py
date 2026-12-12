@@ -179,7 +179,7 @@ class GoveeBLECoordinator(
         super().__init__(
             hass,
             _LOGGER,
-            name=f"Govee {model} ({address})",
+            name=f"Govee {model}",
             update_interval=timedelta(seconds=30) if profile.state_readable else None,
         )
         self.address, self.model, self.profile = address, model, profile

@@ -23,6 +23,11 @@ async def async_setup_entry(
         from .cloud_entities import async_setup_cloud_platform
         async_setup_cloud_platform("number", hass, entry, async_add_entities)
         return
+    from .appliance_coordinator import GoveeApplianceCoordinator
+    if isinstance(entry.runtime_data, GoveeApplianceCoordinator):
+        from .appliance_control_entities import appliance_number_entities
+        async_add_entities(appliance_number_entities(entry.runtime_data))
+        return
     added = False
 
     def add_qualified() -> None:
