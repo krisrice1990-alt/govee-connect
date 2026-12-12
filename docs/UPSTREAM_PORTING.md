@@ -14,6 +14,11 @@ a matching SKU name is not proof that it accepts this integration's commands.
 | `Galorhallen/govee-local-api` | Apache-2.0 | LAN discovery, LAN capability data, scenes and segments; it is already a dependency | LAN support for non-LAN appliance products |
 | `Beshelmek/govee_ble_lights` | MIT | Scene-library schema and broad SKU catalogue | A unique BLE protocol for each bundled scene JSON file |
 | `Bluetooth-Devices/govee-ble` | Apache-2.0 | Passive BLE advertisements for sensors | Connected BLE control |
+| `virtuald/govee-ble-plugs` | Apache-2.0 (H5086 part MIT via haileyok) | H5083 encrypted session, H5086 power notification, plug advertisement state | That H5085/H5089/H5160/H5161 share H5083's encryption (unproven) |
+| `Mezzle/govee-bluetooth` | MIT | Hardware-verified light dialect rows (H6006/H6181), legacy catalogue rows | That table rows are hardware-verified for every listed model |
+| `digital-homesteaders/ha-govee` | MIT | Captured fan/H60B0 frames, H6022/H60B0 dialect rows | Its LAN→cloud→BLE routing order (incompatible here) |
+| `Jaano/govee_lights` PR #1 | MIT | H7015 segmented profile | Scenes/music on H7015 (untested upstream) |
+| `lasswellt/govee-homeassistant` | MIT | H60B0 ripple frame, V2 crypto corroboration | Local support where its path is AWS/account |
 
 Retain each source's required license and attribution notices when code is
 adapted.  Reimplement protocol behavior with this integration's own tests;
@@ -79,3 +84,20 @@ supported:
 - a focused test for serialization and state read-back;
 - a real-device verification or an explicit experimental label;
 - release notes stating whether support is BLE-local, LAN-local, or cloud.
+
+
+## Ports landed 2026-12-12 (code-inspection pass)
+
+See `docs/SOURCE-INVENTORY.md` for commits, files read, fork/PR
+enumeration results, disagreements and remaining gaps. Landed in
+`community_ports_protocol.py` with exact fixtures in
+`tests/test_source_ports.py`: H5086 encrypted/plaintext power
+notification (incl. PF byte), H5083 encrypted-session framing,
+plug advertisement state, captured fan/H60B0 frames; plus
+`const.py` dialect corrections for H6006/H6181/H6022/H60B0/H7015
+and legacy rows H6135/H6137. Licence notices:
+`LICENSE.virtuald-Apache-2.0`, `LICENSE.haileyok-MIT`.
+Protocol ports are not entity wiring: H5083 session, advertisement
+state and fan/H60B0 builders still need coordinator/entity wiring
+before any of them is claimed working end-to-end. H5160/H5161
+remain source-derived and hardware-unproven.

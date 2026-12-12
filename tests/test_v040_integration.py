@@ -13,7 +13,7 @@ class StripWiring(unittest.TestCase):
         self.assertIn('"H5161"', const)
         manifest = (CC / "manifest.json").read_text()
         self.assertIn("*H516*", manifest)
-        self.assertIn('"version": "0.4.0"', manifest)
+        self.assertIn('"version": "0.5.0"', manifest)  # bumped in 0.5.0
 
     def test_discovery_and_entities(self):
         import importlib.util
