@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.5.2 beta. Devices that
+**Local first, cloud second.** Version 0.6.0 beta. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -73,7 +73,11 @@ see [docs/SUPPORT.md](docs/SUPPORT.md).
   offline. Without a cache, basic LAN control still works and
   scenes are simply unavailable
 - Diagnostics (API key, IPs, device ids and plug credential redacted,
-  active route/fallback reason reported) and an effects editor
+  active route/fallback reason reported)
+- An Effect Studio sidebar panel in fallback form only: the packaged
+  editor frontend is not included, so the fallback element loads.
+  Saved custom effects can still be applied with the
+  `apply_custom_effect` action where the model supports them
 
 ## What is not in this release yet
 
@@ -85,7 +89,7 @@ see [docs/SUPPORT.md](docs/SUPPORT.md).
   fallback reason per device
 - Any promise that a specific model is hardware-proven. Support is
   per model and per transport, and the matrix is still being built
-  from real-device reports. Nothing in 0.5.2 — unified routing,
+  from real-device reports. Nothing in 0.6.0 — unified routing,
   the community ports, the plug strips — has been proven on real
   hardware by this project yet; it is unit-tested offline with
   fake transports. Owners with real hardware: please follow
@@ -129,11 +133,21 @@ and hidden in diagnostics.
 
 Built on the Govee Lights (++) foundation and the work of the
 Govee Home Assistant community, including govee2mqtt,
-govee_ble_lights, homebridge-govee, and the contributors credited
+govee_ble_lights, homebridge-govee, lasswellt, digital-homesteaders,
+Mezzle, virtuald, haileyok, Bluetooth-Devices, Laserology, Jaano,
+teh-hippo, and the contributors credited
 in the upstream projects. Protocol findings come from the Govee
 Home app and real-device testing by community members.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Portions derived from homebridge-govee
-and teh-hippo's work keep their MIT notices in the repository.
+MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Portions derived
+from other projects keep their own licence notices in the repository:
+[LICENSE.homebridge-govee-MIT](LICENSE.homebridge-govee-MIT) and, in
+`custom_components/govee_connect/`, `LICENSE.teh-hippo-MIT`,
+`LICENSE.haileyok-MIT`, `LICENSE.virtuald-Apache-2.0`,
+`LICENSE.bluetooth-devices-Apache-2.0`, `LICENSE.lasswellt-MIT`,
+`LICENSE.digital-homesteaders-MIT` and `LICENSE.mezzle-MIT`.
+Per-source licences and what was taken from each are listed in
+[docs/SOURCE-INVENTORY.md](docs/SOURCE-INVENTORY.md) and
+[docs/UPSTREAM_PORTING.md](docs/UPSTREAM_PORTING.md).

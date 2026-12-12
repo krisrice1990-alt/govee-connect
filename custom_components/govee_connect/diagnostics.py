@@ -32,7 +32,110 @@ REDACT_KEYS = {
     "password",
     "name",
     "marker_hex",
+    # Routing option maps: cloud device ids are dictionary *keys*
+    # and BLE/LAN unique ids are values under those keys, so
+    # key-name redaction alone leaks them (T6/H6).  They are
+    # replaced wholesale by counts in _redacted_entry below; the
+    # keys are listed here too as defence in depth.
+    "verified_device_links",
+    "device_connection_preferences",
+    "plug_secret",
+    "secret",
+    "access_token",
+    "refresh_token",
 }
+
+
+def _sensitive_strings(entry: Any) -> set[str]:
+    """Identifier/secret strings that must not appear anywhere."""
+    found: set[str] = set()
+
+    def _add(value: Any) -> None:
+        if isinstance(value, str) and len(value.strip()) >= 4:
+            found.add(value.strip())
+            # Also the separator-free spelling (MAC/id variants).
+            compact = "".join(ch for ch in value if ch.isalnum())
+            if len(compact) >= 6:
+                found.add(compact)
+
+    _add(getattr(entry, "unique_id", None))
+    _add(getattr(entry, "entry_id", None))
+    for container in (getattr(entry, "data", {}) or {}, getattr(entry, "options", {}) or {}):
+        if not isinstance(container, Mapping):
+            continue
+        for key, value in container.items():
+            if key in REDACT_KEYS or key in (
+                "verified_device_links",
+                "device_connection_preferences",
+            ):
+                if isinstance(value, Mapping):
+                    for map_key, map_value in value.items():
+                        _add(map_key)
+                        # Preference values are enum labels, not
+                        # identifiers; link values are local unique
+                        # ids and must be scrubbed.
+                        if key != "device_connection_preferences":
+                            _add(map_value)
+                else:
+                    _add(value)
+    return found
+
+
+def _scrub(value: Any, sensitive: set[str]) -> Any:
+    """Recursively remove sensitive strings from keys and values.
+
+    Covers identifiers embedded in exception/reason strings and
+    dictionary keys, which async_redact_data (key-name based)
+    cannot reach.
+    """
+    if isinstance(value, Mapping):
+        scrubbed: dict[Any, Any] = {}
+        for key, item in value.items():
+            new_key = _scrub(key, sensitive) if isinstance(key, str) else key
+            scrubbed[new_key] = _scrub(item, sensitive)
+        return scrubbed
+    if isinstance(value, (list, tuple)):
+        return [_scrub(item, sensitive) for item in value]
+    if isinstance(value, str):
+        result = value
+        for secret in sensitive:
+            if secret and secret in result:
+                result = result.replace(secret, "**REDACTED**")
+        return result
+    return value
+
+
+def _redacted_entry(entry: Any) -> dict[str, Any]:
+    """Entry data/options with routing maps summarised, not exported."""
+    options = dict(getattr(entry, "options", {}) or {})
+    links = options.pop("verified_device_links", None)
+    preferences = options.pop("device_connection_preferences", None)
+    summary: dict[str, Any] = {}
+    if isinstance(links, Mapping):
+        summary["verified_links"] = {"count": len(links)}
+    if isinstance(preferences, Mapping):
+        counts: dict[str, int] = {}
+        for value in preferences.values():
+            counts[str(value)] = counts.get(str(value), 0) + 1
+        summary["device_preferences"] = {
+            "count": len(preferences),
+            "by_preference": counts,
+        }
+    redacted = async_redact_data(
+        {
+            "entry_id": getattr(entry, "entry_id", None),
+            "unique_id": getattr(entry, "unique_id", None),
+            "data": dict(getattr(entry, "data", {}) or {}),
+            "options": options,
+            "routing_options_summary": summary,
+        },
+        REDACT_KEYS,
+    )
+    return _scrub(redacted, _sensitive_strings(entry))
+
+
+def _scrubbed(entry: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    return _scrub(payload, _sensitive_strings(entry))
 
 
 
@@ -267,16 +370,8 @@ async def async_get_config_entry_diagnostics(
             "physical_ic_count_source": coordinator.physical_ic_count_source,
             "scene_count": len(coordinator.scene_name_set),
         }
-    return {
-        "entry": async_redact_data(
-            {
-                "entry_id": entry.entry_id,
-                "unique_id": entry.unique_id,
-                "data": dict(entry.data),
-                "options": dict(entry.options),
-            },
-            REDACT_KEYS,
-        ),
+    return _scrubbed(entry, {
+        "entry": _redacted_entry(entry),
         "coordinator": async_redact_data(coordinator_data, REDACT_KEYS),
         "active_effect_state": async_redact_data(
             _active_effect_state(hass, entry.entry_id), REDACT_KEYS
@@ -284,7 +379,7 @@ async def async_get_config_entry_diagnostics(
         "effect_deployment_diagnostics": async_redact_data(
             _effect_deployment_diagnostics(hass, entry.entry_id), REDACT_KEYS
         ),
-    }
+    })
 
 
 def _h6102_capability_resolution(
@@ -440,16 +535,8 @@ def _non_ble_light_diagnostics(entry: Any, coordinator: Any, hass: Any = None) -
     coordinator_data["routing"] = _routing_diagnostics(
         entry, coordinator, default_route, hass
     )
-    return {
-        "entry": async_redact_data(
-            {
-                "entry_id": entry.entry_id,
-                "unique_id": entry.unique_id,
-                "data": dict(entry.data),
-                "options": dict(entry.options),
-            },
-            REDACT_KEYS,
-        ),
+    return _scrubbed(entry, {
+        "entry": _redacted_entry(entry),
         "coordinator": async_redact_data(coordinator_data, REDACT_KEYS),
-    }
+    })
 

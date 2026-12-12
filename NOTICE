@@ -1,0 +1,100 @@
+Govee Connect -- third-party notices
+====================================
+
+This project is MIT-licensed (see LICENSE, Copyright (c) 2026
+Jaano).  It contains code and protocol material derived from the
+projects below.  Each upstream licence was verified by reading
+the upstream LICENSE/NOTICE on 2026-12-12; the licence text for
+each copied/derived source is kept beside the code in
+custom_components/govee_connect/ (or the repo root where noted).
+
+Copied / derived sources
+------------------------
+
+- Jaano (foundation integration, incl. the H7015 correction):
+  MIT.  See LICENSE.
+
+- teh-hippo/govee-ble-lights (BLE light profile structure and
+  foundation rows): MIT, Copyright (c) 2024 teh-hippo.
+  See custom_components/govee_connect/LICENSE.teh-hippo-MIT.
+
+- homebridge-govee (generic legacy catalogue: the 334-model
+  Homebridge-default list, default BLE builder and legacy
+  transforms): MIT, Copyright (c) Ben Potter.
+  See LICENSE.homebridge-govee-MIT.
+
+- virtuald/govee-ble-plugs (H5086 power decoding, H5083
+  encrypted plug session, plug advertisement state):
+  Apache License 2.0.
+  See custom_components/govee_connect/LICENSE.virtuald-Apache-2.0.
+  Upstream NOTICE substance (virtuald/govee-ble-plugs NOTICE,
+  verified 2026-12-12): "govee-ble-plugs includes code derived
+  from haileyok/govee-h5086-homeassistant, which is licensed
+  under the MIT License", listing its derived files as modified.
+  The corresponding MIT licence is kept at
+  custom_components/govee_connect/LICENSE.haileyok-MIT.
+
+- haileyok/govee-h5086-homeassistant (H5086 power decoding, via
+  virtuald above): MIT, Copyright (c) 2026 Hailey Elizabeth.
+  See custom_components/govee_connect/LICENSE.haileyok-MIT.
+
+- Bluetooth-Devices/govee-ble (sensor packet formats in
+  sensor_protocol.py, corroborated by / source-portable from
+  this parser): Apache License 2.0 -- NOT MIT, as an earlier
+  docstring misstated.
+  See custom_components/govee_connect/LICENSE.bluetooth-devices-Apache-2.0.
+
+- lasswellt/govee-homeassistant (H60B0 top-zone ripple frame,
+  issue #211; H1232/H1252 zone-frame identification, issue
+  #223, not ported): MIT, Copyright (c) 2021 Florian Lagg
+  (@LaggAt), Copyright (c) 2025-2026 Tom Lasswell (@lasswellt).
+  See custom_components/govee_connect/LICENSE.lasswellt-MIT.
+
+- digital-homesteaders/ha-govee (captured fan frames, H60B0
+  bottom-zone colour-temperature and sub-light frames,
+  H6022/H60B0 dialect corrections): MIT, Copyright (c) 2026
+  Digital Homesteaders.
+  See custom_components/govee_connect/LICENSE.digital-homesteaders-MIT.
+  Upstream NOTICE context (digital-homesteaders/ha-govee NOTICE,
+  verified 2026-12-12): that project records protocol details
+  learned from lasswellt/govee-homeassistant and
+  wez/govee2mqtt (both MIT), a BLE encrypted-session scheme in
+  its ble_codec.py ported from jnstockley/govee_ble_client, and
+  test fixtures adapted from govee2mqtt.  In this project the
+  encrypted plug session was ported from virtuald (above), not
+  copied from digital-homesteaders/jnstockley; the
+  digital-homesteaders material used here is the fan/H60B0/
+  dialect work listed above.
+
+- Mezzle/govee-bluetooth (H6135/H6137 legacy rows, H6006/H6181
+  dialect corrections): MIT, Copyright (c) 2026 Martin Meredith.
+  See custom_components/govee_connect/LICENSE.mezzle-MIT.
+
+- Laserology/govee_ble_lights (LAN fade logic adapted in
+  lan_fade.py, and LAN light logic noted as adapted in
+  lan_light.py): MIT-family upstream; the related
+  Beshelmek/govee_ble_lights clone carries "Copyright (c) 2021
+  Vladimir Votyakov" under MIT.  No Laserology licence file was
+  present in this repository before this NOTICE; attribution is
+  recorded here and in the lan_fade.py/lan_light.py docstrings.
+  A standalone LICENSE.laserology-MIT file should only be added
+  once the exact Laserology copyright line is verified from its
+  own LICENSE -- that verification is still outstanding.
+
+Dependencies (not vendored)
+---------------------------
+
+- govee-local-api: Apache License 2.0, declared as a manifest
+  requirement and installed by Home Assistant; its code is not
+  copied into this repository.
+
+Consulted / corroborating only (no code copied)
+-----------------------------------------------
+
+Protocol facts were also checked against projects from which no
+code was copied into this repository, including
+borexola/novee2mqtt (MIT), Kosztyk's Govee work (MIT), and
+no-licence fact sources used for facts only.  They are not
+listed as copied sources above and no licence file is kept for
+them; if code is ever ported from one of them, add its licence
+file and move it to the copied/derived list in the same change.

@@ -51,11 +51,20 @@ with their models/firmware where they stated them.
    ``FAN_OSCILLATION_WIRING_REFUSAL``.
 5. H60B0 ripple/CT/sub-light switch frames.  Sources:
    lasswellt/govee-homeassistant @1bc6e2f ``api/ble_packet.py``
-   (MIT, issue #211 frame table, hardware-verified) and
-   digital-homesteaders ble_codec (MIT, captured + LAN-replayed
-   2026-11-15).  Wired 0.5.0, H60B0 only: CT via the light
-   colour-temperature path, ripple flow speed as a number entity,
-   and the ``33 30 <zone> <0|1>`` sub-light power switches.
+   (MIT, issue #211 frame table, hardware-verified; see
+   LICENSE.lasswellt-MIT) and digital-homesteaders ble_codec
+   (MIT, captured + LAN-replayed 2026-11-15; see
+   LICENSE.digital-homesteaders-MIT).  Zone scope (APK 7.6.21
+   ControlConfig4H60B0): the byte after 0x2C is the zone --
+   CT ``33 05 2c 03 ..`` is getBottomColorTemControlFromKelvin
+   (BOTTOM zone only, not whole-light CT) and ripple
+   ``33 05 2c 01 03 ..`` is method o() (TOP zone only).  Wired
+   H60B0 only as labelled zone entities: bottom-zone CT number,
+   top-zone ripple flow speed number, and the
+   ``33 30 <zone> <0|1>`` sub-light power switches.  The CT
+   subtype byte (community 0x03 vs APK default-true 0x01 in
+   getBottomColorTemControlFromKelvin$default) is unresolved;
+   the captured community byte is kept and not re-labelled.
    NOTE (R1, APK 7.6.21 classes2 com/govee/h60b0): the community
    label "music" for ``33 30 02`` is wrong -- BleProtocolH60B0
    defines sub_switch=0x30 with SUB_SWITCH_TOP=1/SIDE=2/BOTTOM=3,
@@ -479,15 +488,29 @@ def build_fan_speed_frame(step: int) -> bytes:
 # 5. H60B0 frames (lasswellt MIT / digital-homesteaders MIT)
 # ---------------------------------------------------------------------------
 
+#: H60B0 zone byte after 0x2C (ControlConfig4H60B0): 1=top, 3=bottom.
+H60B0_ZONE_TOP = 0x01
+H60B0_ZONE_BOTTOM = 0x03
+
+
 def build_h60b0_ripple_flow_frame(speed: int) -> bytes:
-    """``33 05 2c 01 03 <speed>`` ripple flow speed (issue #211)."""
+    """``33 05 2c 01 03 <speed>`` TOP-zone ripple flow speed.
+
+    Zone byte 0x01 = top (ControlConfig4H60B0.o); this is not a
+    whole-device or generic ripple control.
+    """
     if not 0 <= int(speed) <= 0xFF:
         raise ValueError("speed must be a single byte")
     return build_frame(0x33, 0x05, bytes((0x2C, 0x01, 0x03, int(speed))))
 
 
 def build_h60b0_ct_frame(kelvin: int) -> bytes:
-    """``33 05 2c 03 03 <kelvin BE16>`` native CT, clamped 2000-9000."""
+    """``33 05 2c 03 03 <kelvin BE16>`` BOTTOM-zone CT only.
+
+    APK getBottomColorTemControlFromKelvin serializes
+    [05, 2c, 03(bottom), subtype, kelvin BE16]; clamped
+    2000-9000.  Never present this as whole-light CT.
+    """
     kelvin = max(2000, min(9000, int(kelvin)))
     return build_frame(
         0x33, 0x05, bytes((0x2C, 0x03, 0x03, kelvin >> 8, kelvin & 0xFF))
@@ -521,7 +544,7 @@ def build_h60b0_side_light_frame(on: bool) -> bytes:
 
 
 def parse_h60b0_ct_frame(frame: bytes) -> int | None:
-    """Kelvin from a native H60B0 CT frame, else None.
+    """Kelvin from a native H60B0 BOTTOM-zone CT frame, else None.
 
     Exact shape only: ``33 05 2c 03 03 <kelvin BE16>`` + zero pad +
     XOR checksum, kelvin inside the builder's 2000-9000 clamp.

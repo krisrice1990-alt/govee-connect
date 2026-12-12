@@ -113,19 +113,23 @@ class StripCapability:
 
 
 STRIP_CAPABILITIES: dict[str, StripCapability] = {
-    model: StripCapability(
-        model,
-        90,
-        3,
-        "mask",
-        False,
-        "implementable",
+    "H5160": StripCapability(
+        "H5160", 90, 3, "mask", False, "implementable",
         "h5080/pact/Support.smali getPlugNum(90)=3; "
         "adjust/AdjustAc.smali 90->FrameV4; adjust/v4/BleOpV4 "
         "(SwitchControllerV2 + SecretKeyController), per "
-        "docs/LOCAL-SUPPORT-INVENTORY.md plug section",
-    )
-    for model in sorted(STRIP_MODELS)
+        "docs/LOCAL-SUPPORT-INVENTORY.md plug section; H5160 is "
+        "named in 7.6.21 AbsDevice/DeviceModel",
+    ),
+    # Sibling-inherited: no H5161 SKU string/registration trace
+    # in the 7.6.21 reference.  Source-derived, not implementable
+    # on exact-SKU evidence.
+    "H5161": StripCapability(
+        "H5161", 90, 3, "mask", False, "source_derived",
+        "sibling-inherited goodsType-90 strip family (see H5160); "
+        "per-SKU registration not traced in 7.6.21 -- "
+        "source-derived, hardware-unproven",
+    ),
 }
 
 

@@ -194,6 +194,14 @@ _BLE_MODEL_PATTERN = re.compile(
 class SupportQuality(StrEnum):
     EXPERIMENTAL = "experimental"
     SUPPORTED = "supported"
+    # Basic control inherited from a catalogue table (portable/Homebridge
+    # legacy-generic list), not per-model wire proof.  Never present
+    # these as "supported" without that qualifier.
+    CATALOGUE_DERIVED = "catalogue-derived"
+    # Profile inherited from a sibling/source row (e.g. H617A -> H617F,
+    # goodsType-90 strip family -> H5161) without an exact-SKU
+    # serializer trace in the 7.6.21 reference.
+    SOURCE_DERIVED = "source-derived"
 
 
 class ReadDomain(StrEnum):
@@ -970,10 +978,15 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         command_operations=frozenset({"power", "brightness", "static"}),
         outbound_transform=transform_legacy_0d_percent_brightness,
         supports_rgb=True,
-        # Native CT frame 33 05 2c 03 03 <kelvin BE16>, clamped
-        # 2000-9000 (lasswellt issue #211 / digital-homesteaders
-        # capture); ripple + music frames share the native gate.
-        supports_color_temperature=True,
+        # Native CT frame 33 05 2c 03 03 <kelvin BE16> is the
+        # BOTTOM-zone frame only: APK 7.6.21
+        # ControlConfig4H60B0.getBottomColorTemControlFromKelvin
+        # serializes [05, 2c, 03(bottom), subtype, kelvin BE16].
+        # It is therefore NOT whole-light colour temperature and
+        # supports_color_temperature stays False; bottom-zone CT is
+        # exposed as its own number entity.  Ripple
+        # 33 05 2c 01 03 <speed> is likewise top-zone only.
+        supports_color_temperature=False,
         supports_h60b0_native_frames=True,
         min_color_temp_kelvin=2000,
         max_color_temp_kelvin=9000,
@@ -1769,12 +1782,19 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         boolean_controls=frozenset({"gradual"}),
         effect_readback="diy_code_only",
     ),
-    # APK sku_ic.json identifies H618C as a 30-IC RGBIC strip. Its local
-    # component declaration and portable BLE implementation put it in the
-    # H617A command family: fifteen addressable segments and percent level.
+    # Sibling-inherited profiles (source-derived, not SUPPORTED):
+    # APK 7.6.21 sku_ic.json identifies H618C as 30 IC and H617F as
+    # 45 IC, and shared/config/{h618c,h617f} scene configs declare
+    # STATIC/RGB/RGBIC scene protocols, but no exact-SKU BLE
+    # serializer/status/music trace was found in the 7.6.21
+    # reference.  The H617A grammar/effects/music below are
+    # inherited from the sibling row, so support_quality is
+    # SOURCE_DERIVED and no teh-hippo confirmation issue is claimed.
     "H618C": replace(
         _H617A_PROFILE,
         name="H618C LED Strip",
+        confirmation_issue=None,
+        support_quality=SupportQuality.SOURCE_DERIVED,
         status_grammar="H617C",
         physical_ic_count=30,
         scene_catalogue_sku="H618C",
@@ -1783,10 +1803,11 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         _H617A_PROFILE,
         name="H617F LED Strip",
         confirmation_issue=None,
-        support_quality=SupportQuality.SUPPORTED,
+        support_quality=SupportQuality.SOURCE_DERIVED,
         command_grammar="H617A",
         status_grammar="H617A",
         effect_grammar="H617A",
+        physical_ic_count=45,
         scene_catalogue_sku="H617F",
     ),
     "H6076": _H6076_MUSIC_PROFILE,
@@ -2268,7 +2289,16 @@ MODEL_PROFILES.update(
     {
         model: ModelProfile(
             f"{model} Govee Light",
-            support_quality=SupportQuality.SUPPORTED,
+            # Catalogue-derived basic control only (398 models:
+            # 64 portable-list + 334 Homebridge-default, recounted
+            # 2026-12-12; 439 BLE light profiles total).  Presence
+            # in a catalogue is not per-model wire proof, and
+            # scene/music/segment/CT/status are not claimed.
+            # H1232/H1252 (zone frames, lasswellt issue #223) and
+            # H6138 (explicit teh-hippo H6181/H6139 grammar) have
+            # richer evidenced layouts that are NOT ported here;
+            # they keep only this basic catalogue row.
+            support_quality=SupportQuality.CATALOGUE_DERIVED,
             command_grammar="H617A",
             command_operations=frozenset({"power", "brightness", "static"}),
             outbound_transform=transform_legacy_generic_rgb_raw_brightness,

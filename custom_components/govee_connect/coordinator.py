@@ -309,6 +309,7 @@ class GoveeBLECoordinator(
         # h60b0_music_on key was never persisted; the side-light
         # entity still reads it as a fallback if present.
         self.h60b0_ripple_speed: int | None = None
+        self.h60b0_bottom_kelvin: int | None = None
         self.h60b0_top_light_on: bool | None = None
         self.h60b0_side_light_on: bool | None = None
         self.h60b0_bottom_light_on: bool | None = None
@@ -1162,8 +1163,24 @@ class GoveeBLECoordinator(
         cleanup_deadline: float | None = None,
         packet_validator: Callable[[bytes, ModelProfile], None] = require_profile_packet,
         on_write: Callable[[], None] | None = None,
+        policy_feature: str | None = None,
     ) -> None:
-        """Write on the caller's connection without changing its transaction policy."""
+        """Write on the caller's connection without changing its transaction policy.
+
+        Command writes (``arm_expected`` or an explicit
+        ``policy_feature``) enforce the per-device Cloud-only
+        preference at this authoritative send boundary (T3/H4),
+        not only at whichever caller remembered to check: preview,
+        segment-Kelvin, effect-sequence and injected-writer paths
+        all funnel through here.  Passive queries (neither flag)
+        remain allowed observations.  The check runs again
+        immediately before the GATT write, so switching to Cloud
+        only mid-transaction stops the next frame.
+        """
+        if arm_expected or policy_feature is not None:
+            self._enforce_not_cloud_only(
+                policy_feature or "local Bluetooth command"
+            )
         try:
             self._require_not_shutdown()
             self._require_not_dreamview_claimed()
@@ -1255,6 +1272,10 @@ class GoveeBLECoordinator(
                         ],
                     )
                 self._enter_static_mode()
+        if arm_expected or policy_feature is not None:
+            self._enforce_not_cloud_only(
+                policy_feature or "local Bluetooth command"
+            )
         if on_write is not None:
             on_write()
         token = self._notification_token
@@ -1859,7 +1880,7 @@ class GoveeBLECoordinator(
                 async with self._lock:
                     write_client = await self._ensure_connected()
                     try:
-                        await self._async_write_packet(write_client, packet, before_write=qualified)
+                        await self._async_write_packet(write_client, packet, before_write=qualified, policy_feature=control)
                     finally:
                         await self._disconnect_locked()
                     await self._ensure_connected()
@@ -2527,6 +2548,10 @@ class GoveeBLECoordinator(
         expected_values: Mapping[str, Any] | None = None,
         on_write: Callable[[], None] | None = None,
     ) -> None:
+        # Preview is a command write, not an observation (T3):
+        # refuse under Cloud only before taking the arbiter/lock,
+        # and again at the write boundary in _async_write_packet.
+        self._enforce_not_cloud_only("local Bluetooth effect preview")
         if self.hass.is_stopping:
             raise RuntimeError("Home Assistant is stopping")
         async with async_control_intent(self, ControlIntent.PREVIEW):
@@ -2543,6 +2568,7 @@ class GoveeBLECoordinator(
                     state_values=state_values,
                     expected_values=expected_values,
                     on_write=on_write,
+                    policy_feature="local Bluetooth effect preview",
                 )
                 self._renew_foreground_lease()
 
@@ -2646,6 +2672,9 @@ class GoveeBLECoordinator(
                                 generation: int = generation,
                             ) -> None:
                                 nonlocal future, upload_attempted
+                                self._enforce_not_cloud_only(
+                                    "local Bluetooth effect"
+                                )
                                 self._require_not_dreamview_claimed()
                                 if self._profile_generation != generation:
                                     raise ValueError("Device profile changed during effect upload")
@@ -2736,6 +2765,7 @@ class GoveeBLECoordinator(
                         await before_final()
 
                     def final_guard() -> None:
+                        self._enforce_not_cloud_only("local Bluetooth effect")
                         check_connection()
                         if write_guard is not None:
                             write_guard()
@@ -3027,8 +3057,8 @@ class GoveeBLECoordinator(
             getattr(self, "hass", None), self.address, feature)
 
     async def async_set_h60b0_ripple_flow(self, speed: int) -> None:
-        """H60B0 ripple flow speed (native frame, H60B0 only)."""
-        self._enforce_not_cloud_only("H60B0 ripple flow speed")
+        """H60B0 TOP-zone ripple flow speed (33 05 2c 01 03 ..)."""
+        self._enforce_not_cloud_only("H60B0 top light ripple flow speed")
         if not self.profile.supports_h60b0_native_frames:
             raise ValueError(
                 f"{self.model}: ripple flow frame is evidenced "
@@ -3038,6 +3068,26 @@ class GoveeBLECoordinator(
         frame = build_h60b0_ripple_flow_frame(speed)
         await self.send_command(frame)
         self.h60b0_ripple_speed = int(speed)
+        self.async_set_updated_data(self.data or {})
+
+    async def async_set_h60b0_bottom_color_temp(self, kelvin: int) -> None:
+        """H60B0 BOTTOM-zone colour temperature (33 05 2c 03 03 ..).
+
+        APK getBottomColorTemControlFromKelvin: bottom zone only,
+        never whole-light CT (profile.supports_color_temperature
+        is False for H60B0 for exactly this reason).
+        """
+        self._enforce_not_cloud_only(
+            "H60B0 bottom light colour temperature")
+        if not self.profile.supports_h60b0_native_frames:
+            raise ValueError(
+                f"{self.model}: bottom-zone CT frame is evidenced "
+                "for H60B0 only; refusing to guess")
+        from .community_ports_protocol import build_h60b0_ct_frame
+
+        frame = build_h60b0_ct_frame(kelvin)
+        await self.send_command(frame)
+        self.h60b0_bottom_kelvin = max(2000, min(9000, int(kelvin)))
         self.async_set_updated_data(self.data or {})
 
     async def async_set_h60b0_sub_light(self, zone: int, on: bool) -> None:

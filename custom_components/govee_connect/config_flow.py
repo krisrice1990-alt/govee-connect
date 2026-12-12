@@ -87,21 +87,79 @@ _DEVICE_PREFERENCE_LABELS = {
 }
 
 
+def _local_entry_sku(entry: Any) -> str | None:
+    data = getattr(entry, "data", {}) or {}
+    for key in (CONF_LAN_SKU, CONF_MODEL):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip().upper()
+    return None
+
+
+def _is_passive_sensor_entry(entry: Any) -> bool:
+    data = getattr(entry, "data", {}) or {}
+    model = data.get(CONF_MODEL)
+    return isinstance(model, str) and sensor_model_from_ble_name(model) is not None
+
+
+def _link_candidate_problem(
+    entry: Any, device: Any
+) -> str | None:
+    """Why *entry* may not be linked to cloud *device*, or None (T7).
+
+    Sensors are source-only and never controllable link targets; a
+    different known SKU cannot be the same physical device; and a
+    local entry whose verified identity differs from the cloud
+    device id would silently never merge, so the mismatch is
+    surfaced instead of saved.
+    """
+    from .routing import local_identity, normalize_identifier
+
+    if _is_passive_sensor_entry(entry):
+        return "sensor"
+    local_sku = _local_entry_sku(entry)
+    device_sku = getattr(device, "sku", None)
+    if (
+        local_sku
+        and isinstance(device_sku, str)
+        and device_sku
+        and local_sku != device_sku.upper()
+    ):
+        return "sku_mismatch"
+    identity = local_identity(
+        getattr(entry, "unique_id", None), getattr(entry, "data", {}) or {}
+    )
+    if (
+        identity is not None
+        and identity.verified_id
+        and normalize_identifier(identity.verified_id)
+        != normalize_identifier(getattr(device, "device", ""))
+    ):
+        return "verified_mismatch"
+    return None
+
+
 def _cloud_device_option_fields(flow: Any) -> dict[Any, Any]:
     """Per-device preference + verified-link fields for the cloud entry.
 
     Devices come from the running cloud coordinator; if it is not
     loaded yet only the global fields are shown.  A link field lets
-    the user confirm a Bluetooth device is the same physical device
-    as a cloud device (an explicit verified mapping) -- look-alike
+    the user confirm a local device is the same physical device as
+    a cloud device (an explicit verified mapping) -- look-alike
     ids are never merged on their own.
+
+    The link field is shown for *every* device, merged or not, so
+    an existing association can always be reviewed and unlinked
+    (T7/H10).  Candidates exclude passive sensors, different-SKU
+    entries, verified-identity mismatches, and local entries
+    already linked to another cloud device (one local device
+    cannot merge with two cloud devices); the currently linked
+    entry always stays selectable so it can be unlinked even if
+    it would no longer qualify.
 
     Field keys are dynamic (``device_pref__<id>`` /
     ``device_link__<id>``), so each field carries its own
-    ``description`` label ("<name> (<sku>) connection preference" /
-    "verified local link"); strings.json documents the generic
-    ``device_connection_preferences`` / ``verified_device_links``
-    labels and descriptions for these fields.
+    ``description`` label.
     """
     from .routing import (
         DEVICE_PREFERENCES_OPTION,
@@ -122,8 +180,14 @@ def _cloud_device_option_fields(flow: Any) -> dict[Any, Any]:
     local_entries = [
         entry
         for entry in flow.hass.config_entries.async_entries(DOMAIN)
-        if entry.entry_id != flow.config_entry.entry_id and entry.unique_id
+        if entry.entry_id != flow.config_entry.entry_id
+        and entry.unique_id
+        and entry.data.get(CONF_TRANSPORT) != TRANSPORT_CLOUD
     ]
+    # Local unique_ids already claimed by another cloud device.
+    claimed: dict[str, str] = {}
+    for cloud_key, local_unique_id in links.items():
+        claimed[normalize_identifier(local_unique_id)] = cloud_key
     fields: dict[Any, Any] = {}
     for device in devices:
         key = normalize_identifier(device.device)
@@ -135,23 +199,117 @@ def _cloud_device_option_fields(flow: Any) -> dict[Any, Any]:
                 description=f"{device.name} ({device.sku}) connection preference",
             )
         ] = vol.In(_DEVICE_PREFERENCE_LABELS)
-        if device.device not in merged_ids and local_entries:
-            link_options = {"": "No link — do not merge with a local device"}
-            for entry in local_entries:
-                link_options[entry.unique_id] = (
-                    f"Same physical device as: {entry.title}"
-                )
+        current_link = links.get(key, "")
+        link_options = {"": "No link — do not merge with a local device"}
+        for entry in local_entries:
+            is_current = entry.unique_id == current_link
+            if not is_current:
+                if _link_candidate_problem(entry, device) is not None:
+                    continue
+                owner = claimed.get(normalize_identifier(entry.unique_id))
+                if owner is not None and owner != key:
+                    continue
+            link_options[entry.unique_id] = (
+                f"Same physical device as: {entry.title}"
+                + (" (currently linked)" if is_current else "")
+            )
+        if len(link_options) > 1 or current_link:
+            merged_note = (
+                " (currently merged with a local device)"
+                if device.device in merged_ids
+                else ""
+            )
             fields[
                 vol.Optional(
                     device_option_field("link", device.device),
-                    default=links.get(key, ""),
+                    default=current_link,
                     description=(
                         f"{device.name} ({device.sku}) verified local link"
+                        f"{merged_note} — choose 'No link' to unlink"
                     ),
                 )
             ] = vol.In(link_options)
     return fields
 
+
+def _merge_cloud_device_options(
+    flow: Any, user_input: dict[str, Any]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate + merge submitted per-device fields (T7/H10).
+
+    Returns ``(options, None)`` or ``(None, error_key)``.  Unshown
+    preferences *and* links are preserved; shown preference fields
+    set to "default" remove only that device's explicit value.
+    One-to-many links, sensor links, SKU mismatches and
+    verified-identity mismatches are refused with a form error
+    instead of being saved into a silent no-merge / wrong-device
+    routing state.
+    """
+    from .routing import (
+        DEVICE_PREFERENCES_OPTION,
+        VERIFIED_LINKS_OPTION,
+        normalize_identifier,
+        parse_device_option_fields,
+        parse_device_preferences,
+        parse_verified_links,
+    )
+
+    options = dict(flow.config_entry.options)
+    preferences, links = parse_device_option_fields(user_input)
+    shown_prefs = {
+        key.removeprefix("device_pref__")
+        for key in user_input
+        if key.startswith("device_pref__")
+    }
+    shown_links = {
+        key.removeprefix("device_link__")
+        for key in user_input
+        if key.startswith("device_link__")
+    }
+    existing_prefs = {
+        key: value.value
+        for key, value in parse_device_preferences(
+            options.get(DEVICE_PREFERENCES_OPTION)
+        ).items()
+    }
+    options[DEVICE_PREFERENCES_OPTION] = {
+        **{k: v for k, v in existing_prefs.items() if k not in shown_prefs},
+        **preferences,
+    }
+    existing_links = parse_verified_links(options.get(VERIFIED_LINKS_OPTION))
+    merged_links = {
+        **{k: v for k, v in existing_links.items() if k not in shown_links},
+        **links,
+    }
+    # One local device -> at most one cloud device.
+    seen_locals: dict[str, str] = {}
+    for cloud_key, local_unique_id in merged_links.items():
+        local_key = normalize_identifier(local_unique_id)
+        if local_key in seen_locals and seen_locals[local_key] != cloud_key:
+            return None, "link_conflict"
+        seen_locals[local_key] = cloud_key
+    # Validate newly submitted links against real entries/devices.
+    coordinator = getattr(flow.config_entry, "runtime_data", None)
+    devices = {
+        normalize_identifier(device.device): device
+        for device in (getattr(coordinator, "account_devices", None) or [])
+    }
+    local_by_unique_id = {
+        entry.unique_id: entry
+        for entry in flow.hass.config_entries.async_entries(DOMAIN)
+        if entry.entry_id != flow.config_entry.entry_id and entry.unique_id
+    }
+    for cloud_key, local_unique_id in links.items():
+        entry = local_by_unique_id.get(local_unique_id)
+        device = devices.get(cloud_key)
+        if entry is None:
+            return None, "link_mismatch"
+        if device is not None and _link_candidate_problem(entry, device):
+            return None, "link_mismatch"
+        if _is_passive_sensor_entry(entry):
+            return None, "link_mismatch"
+    options[VERIFIED_LINKS_OPTION] = merged_links
+    return options, None
 
 def _connection_preference_field(current: Any) -> Any:
     """Options/config field for the connection preference.
@@ -736,12 +894,6 @@ class GoveeOptionsFlow(OptionsFlowWithReload):
                 # fields shown here are replaced.  Per-device values
                 # replace the maps wholesale only when device fields
                 # were actually shown/submitted.
-                from .routing import (
-                    DEVICE_PREFERENCES_OPTION,
-                    VERIFIED_LINKS_OPTION,
-                    parse_device_option_fields,
-                )
-
                 options = dict(self.config_entry.options)
                 options[CONF_CLOUD_FALLBACK] = bool(
                     user_input.get(CONF_CLOUD_FALLBACK, False)
@@ -753,27 +905,37 @@ class GoveeOptionsFlow(OptionsFlowWithReload):
                     key.startswith(("device_pref__", "device_link__"))
                     for key in user_input
                 ):
-                    preferences, links = parse_device_option_fields(user_input)
-                    options[DEVICE_PREFERENCES_OPTION] = preferences
-                    # Keep links for devices not shown in this form.
-                    from .routing import parse_verified_links
-
-                    existing_links = parse_verified_links(
-                        options.get(VERIFIED_LINKS_OPTION)
+                    merged, error = _merge_cloud_device_options(
+                        self, user_input
                     )
-                    shown = {
-                        key.removeprefix("device_link__")
-                        for key in user_input
-                        if key.startswith("device_link__")
-                    }
-                    options[VERIFIED_LINKS_OPTION] = {
-                        **{
-                            k: v
-                            for k, v in existing_links.items()
-                            if k not in shown
-                        },
-                        **links,
-                    }
+                    if error is not None or merged is None:
+                        schema: dict[Any, Any] = {
+                            _connection_preference_field(
+                                self.config_entry.options.get(
+                                    CONF_CONNECTION_PREFERENCE
+                                )
+                            ): vol.In(_CONNECTION_PREFERENCE_LABELS),
+                            vol.Optional(
+                                CONF_CLOUD_FALLBACK,
+                                default=self.config_entry.options.get(
+                                    CONF_CLOUD_FALLBACK, False
+                                ),
+                            ): bool,
+                        }
+                        schema.update(_cloud_device_option_fields(self))
+                        return self.async_show_form(
+                            step_id="init",
+                            data_schema=vol.Schema(schema),
+                            errors={"base": error or "link_mismatch"},
+                        )
+                    # Preserve global fields set above; per-device
+                    # maps come from the validated merge (unshown
+                    # preferences/links preserved, T7).
+                    merged[CONF_CLOUD_FALLBACK] = options[CONF_CLOUD_FALLBACK]
+                    merged[CONF_CONNECTION_PREFERENCE] = options[
+                        CONF_CONNECTION_PREFERENCE
+                    ]
+                    options = merged
                 return self.async_create_entry(data=options)
             schema: dict[Any, Any] = {
                 _connection_preference_field(

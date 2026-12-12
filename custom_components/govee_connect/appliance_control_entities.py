@@ -447,7 +447,29 @@ class GoveeApplianceNumber(
         )
         self._projection_operation = f"appliance_number_{key}"
 
+    def _pending_only(self) -> bool:
+        """True when setting this number now sends zero frames (H9).
+
+        Shake speed/angle while oscillation is off/unknown, and
+        delay/keep-warm minutes while that feature is off/unknown,
+        only stash a pending value for the next turn-on.  Claiming
+        routed support would record a sent expectation for a frame
+        nobody sent.
+        """
+        coord = self.coordinator
+        if self._key in ("shake_speed", "shake_angle"):
+            return coord.shake_on is not True
+        if self._key == "delay_minutes":
+            return not (coord.delay_start is not None and coord.delay_start.is_on)
+        if self._key == "kettle_temperature":
+            return getattr(coord, "mode_state", None) is None
+        if self._key == "keep_warm_minutes":
+            return not (coord.keep_warm is not None and coord.keep_warm.is_keep_warm)
+        return False
+
     def _value_supported(self, value: Any) -> bool:
+        if self._pending_only():
+            return False
         if type(value) not in (int, float) or not math.isfinite(value):
             return False
         if not self._attr_native_min_value <= value <= self._attr_native_max_value:
@@ -554,6 +576,22 @@ class GoveeApplianceNumber(
             instance=self._projection_instance,
             value=int(value) if float(value).is_integer() else value,
         )
+        if self._pending_only():
+            # Pending stash only: no routed dispatch, no sent
+            # expectation.  Cloud only still refuses local stash.
+            registry = peek_registry(
+                getattr(self, "hass", None)
+                or getattr(self.coordinator, "hass", None)
+            )
+            if registry is not None and registry.preference_for_local(
+                _identity(self.coordinator)
+            ).value == "cloud_only":
+                raise HomeAssistantError(
+                    "Cloud only is set for this device, so this "
+                    "pending local setting was not stored"
+                )
+            await self._set_local(value)
+            return
         if await _dispatch(self, command, lambda: self._set_local(value)):
             return
         try:

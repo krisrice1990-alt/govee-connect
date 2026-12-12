@@ -458,6 +458,14 @@ def _mode_byte(fam: ApplianceFamily, mode: str) -> int:
 # --------------------------------------------------------------------------
 
 
+# Families whose auto payload is gated/unwrapped: never [auto, 0].
+_AUTO_MODE_VALUE_REFUSED_FAMILIES = frozenset({
+    "heater_h7132", "heater_h7133", "heater_h7135",
+    "humidifier_h7140", "humidifier_h7143", "humidifier_h7145",
+    "humidifier_h7149", "dehumidifier_h7151", "purifier_h7126",
+})
+
+
 def build_mode_query(model: str, selector: int = 0) -> bytes:
     """Read current mode: ``AA 05 <selector>``.
 
@@ -468,9 +476,24 @@ def build_mode_query(model: str, selector: int = 0) -> bytes:
     (heater/purifier ModeController ``p()`` = [mode] or [0]) also accept 0.
     """
     fam = require_family(model)
-    if fam.verdict is LocalVerdict.INSUFFICIENT and fam.family != "humidifier_h7149":
+    if fam.verdict is LocalVerdict.INSUFFICIENT:
+        # Includes H7149: only its rhythm write is evidenced, a
+        # mode read is not.
         raise InsufficientEvidenceError(f"{fam.family}: mode read unproven")
-    return build_frame(PRO_READ, CMD_MODE, bytes((_byte(selector, "selector"),)))
+    selector = _byte(selector, "selector")
+    if (fam.family.startswith("kettle_")
+            or fam.family == "ice_maker_h7172") and selector != 0:
+        # Selector 0 is the evidenced kettle mode-temp readback;
+        # a mode-byte selector on cmd 0x05 is not.
+        raise InsufficientEvidenceError(
+            f"{fam.family}: cmd 0x05 selector {selector} is not "
+            "evidenced (only the selector-0 readback is)")
+    if selector != 0 and selector not in fam.modes.values():
+        raise InsufficientEvidenceError(
+            f"{fam.family}: mode query selector {selector} is not "
+            "0 or an evidenced mode byte "
+            f"{sorted(fam.modes.values())}")
+    return build_frame(PRO_READ, CMD_MODE, bytes((selector,)))
 
 
 def build_mode_value_write(model: str, mode: str, value: int = 0) -> bytes:
@@ -478,17 +501,47 @@ def build_mode_value_write(model: str, mode: str, value: int = 0) -> bytes:
 
     This is the exact payload of the RhythmModeControllers and of
     ModeInfo.c/d for gear-like modes (value = gear level, 0 for
-    sleep/natural/fan-style modes).  Auto/custom modes with richer payloads
-    have dedicated builders below; using this for them sends only the
-    two-byte form the APK's rhythm path sends.
+    sleep/natural/fan-style modes).  Unevidenced combinations are
+    refused rather than sent as a two-byte approximation:
+    ``custom`` (schedule/bean payload, dedicated builder), gated
+    heater/humidifier/dehumidifier ``auto`` (richer/gated payload),
+    auto-humidity ``auto`` (dedicated builder), kettle modes
+    (mode-temperature serializer), and any non-gear mode with a
+    non-zero value.  H7149/H7126 accept gear only.
     """
     fam = require_family(model)
+    model = model.strip().upper()
     if fam.mode_write_pro is None:
         raise InsufficientEvidenceError(f"{fam.family}: mode write unproven")
+    mode_byte = _mode_byte(fam, mode)
+    value = _byte(value, "value")
+    if fam.family in ("humidifier_h7149", "purifier_h7126") and mode != "gear":
+        raise InsufficientEvidenceError(
+            f"{fam.family}: only the gear/rhythm two-byte write is "
+            f"evidenced; {mode!r} payload is unproven")
+    if mode == "custom":
+        raise InsufficientEvidenceError(
+            f"{fam.family}: custom mode needs its schedule/bean "
+            "payload (build_custom_mode_write), not [mode, value]")
+    if fam.family.startswith("kettle_"):
+        raise InsufficientEvidenceError(
+            f"{fam.family}: kettle modes need the mode-temperature "
+            "serializer (build_kettle_mode_temp_write), not "
+            "[mode, value]")
+    if mode == "auto" and (
+        fam.family in _AUTO_MODE_VALUE_REFUSED_FAMILIES
+        or model in _AUTO_HUMIDITY_SIMPLE
+        or model in _AUTO_HUMIDITY_H7150
+    ):
+        raise InsufficientEvidenceError(
+            f"{fam.family}: auto payload is gated/richer than "
+            "[mode, value]; refusing to guess")
+    if mode != "gear" and value != 0:
+        raise InsufficientEvidenceError(
+            f"{fam.family}: mode {mode!r} carries value 0 in "
+            f"evidence, got {value}")
     return build_frame(
-        fam.mode_write_pro, CMD_MODE,
-        bytes((_mode_byte(fam, mode), _byte(value, "value"))),
-    )
+        fam.mode_write_pro, CMD_MODE, bytes((mode_byte, value)))
 
 
 def build_gear_write(model: str, gear: int) -> bytes:
@@ -552,9 +605,14 @@ def build_auto_humidity_write(
     """Write auto mode with a target humidity (percent)."""
     fam = require_family(model)
     model = model.strip().upper()
-    if not 0 <= target_pct <= 100:
-        raise ValueError("target_pct must be 0..100")
+    if type(target_pct) is not int or not 0 <= target_pct <= 100:
+        raise ValueError("target_pct must be an int in 0..100")
     if model in _AUTO_HUMIDITY_SIMPLE:
+        if comfortable:
+            raise InsufficientEvidenceError(
+                f"{fam.family}: comfortable flag has no byte in "
+                "the simple auto-humidity serializer; refusing to "
+                "silently drop it")
         payload = bytes((3, target_pct | (0x80 if auto_close else 0)))
     elif model in _AUTO_HUMIDITY_H7150:
         payload = bytes((3, int(auto_close), int(comfortable))) + _be16(target_pct * 100)
@@ -682,6 +740,14 @@ def build_constant_temp_write(
         raise InsufficientEvidenceError(
             f"{fam.family}: constant-temperature write unproven/read-only"
         )
+    if auto_off_switch not in (0, 1) or type(auto_off_switch) is not int:
+        raise InsufficientEvidenceError(
+            "auto_off_switch is a switch byte in evidence (0 or 1), "
+            f"got {auto_off_switch!r}")
+    if type(target_temp_raw) is not int or not 0 <= target_temp_raw <= 0x7FFF:
+        raise ValueError(
+            "target_temp_raw must fit 15 bits so the Fahrenheit "
+            "flag bit (bit7 of the high byte) cannot corrupt it")
     temp = bytearray(_be16(target_temp_raw))
     if target_is_fahrenheit:
         temp[0] |= 0x80
@@ -733,6 +799,42 @@ def build_heater_auto_write(
     fam = require_family(model)
     if fam.family not in ("heater_h7132", "heater_h7133", "heater_h7135"):
         raise InsufficientEvidenceError(f"{fam.family}: heater auto unproven")
+    # Variant must belong to the family: a layout name from
+    # another heater package is an unevidenced combination, even
+    # if the byte shape exists somewhere in the APK.
+    _variants_for_family = {
+        "heater_h7132": {"legacy", "h7132_new"},
+        "heater_h7133": {"h7133_legacy", "h7133_new"},
+        "heater_h7135": {"legacy", "h7135_new"},
+    }
+    if variant not in _variants_for_family[fam.family]:
+        raise InsufficientEvidenceError(
+            f"{fam.family}: heater auto variant {variant!r} is not "
+            f"evidenced for this family "
+            f"(known: {sorted(_variants_for_family[fam.family])})")
+    if variant == "legacy" and model.strip().upper() in (
+            "H7136", "H7137", "H7138", "H713D", "H713E"):
+        raise InsufficientEvidenceError(
+            f"{model.strip().upper()}: SKU takes the new auto "
+            "layout in evidence (h7135 Support list); legacy "
+            "refused")
+    if range_target and variant == "legacy":
+        raise InsufficientEvidenceError(
+            "legacy heater auto has no range-target form in evidence")
+    if range_target and not is_auto_off and variant != "h7133_legacy":
+        raise InsufficientEvidenceError(
+            "range target without auto-off has no evidenced form "
+            "for this variant; refusing to drop the range")
+    if not range_target and variant != "h7133_legacy" and (
+            target_min_raw or target_max_raw):
+        raise InsufficientEvidenceError(
+            "target_min/max supplied without range_target would "
+            "be silently dropped; refusing")
+    for _raw in (target_temp_raw, target_min_raw, target_max_raw):
+        if type(_raw) is not int or not 0 <= _raw <= 0x7FFF:
+            raise ValueError(
+                "heater auto temperatures must fit 15 bits so "
+                "the Fahrenheit flag bit cannot corrupt them")
     mode = _mode_byte(fam, "auto")
     run_bits = {1: 0b01, 2: 0b10, 3: 0b11}.get(auto_off_run_mode)
     if run_bits is None:
@@ -775,6 +877,15 @@ def build_heater_auto_write(
 # --------------------------------------------------------------------------
 
 
+# (family, sub) -> sync pro?  True=0x3A, False=0x33,
+# "flag_dependent"=constructor flag (caller must evidence it).
+_EVIDENCED_SETTING_SUBS: dict[tuple[str, int], bool | str] = {
+    ("fan_h7111", 1): False,          # ModeShakeController
+    ("dehumidifier_h7150", 2): False,  # LockControllerV1
+    ("dehumidifier_h7151", 2): "flag_dependent",  # LockControllerV1
+}
+
+
 def build_setting_switch_write(
     model: str, sub: int, enabled: bool, *, sync: bool | None = None
 ) -> bytes:
@@ -789,24 +900,42 @@ def build_setting_switch_write(
     """
     fam = require_family(model)
     model = model.strip().upper()
+    sub = _byte(sub, "sub")
+    # Only exact (family, sub) pairs with an evidenced sub byte
+    # are offered.  Other setting controllers exist in the APK
+    # packages (beep/temp-unit/base/setting-switch) but their sub
+    # values are not in the recorded evidence, so any other sub
+    # -- and a sync= override trying to create a new combination
+    # -- is refused instead of guessed.
+    if (fam.family, sub) not in _EVIDENCED_SETTING_SUBS:
+        raise InsufficientEvidenceError(
+            f"{fam.family}: setting sub {sub} is not evidenced "
+            f"(known: {sorted(k for k in _EVIDENCED_SETTING_SUBS if k[0] == fam.family)})")
+    evidenced = _EVIDENCED_SETTING_SUBS[(fam.family, sub)]
+    if sync is not None and evidenced != "flag_dependent" and sync is not evidenced:
+        raise InsufficientEvidenceError(
+            f"{fam.family} sub {sub}: pro byte is evidenced as "
+            f"{'sync 0x3A' if evidenced else 'plain 0x33'}; "
+            "sync override refused")
     if sync is None:
-        if model in ("H7173", "H7175"):
-            sync = True
-        elif fam.family in ("kettle_h7170", "kettle_h7171", "ice_maker_h7172",
-                            "fan_h7111", "dehumidifier_h7150"):
-            sync = False
-        else:
+        if evidenced == "flag_dependent":
             raise InsufficientEvidenceError(
-                f"{fam.family}: setting-switch pro unproven; pass sync= "
-                "only with device evidence"
-            )
+                f"{fam.family} sub {sub}: pro depends on a "
+                "constructor flag; pass sync= only with device "
+                "evidence")
+        sync = evidenced
     return build_frame(PRO_WRITE_SYNC if sync else PRO_WRITE, CMD_SETTING,
-                       bytes((_byte(sub, "sub"), int(enabled))))
+                       bytes((sub, int(enabled))))
 
 
 def build_setting_query(model: str, sub: int) -> bytes:
-    require_family(model)
-    return build_frame(PRO_READ, CMD_SETTING, bytes((_byte(sub, "sub"),)))
+    fam = require_family(model)
+    sub = _byte(sub, "sub")
+    if (fam.family, sub) not in _EVIDENCED_SETTING_SUBS:
+        raise InsufficientEvidenceError(
+            f"{fam.family}: setting sub {sub} read is not "
+            "evidenced; refusing to guess a sub byte")
+    return build_frame(PRO_READ, CMD_SETTING, bytes((sub,)))
 
 
 def parse_setting_reply(frame: bytes, sub: int) -> bool | None:
@@ -1105,6 +1234,20 @@ def build_timer_group_write(model: str, timer: TimerGroup,
         raise InsufficientEvidenceError(f"{fam.family}: timer group unproven")
     if not 0 <= timer.hour <= 23 or not 0 <= timer.minute <= 59:
         raise ValueError("timer hour/minute out of range")
+    # Mode byte must be one the family actually has (gear-only
+    # H7130 timer mode is the gear byte 1 in evidence); an
+    # arbitrary mode/mode_value pair is an unevidenced combo.
+    _timer_modes = set(fam.modes.values()) or {1}
+    if timer.mode not in _timer_modes:
+        raise InsufficientEvidenceError(
+            f"{fam.family}: timer mode {timer.mode} is not an "
+            f"evidenced mode byte {sorted(_timer_modes)}")
+    if timer.mode != fam.modes.get("gear", 1) and timer.mode_value != 0:
+        # Non-gear timer modes carry no evidenced value byte;
+        # refuse rather than drop/invent one.
+        raise InsufficientEvidenceError(
+            f"{fam.family}: timer mode {timer.mode} with "
+            f"mode_value {timer.mode_value} is unevidenced")
     payload = bytes((
         _byte(timer.group, "group"),
         enable_and_switch_byte(enable=timer.enable, open_=timer.open_,
@@ -1128,15 +1271,34 @@ def build_timer_group_query(model: str, group: int) -> bytes:
     return build_frame(PRO_READ, CMD_TIMER_GROUP, bytes((_byte(group, "group"),)))
 
 
-def parse_timer_group_reply(frame: bytes) -> TimerGroup | None:
-    """TimerInfoV2.Companion.c/d body parse (enable = bit7, open = low nibble 1)."""
+def parse_timer_group_reply(
+    frame: bytes, model: str | None = None
+) -> TimerGroup | None:
+    """TimerInfoV2.Companion.c/d body parse.
+
+    Enable is bit7 and open is bit0 of the enableAndSwitch byte
+    (shake/rewu/night bits may accompany open, so open is NOT
+    "low nibble == 1" -- that misread enable+shake+open 0x89 as
+    closed).  Frames with unused bits 4-6 set, or an out-of-range
+    hour/minute, are rejected rather than coerced.  When
+    ``model`` is given the timer family and mode byte are also
+    validated; without it only the byte shape is checked.
+    """
     parsed = parse_frame(frame)
     if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_TIMER_GROUP:
         return None
     body = parsed[2]
+    if body[1] & 0x70 or body[2] > 23 or body[3] > 59:
+        return None
+    if model is not None:
+        fam = family_for_model(model)
+        if fam is None or model.strip().upper() not in _TIMER_MODELS:
+            return None
+        if body[5] not in (set(fam.modes.values()) or {1}):
+            return None
     return TimerGroup(
-        group=body[0], enable=(body[1] & 0xF0) == 0x80,
-        open_=(body[1] & 0x0F) == 1, hour=body[2], minute=body[3],
+        group=body[0], enable=bool(body[1] & 0x80),
+        open_=bool(body[1] & 0x01), hour=body[2], minute=body[3],
         repeat=body[4], mode=body[5], mode_value=body[6],
         night_light=bool(body[1] & 0x02), rewu=bool(body[1] & 0x04),
         shake=bool(body[1] & 0x08),

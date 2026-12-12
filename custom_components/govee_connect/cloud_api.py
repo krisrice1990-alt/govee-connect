@@ -9,7 +9,9 @@ The API key is only ever sent in the ``Govee-API-Key`` header to
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -194,23 +196,67 @@ def _pretty(instance: str) -> str:
     return "".join(out).strip().capitalize()
 
 
+def _writable_grammar(cap: Capability) -> bool:
+    """True only when the reported capability grammar can be written
+    exactly as the entity would send it (M4): switches need a 0/1
+    grammar, numbers a sane range, selects unique named options."""
+    suffix = cap.suffix
+    if suffix in (CAP_ON_OFF, CAP_TOGGLE):
+        if not cap.options:
+            return True  # evidenced 0/1 grammar for these suffixes
+        values = [o.get("value") for o in cap.options]
+        return all(type(v) is int and v in (0, 1) for v in values) and len(set(values)) == len(values)
+    if suffix == CAP_RANGE:
+        rng = cap.range
+        return rng is not None and rng[0] < rng[1]
+    if suffix in (CAP_MODE, CAP_DYNAMIC_SCENE):
+        names = cap.option_names
+        return bool(names) and len(set(names)) == len(names)
+    return False
+
+
 def entity_specs(device: CloudDevice) -> list[EntitySpec]:
     """Capability-based entity mapping. Unknown capabilities are skipped,
-    never guessed at."""
+    never guessed at.
+
+    Grammar reconciliation (M4): a duplicated instance is ambiguous
+    and yields no entity; a light entity exists only when a writable
+    ``powerSwitch`` is actually reported (a light-typed device
+    without one gets generic entities for its other capabilities,
+    not a light that can never turn on/off); capabilities whose
+    grammar the entity could not write exactly (switch options that
+    are not 0/1, inverted ranges, duplicate option names) yield no
+    never-working entity.
+    """
+    counts: dict[str, int] = {}
+    for cap in device.capabilities:
+        counts[cap.instance] = counts.get(cap.instance, 0) + 1
+    unique = [c for c in device.capabilities if counts[c.instance] == 1]
     specs: list[EntitySpec] = []
     consumed: set[str] = set()
-    if device.is_light:
-        specs.append(EntitySpec("light", "powerSwitch", None))
-        consumed |= LIGHT_INSTANCES
-    for cap in device.capabilities:
+    power = next((c for c in unique if c.instance == "powerSwitch"), None)
+    if device.is_light and power is not None and _writable_grammar(power):
+        specs.append(EntitySpec("light", "powerSwitch", None, power))
+        consumed = {
+            c.instance
+            for c in unique
+            if c.instance in LIGHT_INSTANCES and _writable_grammar(c)
+        }
+        # Scene select grammar is option-based; range-less colour
+        # capabilities are consumed only with a writable grammar.
+        for c in unique:
+            if c.instance in ("colorRgb", "colorTemperatureK", "brightness") and c.suffix in (CAP_COLOR, CAP_RANGE):
+                if c.range is not None or c.instance == "colorRgb":
+                    consumed.add(c.instance)
+    for cap in unique:
         if cap.instance in consumed:
             continue
         suffix = cap.suffix
-        if suffix in (CAP_ON_OFF, CAP_TOGGLE):
+        if suffix in (CAP_ON_OFF, CAP_TOGGLE) and _writable_grammar(cap):
             specs.append(EntitySpec("switch", cap.instance, None if cap.instance == "powerSwitch" else _pretty(cap.instance), cap))
-        elif suffix == CAP_RANGE and cap.range is not None:
+        elif suffix == CAP_RANGE and _writable_grammar(cap):
             specs.append(EntitySpec("number", cap.instance, _pretty(cap.instance), cap))
-        elif suffix in (CAP_MODE, CAP_DYNAMIC_SCENE) and cap.option_names:
+        elif suffix in (CAP_MODE, CAP_DYNAMIC_SCENE) and _writable_grammar(cap):
             specs.append(EntitySpec("select", cap.instance, _pretty(cap.instance), cap))
         elif suffix in (CAP_PROPERTY, CAP_EVENT):
             specs.append(EntitySpec("sensor", cap.instance, _pretty(cap.instance), cap))
@@ -234,11 +280,19 @@ def rgb_tuple_to_int(rgb: tuple[int, int, int]) -> int:
 def brightness_pct_to_ha(value: Any) -> int | None:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return None
-    return round(max(0, min(100, float(value))) * 255 / 100)
+    pct = max(0, min(100, float(value)))
+    if pct == 0:
+        return 0
+    # A lit device at 1% must not round to HA brightness 0 (H8).
+    return max(1, round(pct * 255 / 100))
 
 
 def brightness_ha_to_pct(value: int) -> int:
-    return round(max(0, min(255, value)) * 100 / 255)
+    ha = max(0, min(255, value))
+    if ha == 0:
+        return 0
+    # HA brightness 1 is "on, dimmest": never 0% (H8).
+    return max(1, round(ha * 100 / 255))
 
 
 def state_scalar(value: Any) -> Any:
@@ -302,7 +356,7 @@ class GoveeCloudClient:
 
     def __init__(self, session: Any, api_key: str, *, limiter: RateLimiter | None = None) -> None:
         self._session = session
-        self._api_key = api_key.strip()
+        self._api_key = api_key.strip() if isinstance(api_key, str) else api_key.strip()
         self._limiter = limiter or RateLimiter()
 
     @property
@@ -341,9 +395,13 @@ class GoveeCloudClient:
         return {}
 
     async def async_get_devices(self) -> list[CloudDevice]:
+        # Discovery/state/scene reads go through the same limiter as
+        # control writes (M5): they share the account rate budget.
+        await self._limiter.acquire("__discovery__")
         return parse_devices(await self._request("GET", DEVICES_PATH))
 
     async def async_get_state(self, device: CloudDevice) -> tuple[dict[str, Any], bool | None]:
+        await self._limiter.acquire(device.device)
         payload = await self._request(
             "POST",
             STATE_PATH,
@@ -367,6 +425,7 @@ class GoveeCloudClient:
         )
 
     async def async_get_scenes(self, device: CloudDevice) -> list[Capability]:
+        await self._limiter.acquire(device.device)
         payload = await self._request(
             "POST",
             SCENES_PATH,
@@ -399,7 +458,7 @@ async def async_validate_api_key(session: Any, api_key: str) -> list[CloudDevice
     """
     if not api_key or not api_key.strip():
         raise CloudAuthError("API key is empty")
-    return await GoveeCloudClient(session, api_key).async_get_devices()
+    return await GoveeCloudClient(session, api_key.strip()).async_get_devices()
 
 
 def redact(value: Any) -> Any:
@@ -412,3 +471,50 @@ def redact(value: Any) -> Any:
     if isinstance(value, list):
         return [redact(v) for v in value]
     return value
+
+
+# --- manual-entry validation helpers (M11) ----------------------------------
+# Pure helpers for the config flow (slice A owns flow identity/wiring):
+# a manually typed SKU/IP must be validated before it can bind an entry
+# to the wrong device or a non-device address.
+
+_MANUAL_SKU_RE = re.compile(r"^H[0-9A-Z]{3,5}$")
+
+
+def normalize_manual_sku(value: Any) -> str | None:
+    """Canonical manual SKU (``H`` + 3-5 alphanumerics) or None."""
+    if not isinstance(value, str):
+        return None
+    sku = value.strip().upper()
+    return sku if _MANUAL_SKU_RE.fullmatch(sku) else None
+
+
+def validate_manual_ip(value: Any) -> str | None:
+    """Canonical manual LAN IP or None.
+
+    Rejects non-IP text, unspecified/multicast/loopback addresses:
+    none of those can be a LAN device on the user's network.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        addr = ipaddress.ip_address(value.strip())
+    except ValueError:
+        return None
+    if addr.is_unspecified or addr.is_multicast or addr.is_loopback:
+        return None
+    return str(addr)
+
+
+# --- evidenced blockers (not implemented; precise reasons) ------------------
+# Gateway acquisition / H5127 extras / H5129 motion: see
+# sensor_family_protocol.SOURCE_ONLY_BOUNDARIES (gateway entry +
+# GATT capture missing; no H5129 parser in evidence).
+# Fan oscillation: community_ports_protocol.FAN_OSCILLATION_WIRING_REFUSAL.
+# H60B0 music 0x13: payload grammar unestablished (community_ports_protocol).
+TEH_HIPPO_PARITY_BLOCKER = (
+    "teh-hippo profile parity not implemented: upstream const profiles "
+    "for 22 models are generic-only locally; porting scene/music/effect "
+    "profiles needs per-model APK/source trace + hardware proof, not "
+    "catalogue inheritance"
+)

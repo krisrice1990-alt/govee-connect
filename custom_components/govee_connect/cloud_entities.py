@@ -58,7 +58,34 @@ class _CloudEntity(CoordinatorEntity[GoveeCloudCoordinator]):
     @property
     def available(self) -> bool:
         device = self.device
-        return super().available and device is not None and device.online is not False
+        return (
+            super().available
+            and device is not None
+            and device.online is not False
+            and self._live_capability() is not None
+        )
+
+    def _live_capability(self) -> Capability | None:
+        """The capability as currently reported, reconciled (M4).
+
+        Specs are frozen at creation; rediscovery may change or drop
+        a capability.  A dropped/duplicated instance makes the entity
+        unavailable and its control refuse, instead of writing a
+        stale grammar.  The light's instance is powerSwitch.
+        """
+        device = self.device
+        if device is None:
+            return None
+        matches = [c for c in device.capabilities if c.instance == self._instance]
+        return matches[0] if len(matches) == 1 else None
+
+    def _require_live(self) -> Capability:
+        cap = self._live_capability()
+        if cap is None:
+            raise HomeAssistantError(
+                f"Cloud device no longer reports {self._instance}"
+            )
+        return cap
 
     @property
     def _value(self) -> Any:
@@ -83,6 +110,12 @@ class _CloudEntity(CoordinatorEntity[GoveeCloudCoordinator]):
         device = self.device
         if device is None:
             raise HomeAssistantError("Cloud device is no longer available")
+        live = [c for c in device.capabilities if c.instance == capability.instance]
+        if len(live) != 1:
+            raise HomeAssistantError(
+                f"Cloud device no longer reports a single {capability.instance} capability"
+            )
+        capability = live[0]
         # Route through the per-device router even for cloud-only
         # devices: preference enforcement, outcome classification and
         # live diagnostics are the same code path as merged devices.
@@ -181,24 +214,76 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
         device = self.device
         if device is None:
             raise HomeAssistantError("Cloud device is no longer available")
-        if self.is_on is False and (cap := device.capability("powerSwitch")):
-            await self._control(cap, 1)
-        if ATTR_EFFECT in kwargs and self._scene_capability is not None:
-            await self._control(self._scene_capability, self._scene_capability.option_value(kwargs[ATTR_EFFECT]))
-            return
-        if ATTR_RGB_COLOR in kwargs and (cap := device.capability("colorRgb")):
-            await self._control(cap, rgb_tuple_to_int(kwargs[ATTR_RGB_COLOR]))
-        elif ATTR_COLOR_TEMP_KELVIN in kwargs and (cap := device.capability("colorTemperatureK")):
-            await self._control(cap, int(kwargs[ATTR_COLOR_TEMP_KELVIN]))
-        if ATTR_BRIGHTNESS in kwargs and (cap := device.capability("brightness")):
-            await self._control(cap, brightness_ha_to_pct(kwargs[ATTR_BRIGHTNESS]))
-        if not kwargs and self.is_on is not False and (cap := device.capability("powerSwitch")):
-            await self._control(cap, 1)
+        # Validate every requested attribute BEFORE any write (H8):
+        # a missing capability is an error, never silently ignored
+        # after a partial write, and unknown/stale power state still
+        # sends powerSwitch (only a known-on light may skip it).
+        writes: list[tuple[Capability, Any]] = []
+        power = device.capability("powerSwitch")
+        if self.is_on is not True:
+            if power is None:
+                raise HomeAssistantError(
+                    "Cloud light does not report a powerSwitch capability"
+                )
+            writes.append((power, 1))
+        if ATTR_EFFECT in kwargs:
+            if self._scene_capability is None:
+                raise HomeAssistantError(
+                    "Cloud light does not report a scene capability"
+                )
+            try:
+                scene_value = self._scene_capability.option_value(kwargs[ATTR_EFFECT])
+            except ValueError as err:
+                raise HomeAssistantError(str(err)) from err
+            writes.append((self._scene_capability, scene_value))
+        else:
+            if ATTR_RGB_COLOR in kwargs and ATTR_COLOR_TEMP_KELVIN in kwargs:
+                raise HomeAssistantError(
+                    "RGB colour and colour temperature cannot both be set"
+                )
+            if ATTR_RGB_COLOR in kwargs:
+                cap = device.capability("colorRgb")
+                if cap is None:
+                    raise HomeAssistantError(
+                        "Cloud light does not report a colorRgb capability"
+                    )
+                writes.append((cap, rgb_tuple_to_int(kwargs[ATTR_RGB_COLOR])))
+            elif ATTR_COLOR_TEMP_KELVIN in kwargs:
+                cap = device.capability("colorTemperatureK")
+                if cap is None:
+                    raise HomeAssistantError(
+                        "Cloud light does not report a colorTemperatureK capability"
+                    )
+                writes.append((cap, int(kwargs[ATTR_COLOR_TEMP_KELVIN])))
+            if ATTR_BRIGHTNESS in kwargs:
+                cap = device.capability("brightness")
+                if cap is None:
+                    raise HomeAssistantError(
+                        "Cloud light does not report a brightness capability"
+                    )
+                writes.append((cap, brightness_ha_to_pct(kwargs[ATTR_BRIGHTNESS])))
+        if not writes:
+            # Known-on, nothing else requested: still send powerSwitch
+            # rather than fake success with zero writes.
+            if power is None:
+                raise HomeAssistantError(
+                    "Cloud light does not report a powerSwitch capability"
+                )
+            writes.append((power, 1))
+        for cap, value in writes:
+            await self._control(cap, value)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         device = self.device
-        if device and (cap := device.capability("powerSwitch")):
-            await self._control(cap, 0)
+        if device is None:
+            raise HomeAssistantError("Cloud device is no longer available")
+        cap = device.capability("powerSwitch")
+        if cap is None:
+            # Never fake success (H8).
+            raise HomeAssistantError(
+                "Cloud light does not report a powerSwitch capability"
+            )
+        await self._control(cap, 0)
 
 
 class GoveeCloudSwitch(_CloudEntity, SwitchEntity):
@@ -212,10 +297,10 @@ class GoveeCloudSwitch(_CloudEntity, SwitchEntity):
         return bool(value) if isinstance(value, (int, bool)) else None
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self._control(self._capability, 1)
+        await self._control(self._require_live(), 1)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._control(self._capability, 0)
+        await self._control(self._require_live(), 0)
 
 
 class GoveeCloudNumber(_CloudEntity, NumberEntity):
@@ -233,7 +318,7 @@ class GoveeCloudNumber(_CloudEntity, NumberEntity):
         return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._control(self._capability, int(value) if float(value).is_integer() else value)
+        await self._control(self._require_live(), int(value) if float(value).is_integer() else value)
 
 
 class GoveeCloudSelect(_CloudEntity, SelectEntity):
@@ -243,11 +328,18 @@ class GoveeCloudSelect(_CloudEntity, SelectEntity):
         self._attr_options = spec.capability.option_names
 
     @property
+    def options(self) -> list[str]:
+        cap = self._live_capability()
+        return cap.option_names if cap is not None else []
+
+    @property
     def current_option(self) -> str | None:
-        return self._capability.option_name_for_value(state_scalar(self._value))
+        cap = self._live_capability() or self._capability
+        return cap.option_name_for_value(state_scalar(self._value))
 
     async def async_select_option(self, option: str) -> None:
-        await self._control(self._capability, self._capability.option_value(option))
+        cap = self._require_live()
+        await self._control(cap, cap.option_value(option))
 
 
 class GoveeCloudSensor(_CloudEntity, SensorEntity):
@@ -298,6 +390,12 @@ def async_setup_cloud_platform(
     # fallback enabled) get entities without a reload. Devices that yield
     # to a local entry stay registered but become unavailable, because
     # _CloudEntity.available checks coordinator.devices.
-    coordinator.register_new_device_callback(
-        lambda devices: async_add_entities(_entities_for(devices))
-    )
+    def _on_new_devices(devices: list[CloudDevice]) -> None:
+        async_add_entities(_entities_for(devices))
+
+    coordinator.register_new_device_callback(_on_new_devices)
+    # Lifecycle (M7): platform reload must not stack callbacks on the
+    # coordinator; unregister exactly this platform's callback.
+    unregister = getattr(coordinator, "unregister_new_device_callback", None)
+    if unregister is not None and hasattr(entry, "async_on_unload"):
+        entry.async_on_unload(lambda: unregister(_on_new_devices))

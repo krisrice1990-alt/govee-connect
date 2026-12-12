@@ -486,7 +486,15 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         self, callback: Callable[[list[CloudDevice]], None]
     ) -> None:
         """Register a platform callback for devices appearing later."""
-        self._new_device_callbacks.append(callback)
+        if callback not in self._new_device_callbacks:
+            self._new_device_callbacks.append(callback)
+
+    def unregister_new_device_callback(
+        self, callback: Callable[[list[CloudDevice]], None]
+    ) -> None:
+        """Remove a platform callback (M7 lifecycle: no stacking)."""
+        if callback in self._new_device_callbacks:
+            self._new_device_callbacks.remove(callback)
 
     # -- partition -------------------------------------------------------------
     def _partition_key(self, local_entries: list[dict[str, Any]]) -> Any:
@@ -630,6 +638,9 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
 
     def repartition(self) -> None:
         """Re-run merge/local-wins partition (local entry added/removed)."""
+        registry = peek_registry(self.hass)
+        if registry is not None and registry.cloud_coordinator is not self:
+            return  # unloaded/unregistered: do not resurrect routing (M7)
         if self._discovered:
             self._apply_partition()
 
@@ -661,6 +672,8 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 self._apply_partition()
             elif time.monotonic() - self._last_discovery >= DISCOVERY_REFRESH_SECONDS:
                 await self.async_discover()
+            poll_errors: list[Exception] = []
+            polled = 0
             for device in [*self.devices.values(), *self.merged_devices.values()]:
                 if (
                     device.device in self.merged_devices
@@ -675,7 +688,17 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 # response lands; capture the generation now.
                 router = self.router_for(device)
                 causal_generation = router.command_generation
-                values, online = await self.client.async_get_state(device)
+                try:
+                    values, online = await self.client.async_get_state(device)
+                except (CloudAuthError, CloudRateLimitError):
+                    raise  # account-wide: handled below
+                except CloudApiError as err:
+                    # M5 isolation: one device's error must not fail
+                    # every other device's poll or discard their state.
+                    poll_errors.append(err)
+                    _LOGGER.debug("Cloud state poll failed for one device: %s", err)
+                    continue
+                polled += 1
                 if values:
                     for instance, value in values.items():
                         result = router.note_state(
@@ -688,8 +711,15 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                         )
                         if result.accepted_incoming:
                             device.state[instance] = value
+                        self._note_translated_projection(
+                            device, router, instance, value,
+                            observed_at=requested_at,
+                            command_generation=causal_generation,
+                        )
                 if online is not None:
                     device.online = online
+            if poll_errors and polled == 0:
+                raise poll_errors[0]
         except CloudAuthError as err:
             raise ConfigEntryAuthFailed("Govee API key was rejected") from err
         except CloudRateLimitError as err:
@@ -702,8 +732,45 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         self._rate_limit_attempts = 0
         return self.devices
 
+    def _note_translated_projection(
+        self, device, router, instance, value, *, observed_at,
+        command_generation=None, expectation=False,
+    ) -> None:
+        """Project cloud scene/mode values under local names (M2).
+
+        A cloud ``lightScene``/``workMode`` option value is not the
+        local effect/mode name; only a unique option-name mapping is
+        projected as ``effect``/``mode``.  Ambiguous or unknown values
+        project nothing rather than assuming cross-transport
+        equivalence.
+        """
+        target = {"lightScene": "effect", "diyScene": "effect",
+                  "workMode": "mode"}.get(instance)
+        if target is None:
+            return
+        cap = device.capability(instance)
+        if cap is None:
+            return
+        from .cloud_api import state_scalar
+
+        scalar = state_scalar(value)
+        names = [
+            str(o["name"]) for o in cap.options
+            if o.get("value") == scalar and "name" in o
+        ]
+        if len(names) != 1:
+            return
+        router.note_state(
+            target, names[0], observed_at=observed_at, source=Route.CLOUD,
+            confirmed=False, expectation=expectation,
+            command_generation=command_generation,
+        )
+
     # -- control ---------------------------------------------------------------
-    async def async_control(self, device: CloudDevice, capability: Capability, value: Any) -> None:
+    async def async_control(
+        self, device: CloudDevice, capability: Capability, value: Any,
+        *, command_generation: int | None = None,
+    ) -> None:
         if not self.cloud_control_allowed_for(device):
             self.last_command_route = "none"
             preference = self.preference_for(device)
@@ -725,21 +792,43 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             if device.device in self.merged_devices
             else "Automatic: cloud entity is an explicit target"
         )
+        requested_at = time.time()
         try:
             await self.client.async_control(device, capability, value)
         except CloudAuthError as err:
             raise ConfigEntryAuthFailed("Govee API key was rejected") from err
+        router = self.router_for(device)
+        current = router.state.get(capability.instance)
+        if (
+            current is not None
+            and current.confirmed
+            and not current.expectation
+            and current.observed_at >= requested_at
+        ):
+            # M8: a confirmed report that arrived while this request
+            # was in flight is newer truth; the unconfirmed
+            # expectation must not overwrite it.
+            self.async_set_updated_data(self.devices)
+            return
         device.state[capability.instance] = value
         # HTTP success is acceptance by Govee's cloud, not device
         # confirmation: an explicitly unconfirmed expectation (R3),
-        # which a later cloud poll or local report reconciles.
-        self.router_for(device).note_state(
+        # which a later cloud poll or local report reconciles.  The
+        # routed command's generation is reused (M1: no drift from
+        # multi-write commands noting one expectation per write).
+        router.note_state(
             capability.instance,
             value,
             observed_at=time.time(),
             source=Route.CLOUD,
             confirmed=False,
             expectation=True,
+            command_generation=command_generation,
+        )
+        self._note_translated_projection(
+            device, router, capability.instance, value,
+            observed_at=time.time(),
+            command_generation=(command_generation if command_generation is not None else router.command_generation), expectation=True,
         )
         self.async_set_updated_data(self.devices)
 
@@ -967,11 +1056,23 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 if not isinstance(command.effect, str) or not command.effect.strip():
                     return None
                 scene = capability_for("lightScene") or capability_for("workMode")
-                if scene is None or command.effect not in scene.option_names:
+                if scene is None:
+                    return None
+                # M2: cross-transport effect names are not assumed
+                # identical; only an exact match, or a unique
+                # case/whitespace-normalized match, may be sent.
+                def _norm(name: str) -> str:
+                    return " ".join(name.casefold().split())
+
+                matches = [
+                    n for n in scene.option_names
+                    if n == command.effect or _norm(n) == _norm(command.effect)
+                ]
+                if len(matches) != 1:
                     return None
                 if not need(
                     scene.instance,
-                    scene.option_value(command.effect),
+                    scene.option_value(matches[0]),
                     sent_instance=scene.instance,
                 ):
                     return None
@@ -1159,12 +1260,24 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 CommandOutcome.DEFINITELY_NOT_SENT,
                 "Cloud device does not report a capability for this operation",
             )
+        router = self.router_for(device)
+        generation = router.command_generation or None
+        sent_any = False
         for capability, value in writes:
             try:
-                await self.async_control(device, capability, value)
+                await self.async_control(
+                    device, capability, value, command_generation=generation
+                )
+                sent_any = True
             except Exception as err:  # noqa: BLE001 - classified for the router
+                outcome = classify_cloud_exception(err)
+                if sent_any:
+                    # M1: an earlier write was accepted; classifying
+                    # the whole command REJECTED would invite an
+                    # unsafe resend of a partially applied command.
+                    outcome = CommandOutcome.UNCERTAIN
                 raise RouteCommandError(
-                    classify_cloud_exception(err), str(err) or type(err).__name__
+                    outcome, str(err) or type(err).__name__
                 ) from err
         # Govee's cloud accepted the request; the device itself has
         # not acknowledged anything (R3).

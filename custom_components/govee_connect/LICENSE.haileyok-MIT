@@ -28,4 +28,5 @@ community_ports_protocol.py, via virtuald/govee-ble-plugs
 haileyok/govee-h5086-homeassistant.  Other MIT sources ported in
 that module (digital-homesteaders/ha-govee, lasswellt/
 govee-homeassistant, Mezzle/govee-bluetooth model rows) are
-attributed in the module docstring and docs/SOURCE-INVENTORY.md.
+attributed in the root NOTICE, with LICENSE.* files beside
+this one.

@@ -123,7 +123,7 @@ from .plug_protocol import (
     secret_token_from_base64,
     secret_token_to_base64,
 )
-from .routing import DeviceIdentity, PreSendError, Route
+from .routing import CommandOutcome, DeviceIdentity, PreSendError, Route
 from .transport import READ_UUID, WRITE_UUID
 
 _LOGGER = logging.getLogger(__name__)
@@ -171,6 +171,15 @@ class PlugAuthenticationError(PreSendError):
     """
 
 
+class AppliancePreSendError(ValueError, PreSendError):
+    """Validation refusal before any frame is written (M9).
+
+    Typed pre-send marker so the router may safely fall back for
+    unsafe kinds instead of treating a never-sent command as
+    uncertain.  Still a ValueError for existing callers.
+    """
+
+
 class PlugSwitchError(Exception):
     """A plug switch write was rejected or its outcome is uncertain.
 
@@ -179,7 +188,13 @@ class PlugSwitchError(Exception):
     uncertain case the published state is unknown (None), never the
     requested state: the write may or may not have landed, and
     retrying blindly could double-toggle other outlets' expectations.
+    ``outcome`` is the typed routing outcome (M9): a negative ack is
+    REJECTED (device answered, did not apply), never UNCERTAIN.
     """
+
+    def __init__(self, message: str, outcome: CommandOutcome = CommandOutcome.UNCERTAIN) -> None:
+        super().__init__(message)
+        self.outcome = outcome
 
 # Models whose auto mode is the evidenced auto-humidity serializer.
 _AUTO_HUMIDITY_MODELS = frozenset({"H7141", "H7142", "H7160", "H7150"})
@@ -614,10 +629,19 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         async with asyncio.timeout(3):
                             await self._plug_reply.wait()
                     except TimeoutError:
-                        pass
+                        # M6: a poll timeout is not success; stale
+                        # state must not be re-presented as fresh.
+                        raise UpdateFailed(
+                            f"Govee {self.model}: no plug status reply"
+                        ) from None
                     snapshot = self._snapshot()
                     self._reset_disconnect_timer()
                     return snapshot
+                generations_before = (
+                    self.power_report_generation,
+                    self.family_report_generation,
+                )
+                replies = 0
                 self._power_reply.clear()
                 self._capture_report_token("power")
                 await self._write(build_h7172_power_query())
@@ -625,9 +649,9 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     async with asyncio.timeout(3):
                         await self._power_reply.wait()
                 except TimeoutError:
-                    # The APK permits connection even if a status response is delayed;
-                    # retain a prior state rather than inventing one.
                     pass
+                else:
+                    replies += 1
                 if self.model in KETTLE_TEMPERATURE_MODELS:
                     self._temperature_reply.clear()
                     await self._write(build_kettle_temperature_query())
@@ -636,6 +660,8 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                             await self._temperature_reply.wait()
                     except TimeoutError:
                         pass
+                    else:
+                        replies += 1
                 queries = self.family_query_frames()
                 if queries:
                     self._family_reply.clear()
@@ -647,6 +673,17 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                             await self._family_reply.wait()
                     except TimeoutError:
                         pass
+                    else:
+                        replies += 1
+                if replies == 0 and generations_before == (
+                    self.power_report_generation,
+                    self.family_report_generation,
+                ):
+                    # M6: every query timed out -- not a successful
+                    # poll, however good the cached snapshot looks.
+                    raise UpdateFailed(
+                        f"Govee {self.model}: no status reply received"
+                    )
                 snapshot = self._snapshot()
                 self._reset_disconnect_timer()
                 return snapshot
@@ -768,7 +805,8 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self.async_set_updated_data(self._snapshot())
                     raise PlugSwitchError(
                         f"Govee {self.model}: plug rejected the switch "
-                        "command; state was not changed"
+                        "command; state was not changed",
+                        CommandOutcome.REJECTED,
                     )
                 # kind == "state": a readback/heartbeat state frame.
                 readback_states = value
@@ -846,7 +884,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
         if mode == "gear":
             if self.gear is None:
-                raise ValueError(
+                raise AppliancePreSendError(
                     "set the gear level first; current gear is unknown"
                 )
             await self.async_set_gear(self.gear)
@@ -857,7 +895,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 else self.pending_auto_humidity_pct
             )
             if target is None:
-                raise ValueError(
+                raise AppliancePreSendError(
                     "set the target humidity first; no auto target is known"
                 )
             await self.async_set_auto_humidity(target)
@@ -939,7 +977,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._require("constant_temp")
         known = self.constant_temp
         if known is None:
-            raise ValueError(
+            raise AppliancePreSendError(
                 "constant-temperature state is unknown yet; "
                 "wait for a device reply before changing it"
             )
@@ -1031,7 +1069,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         angle = angle if angle is not None else (
             known.angle if known else self.pending_shake_angle)
         if speed is None or angle is None:
-            raise ValueError(
+            raise AppliancePreSendError(
                 "set oscillation speed and angle first; "
                 "current shake settings are unknown"
             )
@@ -1058,7 +1096,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._require("timer")
         known = self.timer_group
         if known is None:
-            raise ValueError(
+            raise AppliancePreSendError(
                 "timer state is unknown yet; refusing to invent a schedule"
             )
         timer = TimerGroup(
@@ -1093,7 +1131,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.delay_start.set_minutes if self.delay_start
                 else self.pending_delay_minutes)
         if minutes is None:
-            raise ValueError(
+            raise AppliancePreSendError(
                 "set the delay minutes first; no delay is known")
         if timestamp is None:
             # The APK passes epoch seconds it computes at send time; the
@@ -1120,7 +1158,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.keep_warm.set_minutes if self.keep_warm
                 else self.pending_keep_warm_minutes)
         if minutes is None:
-            raise ValueError(
+            raise AppliancePreSendError(
                 "set the keep-warm minutes first; no duration is known")
         frame = build_keep_warm_write(
             self.model, is_keep_warm=is_on, set_minutes=minutes)
@@ -1149,10 +1187,13 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if mode is None:
             mode = self.mode_state.mode if self.mode_state else None
             if mode is None:
+                # Pending target only, zero frames.  The number
+                # entity does not claim routed support in this state
+                # (H9), so no sent expectation is recorded.
                 self.async_set_updated_data(self._snapshot())
                 return
         if self.kettle_target_temp_c is None:
-            raise ValueError(
+            raise AppliancePreSendError(
                 "set the target temperature first; no kettle target is known"
             )
         frame = build_kettle_mode_temp_write(

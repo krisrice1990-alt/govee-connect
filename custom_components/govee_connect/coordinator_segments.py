@@ -181,6 +181,10 @@ class _SegmentMixin(_CoordinatorBase):
 
     async def async_set_segment_kelvin(self, packet: bytes, *, requested_kelvin: int) -> None:
         """Confirm settled rendering on the original subscription, without replaying the write."""
+        # Segment-Kelvin is a command write (H4): refuse under
+        # Cloud only before the pre-write segment refresh, and
+        # again at the _async_write_packet boundary below.
+        self._enforce_not_cloud_only("local Bluetooth segment colour temperature")
         profile = self.profile
         static = parse_static_write(packet, self.model, profile=profile)
         if static is None or static.kelvin is None or static.segment_mask is None:
@@ -251,7 +255,8 @@ class _SegmentMixin(_CoordinatorBase):
                     async with asyncio.timeout_at(deadline):
                         try:
                             await self._async_write_packet(
-                                client, packet, arm_expected=True, before_write=guard, cleanup_deadline=deadline
+                                client, packet, arm_expected=True, before_write=guard, cleanup_deadline=deadline,
+                                policy_feature="local Bluetooth segment colour temperature",
                             )
                         except Exception:
                             outcome = "write_failed"
@@ -329,6 +334,7 @@ class _SegmentMixin(_CoordinatorBase):
                     )
 
     async def async_paint_segments(self, groups: list[SegmentColorGroup]) -> None:
+        self._enforce_not_cloud_only("local Bluetooth segment colour")
         async with self.async_mask_transaction():
             await self._async_paint_segments(groups)
 
@@ -384,6 +390,7 @@ class _SegmentMixin(_CoordinatorBase):
                     self.async_set_updated_data(self.data or {})
 
     async def async_set_segment_brightness(self, segments: list[int], brightness: int) -> None:
+        self._enforce_not_cloud_only("local Bluetooth segment brightness")
         async with self.async_mask_transaction():
             await self._async_set_segment_brightness(segments, brightness)
 

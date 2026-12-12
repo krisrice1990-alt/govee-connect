@@ -205,7 +205,10 @@ class _CoordinatorBase(DataUpdateCoordinator[dict[str, Any]]):
             cleanup_deadline: float | None = None,
             packet_validator: Callable[[bytes, ModelProfile], None] = ...,
             on_write: Callable[[], None] | None = None,
+            policy_feature: str | None = None,
         ) -> None: ...
+
+        def _enforce_not_cloud_only(self, feature: str) -> None: ...
 
         def async_mask_transaction(self) -> AbstractAsyncContextManager[None]: ...
 

@@ -26,6 +26,7 @@ from .const import (
     CONF_H6102_APP_FIRMWARE,
     CONF_H6102_APP_HARDWARE,
     CONF_H6102_PACT,
+    CONF_LAN_DEVICE_ID,
     CONF_LAN_IP,
     CONF_LAN_SKU,
     CONF_CONNECTION_PREFERENCE,
@@ -327,29 +328,63 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
     assert entry.unique_id is not None
     if entry.data.get(CONF_TRANSPORT) == TRANSPORT_CLOUD:
         coordinator = GoveeCloudCoordinator(hass, entry)
-        await coordinator.async_discover()
         entry.runtime_data = coordinator
-        await coordinator.async_config_entry_first_refresh()
-        await hass.config_entries.async_forward_entry_setups(entry, CLOUD_PLATFORMS)
-        _routing_register(hass, entry)
+        try:
+            await coordinator.async_discover()
+            await coordinator.async_config_entry_first_refresh()
+            await hass.config_entries.async_forward_entry_setups(entry, CLOUD_PLATFORMS)
+            _routing_register(hass, entry)
+        except Exception:
+            # M7 setup-failure leak: no half-registered cloud route.
+            _routing_unregister(hass, entry)
+            await coordinator.async_shutdown()
+            raise
         return True
     if (lan_ip := entry.data.get(CONF_LAN_IP)) is not None:
         sku = entry.data.get(CONF_LAN_SKU)
         if not isinstance(lan_ip, str) or not isinstance(sku, str):
             return False
-        entry.runtime_data = await GoveeLANCoordinator.async_create(hass, lan_ip, sku, entry.unique_id)
+        def _persist_lan_identity(device_id: str) -> None:
+            # Manual-entry migration (T2): store the fingerprint
+            # the device reported so this entry is verified from
+            # now on.  Unique/entity IDs are untouched.  Re-register
+            # routing under the verified identity so Cloud-only /
+            # merge use the canonical key immediately.
+            if entry.data.get(CONF_LAN_DEVICE_ID) != device_id:
+                hass.config_entries.async_update_entry(
+                    entry,
+                    data={**entry.data, CONF_LAN_DEVICE_ID: device_id},
+                )
+            _routing_register(hass, entry)
+
+        entry.runtime_data = await GoveeLANCoordinator.async_create(
+            hass,
+            lan_ip,
+            sku,
+            entry.unique_id,
+            expected_device_id=entry.data.get(CONF_LAN_DEVICE_ID) or None,
+            on_identity_captured=_persist_lan_identity,
+        )
         await entry.runtime_data.async_setup()
-        await hass.config_entries.async_forward_entry_setups(entry, LAN_PLATFORMS)
+        # Register routing before entities can issue commands, so
+        # the preference guard never sees an unregistered entry
+        # (fail-open window, M7).
         _routing_register(hass, entry)
+        await hass.config_entries.async_forward_entry_setups(entry, LAN_PLATFORMS)
         return True
     raw_model = entry.data.get(CONF_MODEL)
     if isinstance(raw_model, str) and sensor_model_from_ble_name(raw_model) is not None:
         coordinator = GoveePassiveSensorCoordinator(hass, entry.unique_id, raw_model.strip().upper())
-        await coordinator.async_setup()
-        await coordinator.async_config_entry_first_refresh()
         entry.runtime_data = coordinator
-        await hass.config_entries.async_forward_entry_setups(entry, PASSIVE_SENSOR_PLATFORMS)
-        _routing_register(hass, entry)
+        try:
+            await coordinator.async_setup()
+            await coordinator.async_config_entry_first_refresh()
+            await hass.config_entries.async_forward_entry_setups(entry, PASSIVE_SENSOR_PLATFORMS)
+            _routing_register(hass, entry)
+        except Exception:
+            _routing_unregister(hass, entry)
+            await coordinator.async_shutdown()
+            raise
         return True
     if isinstance(raw_model, str) and is_appliance_model(raw_model):
         def _store_plug_token(token_b64: str) -> None:
@@ -364,10 +399,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
             stored_plug_token=entry.data.get("plug_secret_token"),
             on_plug_token=_store_plug_token,
         )
-        await coordinator.async_config_entry_first_refresh()
         entry.runtime_data = coordinator
-        await hass.config_entries.async_forward_entry_setups(entry, APPLIANCE_PLATFORMS)
-        _routing_register(hass, entry)
+        try:
+            await coordinator.async_config_entry_first_refresh()
+            await hass.config_entries.async_forward_entry_setups(entry, APPLIANCE_PLATFORMS)
+            _routing_register(hass, entry)
+        except Exception:
+            _routing_unregister(hass, entry)
+            await coordinator.async_shutdown()
+            raise
         return True
     if await async_guard_dreamview_entry(hass, entry):
         raise ConfigEntryNotReady("Config entry is claimed by a DreamView sync centre")
