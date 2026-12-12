@@ -19,8 +19,8 @@ Research clones live outside staging in
   Fork lists below are therefore **partial**: enumerated where
   stated, otherwise explicitly not enumerated. Do not cite this
   file as a complete fork audit.
-- APK disagreement check: the 7.6.21 evidence zip in
-  `uncle-handoff/` was **not opened/extracted in this pass**
+- APK disagreement check: the supplied 7.6.21 evidence archive was
+  **not opened/extracted in this pass**
   (archive processing was flagged by the runtime execution-risk
   check; nothing from it was run or unpacked). Disagreements are
   settled only against the APK evidence already cited in

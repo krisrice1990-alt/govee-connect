@@ -68,8 +68,8 @@ plug/appliance sections below).
 
 # Govee smart plugs (H508x) — local BLE inventory
 
-Evidence: decompiled Govee Home APK in
-`uncle-handoff/govee-ai-handoff-complete.zip`, read as data only
+Evidence: decompiled Govee Home APK in the supplied handoff archive
+(`govee-ai-handoff-complete.zip`), read as data only
 (nothing run or installed). Primary sources are
 `govee-apk-evidence/targeted/smali2/com/govee/h5080/` (437 files),
 `.../h5086/` (415 files), and the shared base classes in
@@ -309,7 +309,7 @@ layout is an APK serializer layout, and no equivalence is inferred from a
 model name alone — a model only appears under a family when that APK
 package's own `Support`/`ApplicationImp` SKU list names it.
 
-Evidence: `uncle-handoff/govee-ai-handoff-complete.zip`, read as data only
+Evidence: the supplied handoff archive (`govee-ai-handoff-complete.zip`), read as data only
 (decompiled Java text viewed in place; nothing run, installed, or checked
 out; no git in any extracted tree). Paths below are inside the zip under
 `govee-apk-evidence/`: dex5 = `dex5-decompiled/sources/com/govee/…`,
@@ -582,7 +582,7 @@ hardware claim — every layout below is from code evidence and the new
 parsers are offline-tested only.
 
 Evidence handling: the handoff zip
-(`uncle-handoff/govee-ai-handoff-complete.zip`) failed an execution-risk
+(`govee-ai-handoff-complete.zip`) failed an execution-risk
 check, so nothing was extracted to
 `evidence-extract/sensors-lan/`, run, installed, or opened in an editor.
 Its text (decompiled Java/smali, reference projects) was read in memory
@@ -921,7 +921,7 @@ Read: `custom_components/govee_connect/const.py` (catalogue),
 `docs/GOVEE_LAN.md`, `WORLD-RESEARCH.md`.
 
 **Blocker:** the evidence zip
-(`uncle-handoff/govee-ai-handoff-complete.zip`) failed an execution-risk
+(`govee-ai-handoff-complete.zip`) failed an execution-risk
 check in this run, so it was **not extracted or unpacked** and
 `localSkuComponentConfigs.json` / decompiled serializers inside it were
 not read. `evidence-extract/lights-inventory/` was created but left
