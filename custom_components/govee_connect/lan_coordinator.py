@@ -36,6 +36,7 @@ from .routing import (
     RouteCommandError,
     normalize_identifier,
 )
+from .lan_controller_compat import send_raw_message
 from .lan_coordinator_base import GoveeCoordinator
 from .lan_govee_helper import GoveeHelper
 from .lan_protocol import GoveeBLE
@@ -820,7 +821,9 @@ class GoveeLANCoordinator(GoveeCoordinator):
         (one per listening interface) the device was discovered on.
         """
         device = self._require_device()
-        if self.controller is None or not self.controller._transports:  # type: ignore[attr-defined]
+        # Via the compat adapter: govee-local-api 3.3.1 has no
+        # _transports attribute (V066-R1 real-HA bind crash).
+        if not send_raw_message(self.controller, message, device):
             # Missing transport before any send is provably
             # definitely-not-sent (T5), never a silent drop that
             # callers record as sent.
@@ -829,7 +832,6 @@ class GoveeLANCoordinator(GoveeCoordinator):
                 "LAN controller transport is not ready; "
                 f"{message.command} was not sent",
             )
-        self.controller._send_message(message, device)  # type: ignore[attr-defined]
 
     async def _paced(self, send: Callable[[], Awaitable[None] | None]) -> None:
         """Run one device write, at least LAN_COMMAND_SPACING after the last.

@@ -10,16 +10,16 @@ are excluded; device-executed features (e.g. H60B0 onboard mic/music) are in sco
 
 | Bucket | Count | Basis |
 |---|---:|---|
-| APK catalogue SKUs, 7.6.21 assets | 655 | reported (audit addendum); asset lists not in staging, not recounted |
-| APK catalogue SKUs, 7.7.10 | 662 | reported |
-| APK catalogue SKUs, union of accessible versions | 664 | reported |
+| APK catalogue SKUs, 7.6.21 assets | 655 | verified by recount of docs/APK-SCOPE-INVENTORY.csv |
+| APK catalogue SKUs, 7.7.10 | 662 | census recount |
+| APK catalogue SKUs, union of accessible versions | 664 | census rows |
 | Staging names of 7.6.21 SKUs | 573 / 655 | reported; 82 unnamed, mostly R* retail variants — cannot be listed from staging evidence |
 | Known model tokens (named universe) | 577 | 576 SKUs + B5178 alias token |
 | Evidenced-wired live | 153 | explicit light profiles 44 + appliances 57 (simple-power 54 + ice makers 3) + plugs 8 + live passive sensors 44 (registered 46 - parser-only pool 2); includes source-derived, experimental, family-inherited and H5129-unverified-diagnostic rows — see matrix caveats |
 | Catalogue-derived basic lights (live, not supported) | 396 | const.py _LEGACY_GENERIC_RGB_MODELS = portable 64 + Homebridge-default 332; power/brightness/static only, catalogue equivalence, not per-model wire proof |
-| No live local path | 27 | sensor_family_protocol.SENSOR_GAP_MODELS 22 (leak 4, gateways 7, meat probes 5, contact/motion 4, H5210) + pool H5109/H5310 + H5081/H1250/H601F (H5901 is boundary-registered; H1880 excluded: research-only, no supplied-APK membership established, not a required completion item) |
+| No live local path | 27 | sensor_family_protocol.SENSOR_GAP_MODELS 22 (leak 4, gateways 7, meat probes 5, contact/motion 4, H5210) + pool H5109/H5310 + H5081/H1250/H601F/H1880 (H5901 boundary-registered; B5023 excluded from required counts: absent from supplied APK asset census, boundary guard retained) |
 | Hardware-verified | 1 | H613E only (RGB + 5000 K) |
-| Offline tests | 751 methods / 40 files | not hardware proof |
+| Offline tests | 760 methods / 41 files | not hardware proof |
 
 Arithmetic: 153 evidenced-wired + 396 catalogue-basic + 27 no-live-local = 576 known SKUs; + 1 alias token = 577 tokens.
 
@@ -52,10 +52,12 @@ Arithmetic: 153 evidenced-wired + 396 catalogue-basic + 27 no-live-local = 576 k
 
 ## Reconciliation notes (0.6.7)
 
-- No-live-local is 27 by code arithmetic (153 + 396 + 27 = 576 SKUs);
-  older 28/29 figures included H1880 (research-only, no supplied-
-  APK membership established — removed from the required list
-  2026-12-13 per owner coverage boundary) and pre-H619Z counts.
+- No-live-local is 27 by code arithmetic (153 + 396 + 27 = 576 SKUs).
+  APK asset census (docs/APK-SCOPE-INVENTORY.csv, reviewer-supplied
+  2026-12-13) verifies 655/662/664 and H1880 membership in both
+  versions (restored to the required list); B5023 is absent from
+  the census and excluded from required counts (guard retained);
+  H5210 is in 7.7.10 assets (supplementary) and stays in scope.
 - H5089 night-light switch/value + total switch + child lock are wired
   (targeted APK smali trace, cmd 0x1B); night-light colour/RGB and
   wake/sleep schedules remain unwired (pure grammar only).
@@ -642,8 +644,8 @@ Arithmetic: 153 evidenced-wired + 396 catalogue-basic + 27 no-live-local = 576 k
 
 | SKU | Capability | APK version/path evidence | Route | Production wiring | Tests | Blocker |
 |---|---|---|---|---|---|---|
-| B5023 | contact_motion | 433 MHz door contact decoded by rtl_433 protocol 192 alongside H5054; no BLE/cloud path evidenced | none local | sensor_family_protocol.py SOURCE_ONLY_BOUNDARIES/SENSOR_GAP_MODELS (refusal guard) | tests/test_sensor_gap_boundaries.py | missing: SDR/rtl_433 hardware path in this integration (not driven) or a gateway-local layout; capture: already decoded upstream; in-integration path needs a gateway-local capture or an SDR ingest design decision |
 | H1250 | whole-device local control | see docs/SUPPORT.md / EVIDENCE-LEDGER.md / cannot-do handoff | none local; cloud toggles dead, LAN ptReal ignored | refusal guard / boundary registry (no live wiring) | tests/test_sensor_gap_boundaries.py, test_apk_trace_protocol.py, test_cloud_lane.py | zone serializer not evidenced; only evidenced zone path is account/AWS (out of scope); dead toggles suppressed |
+| H1880 | whole-device local control | see docs/SUPPORT.md / EVIDENCE-LEDGER.md / cannot-do handoff | none (Matter/research claim only) | refusal guard / boundary registry (no live wiring) | tests/test_sensor_gap_boundaries.py, test_apk_trace_protocol.py, test_cloud_lane.py | in supplied APK asset census both versions (docs/APK-SCOPE-INVENTORY.csv); no frame/serializer evidence in tree |
 | H5023 | contact_motion | discontinued contact sensor; APK SkuH5023 needBle=false, pairs through H5040 gateway (433 MHz family) | none local | sensor_family_protocol.py SOURCE_ONLY_BOUNDARIES/SENSOR_GAP_MODELS (refusal guard) | tests/test_sensor_gap_boundaries.py | missing: any BLE advertisement (none: needBle=false), gateway entry, and a local sub-device read layout; capture: H5040 gateway-local capture, or rtl_433-style RF decode evidence for this SKU |
 | H5024 | contact_motion | discontinued motion sensor; APK SkuH5024 needBle=false, pairs through H5040 gateway | none local | sensor_family_protocol.py SOURCE_ONLY_BOUNDARIES/SENSOR_GAP_MODELS (refusal guard) | tests/test_sensor_gap_boundaries.py | missing: as H5023; capture: as H5023, on an H5024 |
 | H5026 | contact_motion | discontinued smart motion sensor; catalogue/UI only in 7.6.21, no layout extracted | none local | sensor_family_protocol.py SOURCE_ONLY_BOUNDARIES/SENSOR_GAP_MODELS (refusal guard) | tests/test_sensor_gap_boundaries.py | missing: advertisement layout, gateway dependence and transport; capture: raw advertisement capture idle/motion + pairing flow evidence |
@@ -674,6 +676,7 @@ Arithmetic: 153 evidenced-wired + 396 catalogue-basic + 27 no-live-local = 576 k
 
 | SKU | Capability | APK version/path evidence | Route | Production wiring | Tests | Blocker |
 |---|---|---|---|---|---|---|
+| B5023 | contact_motion | 433 MHz door contact decoded by rtl_433 protocol 192 alongside H5054; no BLE/cloud path evidenced | none local (feature) | sensor_family_protocol.py SOURCE_ONLY_BOUNDARIES (ingest/refusal only) | tests/test_sensor_gap_boundaries.py | missing: SDR/rtl_433 hardware path in this integration (not driven) or a gateway-local layout; capture: already decoded upstream; in-integration path needs a gateway-local capture or an SDR ingest design decision |
 | H5089 | night_light_colour | night-light switch/value traced from targeted smali (33 1B 01 01 <on> / 01 02 <value>, read AA 1B 01) and implemented in plug_protocol; RGB colour layout is not in the extract (lasswellt RGB is account/AWS) | none local (feature) | sensor_family_protocol.py SOURCE_ONLY_BOUNDARIES (ingest/refusal only) | tests/test_sensor_gap_boundaries.py | missing: the night-light RGB colour payload and wake/sleep 0x29/0x28 field semantics; capture: BLE capture of the app colouring the H5089 night light and setting wake/sleep timers: exact write frames + replies, plug firmware version |
 | H5107 | status_warning | 17-byte status frame + 7-byte warning ranges parsed; 7.6.21 Compose4ReadH5107 (h5043 gateway BLE, cmd 0x04 [sno] info, cmd 0x08 [sno, 3/4] warnings) in the sub-device binding flow | none local (feature) | sensor_family_protocol.py SOURCE_ONLY_BOUNDARIES (ingest/refusal only) | tests/test_sensor_gap_boundaries.py | missing: a gateway (H5042/H5043/H5044) config entry/coordinator in this integration, the gateway GATT service/characteristic UUIDs, sno enumeration for bound sub-sensors, and proof the binding-flow read is safe/repeatable as a steady-state poll; capture: BLE capture (HCI snoop or proxy log) of the app reading an H5107 sub-sensor through its gateway outside binding: GATT service/characteristic UUIDs, notification registration, exact request/reply frames, gateway model + firmware |
 | H5127 | presence_extras | occupancy/motion advertisement parsed and wired; status-frame fields parsed from earlier APK evidence (H5127ParseUtils.parseIotStatus4Detail, IoT dispatch); none of those class/field names occur in 7.6.21 text | none local (feature) | sensor_family_protocol.py SOURCE_ONLY_BOUNDARIES (ingest/refusal only) | tests/test_sensor_gap_boundaries.py | missing: any evidenced local transport caller: GATT service/characteristic, request frame or notification registration that elicits the status frames from the sensor itself; capture: BLE capture of the app opening H5127 settings/detail over Bluetooth (not Wi-Fi/IoT): GATT UUIDs, writes, notification frames, firmware version (radar gate is BLE SW >= 1.00.10) |

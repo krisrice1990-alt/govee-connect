@@ -1416,7 +1416,8 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "device reply before changing it")
         frame = build_h7161_custom_write(
             self.model, kind, level=level, minutes=minutes,
-            voice_code=voice_code or 1, voice_volume=voice_volume or 80)
+            voice_code=1 if voice_code is None else voice_code,
+            voice_volume=80 if voice_volume is None else voice_volume)
         state = CustomScheduleState(
             on=level != 0, minutes=minutes,
             leave_seconds=known.leave_seconds if known else None,

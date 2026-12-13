@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.6.7 beta. Devices that
+**Local first, cloud second.** Version 0.6.8 beta. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -41,6 +41,14 @@ is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 > works on real hardware. If you try it, please report your exact
 > model, how it connects (Bluetooth or LAN), and what worked or
 > failed, with debug logs if you can.
+
+Version 0.6.8: reviewer probe fixes. H5058 offline leak battery
+field preserved (was zeroed), H7161 voice volume/code 0 sent as 0
+(was defaulted to 80/1 on the wire), LAN status query survives a
+controller without the private transports API. APK asset census
+shipped as docs/APK-SCOPE-INVENTORY.csv and recounted by the
+coverage generator (655/662/664 verified; H1880 in census both
+versions, B5023 absent and outside required counts).
 
 Version 0.6.7: reconciliation release. Support docs corrected against
 the code (H5089/H60B0 wording in SUPPORT/inventory/ledger now matches

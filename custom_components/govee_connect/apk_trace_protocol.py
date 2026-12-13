@@ -159,8 +159,9 @@ def parse_h5058_report_add_valid_bytes(valid: bytes) -> LeakSubReading:
     [12] mute level, [13] contact bits, [14] soft, [15] hard,
     [16] signed signal.  The APK sets leak time to "now"; that is a
     receive timestamp, not device data, so it is left ``None`` here.
-    Faithful APK quirk: battery is read as ``split[online]`` so an
-    offline report yields battery 0.
+    Battery is the low 7 bits of [10] whether online or offline
+    (smali-verified 2026-12-13 review probe: offline report with
+    battery field 50 yields 50, not 0).
     """
     if len(valid) < 17:
         raise ValueError("H5058 report-add valid bytes need 17 bytes")
@@ -172,7 +173,7 @@ def parse_h5058_report_add_valid_bytes(valid: bytes) -> LeakSubReading:
         device_type=device_type,
         sku=SUB_DEVICE_TYPE_SKUS.get(device_type),
         online=online,
-        battery_percent=(valid[10] & 0x7F) if online else 0,
+        battery_percent=valid[10] & 0x7F,
         is_low_battery=bool(contact and contact["low_battery"]),
         leak_status=valid[11],
         mute_level=valid[12],

@@ -113,8 +113,9 @@ APPLIANCES = sorted(set(SETS["SIMPLE_POWER_APPLIANCE_MODELS"]) | set(SETS["ICE_M
 PLUGS = sorted(SETS["PLUG_MODELS"])
 SENSORS_LIVE = sorted(set(SENSOR.PASSIVE_SENSOR_MODELS) - {"H5109", "H5310"})
 EVIDENCED_WIRED = sorted(set(EXPLICIT) | set(APPLIANCES) | set(PLUGS) | set(SENSORS_LIVE))
-NO_LIVE_LOCAL = sorted(set(SENSOR_FAMILY.SENSOR_GAP_MODELS) | {
-    "H5109", "H5310", "H5901", "H5081", "H1250", "H601F"})  # H1880 excluded: no supplied-APK membership
+NO_LIVE_LOCAL = sorted((set(SENSOR_FAMILY.SENSOR_GAP_MODELS) | {
+    "H5109", "H5310", "H5901", "H5081", "H1250", "H601F", "H1880"})
+    - {"B5023"})  # B5023 absent from APK census
 
 
 class CoverageMatrixCountsTests(unittest.TestCase):
@@ -145,7 +146,7 @@ class CoverageMatrixCountsTests(unittest.TestCase):
 
     def test_no_live_local_exact_list(self):
         self.assertEqual(NO_LIVE_LOCAL, [
-            "B5023", "H1250", "H5023", "H5024", "H5026", "H5040",
+            "H1250", "H1880", "H5023", "H5024", "H5026", "H5040",
             "H5041", "H5042", "H5043", "H5044", "H5054", "H5058", "H5059",
             "H5081", "H5109", "H5151", "H5192", "H5194", "H5196", "H5199",
             "H5210", "H5310", "H5610", "H5830", "H5901", "H601F", "R5044",

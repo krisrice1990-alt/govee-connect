@@ -1,5 +1,5 @@
 {
-  "staging_version": "0.6.7",
+  "staging_version": "0.6.8",
   "apk_catalogue_reported_only": {
     "apk_7_6_21_skus": 655,
     "apk_7_7_10_skus": 662,
@@ -10,7 +10,12 @@
     "apk_7_6_21_named_in_string_literal": 557,
     "apk_7_6_21_named_path_or_string": 570,
     "apk_7_6_21_asset_only": 85,
-    "derivation": "COVERAGE-AUDIT-2026-12-13.md addendum + cannot-do handoff v0.6.6 update + README; APK asset SKU lists are not in staging, so NOT recounted by this script. 655 = union(categories 626, localSkuComponentConfigs 502, sku_ic 651) in 7.6.21-1119 assets; 662 in 7.7.10-1145; 664 union across accessible versions; staging names 573/655, 82 unnamed (mostly R* retail)."
+    "census_verified": {
+      "rows": 664,
+      "apk_7_6_21_skus": 655,
+      "apk_7_7_10_skus": 662
+    },
+    "derivation": "docs/APK-SCOPE-INVENTORY.csv (reviewer asset census 2026-12-13) recounted by this script: 655 SKUs with 7.6.21 assets, 662 with 7.7.10, 664 union rows. Staging names 573/655, 82 unnamed (mostly R* retail) remain reported-only."
   },
   "known_model_tokens": {
     "value": 577,
@@ -87,8 +92,8 @@
   "no_live_local_path": {
     "value": 27,
     "models": [
-      "B5023",
       "H1250",
+      "H1880",
       "H5023",
       "H5024",
       "H5026",
@@ -115,7 +120,7 @@
       "H601F",
       "R5044"
     ],
-    "derivation": "sensor_family_protocol.SENSOR_GAP_MODELS 22 (leak 4, gateways 7, meat probes 5, contact/motion 4, H5210) + pool H5109/H5310 + H5081/H1250/H601F (H5901 is boundary-registered; H1880 excluded: research-only, no supplied-APK membership established, not a required completion item)"
+    "derivation": "sensor_family_protocol.SENSOR_GAP_MODELS 22 (leak 4, gateways 7, meat probes 5, contact/motion 4, H5210) + pool H5109/H5310 + H5081/H1250/H601F/H1880 (H5901 boundary-registered; B5023 excluded from required counts: absent from supplied APK asset census, boundary guard retained)"
   },
   "live_local_path_total": {
     "value": 549,
@@ -180,8 +185,8 @@
     "derivation": "sensor_family_protocol.SOURCE_ONLY_BOUNDARIES (SKU+feature rows, incl. feature-only gaps on otherwise-live SKUs)"
   },
   "tests": {
-    "test_files": 40,
-    "test_methods": 751,
+    "test_files": 41,
+    "test_methods": 760,
     "derivation": "staging tests/test_*.py, `(async )?def test` count at generation time (drifts as tests are added); offline, not hardware proof"
   },
   "arithmetic_check": "153 evidenced-wired + 396 catalogue-basic + 27 no-live-local = 576 known SKUs; + 1 alias token = 577 tokens"

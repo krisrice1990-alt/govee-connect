@@ -1,6 +1,6 @@
 # Govee Connect support matrix
 
-Version 0.6.7 beta. **One model is hardware-verified by this
+Version 0.6.8 beta. **One model is hardware-verified by this
 project: H613E (RGB + 5000 K). Nothing else in this matrix is
 claimed hardware-proven.** "Listed" means the model or category appears in
 upstream catalogues, the Govee app, or protocol research. A row only
@@ -132,7 +132,7 @@ the fallback element loads. Neither is hardware-proven.
 `iot_class` stays `local_polling`: local is the primary transport and
 cloud is optional/second, labelled per device above.
 
-## Support labels (0.6.7)
+## Support labels (0.6.8)
 
 Coverage counts: 577 known model tokens (576 SKUs; B5178 is an
 advertisement alias of H5178); 153 evidenced-wired live models;
@@ -196,9 +196,11 @@ with no live local path; 1 hardware-verified model (H613E).
   ignores LAN ptReal; the only evidenced zone path is the
   account/AWS frame, out of scope. Its dead toggle switches are
   suppressed rather than offered.
-- H1880 (projector): research/Matter claim only, no supplied-APK
-  membership established — outside the required coverage scope
-  (not counted in the matrix totals) unless APK membership is shown.
+- H1880 (projector): in the supplied APK asset census (both
+  7.6.21 and 7.7.10, docs/APK-SCOPE-INVENTORY.csv) but no
+  frame/serializer evidence in tree — unsupported locally.
+  B5023 is absent from that census: outside required scope
+  (discovery guard retained, not counted in matrix totals).
 - teh-hippo richer-profile parity (24 models incl. H6138) is not
   ported: upstream profiles need grammars/fields/catalogues this
   tree lacks (e.g. H6138 = H6181 command/effect + H6139 status,

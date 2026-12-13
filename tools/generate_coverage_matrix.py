@@ -186,7 +186,7 @@ APK_REPORTED = {
 HARDWARE_VERIFIED = ["H613E"]  # RGB + 5000 K; docs/BLE_EVIDENCE.md, EVIDENCE-LEDGER
 ALIAS_TOKENS = {"B5178": "H5178"}  # advertisement-name alias, not a SKU
 
-# No live local path, beyond sensor_family_protocol.SENSOR_GAP_MODELS (21)
+# No live local path, beyond sensor_family_protocol.SENSOR_GAP_MODELS (22)
 # and the parser-only pool pair.  Each entry: route/blocker summary.
 EXTRA_NO_LIVE_LOCAL = {
     "H5109": ("none (gateway-BLE parser/ingest only)", "pool frame parsed; no gateway entry/GATT/steady-state caller"),
@@ -195,6 +195,7 @@ EXTRA_NO_LIVE_LOCAL = {
     "H5081": ("cloud only (listing); no BLE", "no APK BLE package/reference in checked layers; cloud entities only if it reports known grammar"),
     "H1250": ("none local; cloud toggles dead, LAN ptReal ignored", "zone serializer not evidenced; only evidenced zone path is account/AWS (out of scope); dead toggles suppressed"),
     "H601F": ("cloud segmented zones only; no local", "BLE zone serializer not evidenced; main/background wired via cloud caps when both reported (optimistic, no readback)"),
+    "H1880": ("none (Matter/research claim only)", "in supplied APK asset census both versions (docs/APK-SCOPE-INVENTORY.csv); no frame/serializer evidence in tree"),
 }
 
 # teh-hippo richer-profile parity not ported (cannot-do handoff item 1).
@@ -292,7 +293,9 @@ def build(staging: pathlib.Path):
             assert not (buckets[i] & buckets[j]), (i, j, buckets[i] & buckets[j])
 
     sensor_gap = sorted(sensor_family.SENSOR_GAP_MODELS)
-    no_live_local = sorted(set(sensor_gap) | set(EXTRA_NO_LIVE_LOCAL))
+    # B5023: absent from supplied APK asset census -> outside required
+    # scope (boundary guard retained in code, not counted here).
+    no_live_local = sorted((set(sensor_gap) | set(EXTRA_NO_LIVE_LOCAL)) - {"B5023"})
     assert not (set(no_live_local) & set(evidenced_wired))
     assert not (set(no_live_local) & set(catalogue))
 
@@ -305,16 +308,30 @@ def build(staging: pathlib.Path):
         len(re.findall(r"^\s*(?:async )?def test", p.read_text(), re.M))
         for p in (staging / "tests").glob("test_*.py"))
 
+    # APK asset census (reviewer-supplied 2026-12-13): verify denominators.
+    census = staging / "docs" / "APK-SCOPE-INVENTORY.csv"
+    census_counts = None
+    if census.exists():
+        import csv as _csv
+        rows = list(_csv.DictReader(census.open()))
+        census_counts = {
+            "rows": len(rows),
+            "apk_7_6_21_skus": sum(1 for r in rows if r["7.6.21_assets"].strip()),
+            "apk_7_7_10_skus": sum(1 for r in rows if r["7.7.10_assets"].strip()),
+        }
+        assert census_counts == {"rows": 664, "apk_7_6_21_skus": 655,
+                                 "apk_7_7_10_skus": 662}, census_counts
+
     counts = {
         "staging_version": manifest["version"],
         "apk_catalogue_reported_only": {
             **APK_REPORTED,
-            "derivation": "COVERAGE-AUDIT-2026-12-13.md addendum + cannot-do handoff v0.6.6 "
-                          "update + README; APK asset SKU lists are not in staging, so NOT "
-                          "recounted by this script. 655 = union(categories 626, "
-                          "localSkuComponentConfigs 502, sku_ic 651) in 7.6.21-1119 assets; "
-                          "662 in 7.7.10-1145; 664 union across accessible versions; "
-                          "staging names 573/655, 82 unnamed (mostly R* retail).",
+            "census_verified": census_counts,
+            "derivation": "docs/APK-SCOPE-INVENTORY.csv (reviewer asset census "
+                          "2026-12-13) recounted by this script: 655 SKUs with "
+                          "7.6.21 assets, 662 with 7.7.10, 664 union rows. "
+                          "Staging names 573/655, 82 unnamed (mostly R* retail) "
+                          "remain reported-only.",
         },
         "known_model_tokens": {"value": len(known_tokens),
             "derivation": "known SKUs + alias token B5178 (advertisement alias of H5178)"},
@@ -359,7 +376,7 @@ def build(staging: pathlib.Path):
         "no_live_local_path": {"value": len(no_live_local), "models": no_live_local,
             "derivation": f"sensor_family_protocol.SENSOR_GAP_MODELS {len(sensor_gap)} "
                           "(leak 4, gateways 7, meat probes 5, contact/motion 4, H5210) "
-                          "+ pool H5109/H5310 + H5081/H1250/H601F (H5901 is boundary-registered; H1880 excluded: research-only, no supplied-APK membership established, not a required completion item)"},
+                          "+ pool H5109/H5310 + H5081/H1250/H601F/H1880 (H5901 boundary-registered; B5023 excluded from required counts: absent from supplied APK asset census, boundary guard retained)"},
         "live_local_path_total": {"value": len(evidenced_wired) + len(catalogue),
             "derivation": "evidenced-wired-live + catalogue-derived-basic; catalogue rows are "
                           "live in code but NOT counted as supported"},
@@ -582,9 +599,9 @@ def render(counts, sections) -> str:
         "",
         "| Bucket | Count | Basis |",
         "|---|---:|---|",
-        f"| APK catalogue SKUs, 7.6.21 assets | {c['apk_catalogue_reported_only']['apk_7_6_21_skus']} | reported (audit addendum); asset lists not in staging, not recounted |",
-        f"| APK catalogue SKUs, 7.7.10 | {c['apk_catalogue_reported_only']['apk_7_7_10_skus']} | reported |",
-        f"| APK catalogue SKUs, union of accessible versions | {c['apk_catalogue_reported_only']['apk_union_skus']} | reported |",
+        f"| APK catalogue SKUs, 7.6.21 assets | {c['apk_catalogue_reported_only']['apk_7_6_21_skus']} | verified by recount of docs/APK-SCOPE-INVENTORY.csv |",
+        f"| APK catalogue SKUs, 7.7.10 | {c['apk_catalogue_reported_only']['apk_7_7_10_skus']} | census recount |",
+        f"| APK catalogue SKUs, union of accessible versions | {c['apk_catalogue_reported_only']['apk_union_skus']} | census rows |",
         f"| Staging names of 7.6.21 SKUs | {c['apk_catalogue_reported_only']['staging_names_of_7_6_21']} / 655 | reported; {c['apk_catalogue_reported_only']['apk_unnamed_in_staging']} unnamed, mostly R* retail variants — cannot be listed from staging evidence |",
         f"| Known model tokens (named universe) | {c['known_model_tokens']['value']} | {c['known_skus']['value']} SKUs + B5178 alias token |",
         f"| Evidenced-wired live | {c['evidenced_wired_live']['value']} | {c['evidenced_wired_live']['derivation']} |",
@@ -624,10 +641,12 @@ def render(counts, sections) -> str:
         "",
         "## Reconciliation notes (0.6.7)",
         "",
-        "- No-live-local is 27 by code arithmetic (153 + 396 + 27 = 576 SKUs);",
-        "  older 28/29 figures included H1880 (research-only, no supplied-",
-        "  APK membership established — removed from the required list",
-        "  2026-12-13 per owner coverage boundary) and pre-H619Z counts.",
+        "- No-live-local is 27 by code arithmetic (153 + 396 + 27 = 576 SKUs).",
+        "  APK asset census (docs/APK-SCOPE-INVENTORY.csv, reviewer-supplied",
+        "  2026-12-13) verifies 655/662/664 and H1880 membership in both",
+        "  versions (restored to the required list); B5023 is absent from",
+        "  the census and excluded from required counts (guard retained);",
+        "  H5210 is in 7.7.10 assets (supplementary) and stays in scope.",
         "- H5089 night-light switch/value + total switch + child lock are wired",
         "  (targeted APK smali trace, cmd 0x1B); night-light colour/RGB and",
         "  wake/sleep schedules remain unwired (pure grammar only).",

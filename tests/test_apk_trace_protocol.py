@@ -75,13 +75,13 @@ class LeakTest(unittest.TestCase):
         self.assertEqual(reading.hard_version, "3.4")
         self.assertIsNone(reading.low_bat_open)  # type 12: no contact bits
 
-    def test_h5058_report_add_offline_battery_quirk(self) -> None:
+    def test_h5058_report_add_offline_battery_preserved(self) -> None:
         valid = bytes(
             [1, 2, 3, 4, 5, 6, 7, 8, 3, 13, 90, 1, 3, 0x02, 0x10, 0x20, 190]
         )
         reading = apk.parse_h5058_report_add_valid_bytes(valid)
         self.assertFalse(reading.online)
-        self.assertEqual(reading.battery_percent, 0)  # faithful APK quirk
+        self.assertEqual(reading.battery_percent, 90)  # low 7 bits, offline too (smali probe)
         self.assertTrue(reading.mid_leak)
         self.assertEqual(reading.device_identifier, "08:07:06:05:04:03:02:01")
         self.assertEqual(reading.soft_version, "1.0")
