@@ -11,6 +11,12 @@ from .appliance_entity import GoveeApplianceEntity
 from .appliance_entity import GoveePassiveSensorEntity
 from .const import ICE_MAKER_MODELS, KETTLE_TEMPERATURE_MODELS, PLUG_MODELS
 from .coordinator import GoveeBLECoordinator
+from .gateway_coordinator import GoveeGatewayCoordinator
+from .gateway_protocol import (
+    GatewayLeakDescriptor,
+    gateway_leak_descriptors,
+    gateway_leak_value,
+)
 from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
 from .sensor_family_protocol import (
     FAMILY_SENSOR_MODELS,
@@ -52,7 +58,49 @@ async def async_setup_entry(
         async_setup_cloud_platform("sensor", hass, entry, async_add_entities)
         return
     coordinator = entry.runtime_data
-    if isinstance(coordinator, GoveePassiveSensorCoordinator):
+    if isinstance(coordinator, GoveeGatewayCoordinator):
+        # Gateway sub-device entities are created as their readings
+        # actually arrive over the gateway session (H5107 status /
+        # H5109-H5310 pool via the family descriptors, H5058/H5059 /
+        # H5830 leak via the gateway leak descriptors), one per
+        # sub-device/field, never speculatively.  H5901 and unknown
+        # types publish no reading, so they get no entities.
+        added: set[str] = set()
+
+        def add_gateway_entities() -> None:
+            data = coordinator.data
+            if data is None:
+                return
+            new: list[GoveeGatewayFamilySensor | GoveeGatewayLeakSensor] = []
+            for leaf_model, state in sorted(data.family_states.items()):
+                for descriptor in family_entity_descriptors(state):
+                    if descriptor.platform != "sensor":
+                        continue
+                    key = f"{leaf_model}:{descriptor.unique_suffix}"
+                    if key in added:
+                        continue
+                    added.add(key)
+                    new.append(
+                        GoveeGatewayFamilySensor(coordinator, leaf_model, descriptor)
+                    )
+            for sno in sorted(data.leaks):
+                reading = data.leaks[sno]
+                for descriptor in gateway_leak_descriptors(reading):
+                    if descriptor.platform != "sensor":
+                        continue
+                    key = f"leak:{descriptor.unique_suffix}"
+                    if key in added:
+                        continue
+                    added.add(key)
+                    new.append(
+                        GoveeGatewayLeakSensor(coordinator, sno, descriptor)
+                    )
+            if new:
+                async_add_entities(new)
+
+        add_gateway_entities()
+        entry.async_on_unload(coordinator.async_add_listener(add_gateway_entities))
+    elif isinstance(coordinator, GoveePassiveSensorCoordinator):
         if coordinator.model in FAMILY_SENSOR_MODELS:
             # H5107/H5109/H5310/H5127: entities are created as data
             # actually arrives (advertisement slots, ingested exact
@@ -563,5 +611,79 @@ class GoveeFamilySensor(GoveePassiveSensorEntity, SensorEntity):
         data = self.coordinator.data
         return family_state_value(
             data if isinstance(data, FamilySensorState) else None,
+            self.descriptor.value_key,
+        )
+
+
+class GoveeGatewayFamilySensor(GoveePassiveSensorEntity, SensorEntity):
+    """One gateway H5107/H5109/H5310 field, created when its data arrives.
+
+    Reads the leaf model's merged family state from the gateway
+    coordinator; the descriptor/value-key shape is the same one the
+    passive coordinator publishes, so no new value mapping is needed.
+    """
+
+    def __init__(
+        self,
+        coordinator: GoveeGatewayCoordinator,
+        leaf_model: str,
+        descriptor: FamilyEntityDescriptor,
+    ) -> None:
+        super().__init__(coordinator)
+        self.leaf_model = leaf_model
+        self.descriptor = descriptor
+        self._attr_name = f"{leaf_model} {descriptor.name}"
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}"
+            f"_{leaf_model.lower()}_{descriptor.unique_suffix}"
+        )
+        self._attr_device_info = coordinator.device_info
+        if descriptor.device_class in _SENSOR_DEVICE_CLASSES:
+            self._attr_device_class = _SENSOR_DEVICE_CLASSES[descriptor.device_class]
+        if descriptor.unit is not None:
+            self._attr_native_unit_of_measurement = descriptor.unit
+        if descriptor.diagnostic:
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        if descriptor.measurement:
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def native_value(self):
+        return family_state_value(
+            self.coordinator.family_state(self.leaf_model),
+            self.descriptor.value_key,
+        )
+
+
+class GoveeGatewayLeakSensor(GoveePassiveSensorEntity, SensorEntity):
+    """One gateway leak sub-device sensor field (battery/signal/raw)."""
+
+    def __init__(
+        self,
+        coordinator: GoveeGatewayCoordinator,
+        sno: int,
+        descriptor: GatewayLeakDescriptor,
+    ) -> None:
+        super().__init__(coordinator)
+        self._sno = sno
+        self.descriptor = descriptor
+        self._attr_name = descriptor.name
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}_{descriptor.unique_suffix}"
+        )
+        self._attr_device_info = coordinator.device_info
+        if descriptor.device_class in _SENSOR_DEVICE_CLASSES:
+            self._attr_device_class = _SENSOR_DEVICE_CLASSES[descriptor.device_class]
+        if descriptor.unit is not None:
+            self._attr_native_unit_of_measurement = descriptor.unit
+        if descriptor.diagnostic:
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        if descriptor.measurement:
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def native_value(self):
+        return gateway_leak_value(
+            self.coordinator.leak_reading(self._sno),
             self.descriptor.value_key,
         )

@@ -50,6 +50,8 @@ from .const import (
 )
 from .coordinator import GoveeBLECoordinator, clear_availability_log_state
 from .appliance_coordinator import GoveeApplianceCoordinator
+from .gateway_coordinator import GoveeGatewayCoordinator
+from .gateway_protocol import is_gateway_model
 from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
 from .sensor_protocol import sensor_model_from_ble_name
 from .coordinator_dreamview import (
@@ -70,13 +72,14 @@ from .light_services import async_register_light_services
 from .routing import Route, local_identity
 from .unified_routing import get_registry, peek_registry
 
-type GoveeBLEConfigEntry = ConfigEntry[GoveeBLECoordinator | GoveeApplianceCoordinator | GoveePassiveSensorCoordinator | GoveeCloudCoordinator | GoveeLANCoordinator]
+type GoveeBLEConfigEntry = ConfigEntry[GoveeBLECoordinator | GoveeApplianceCoordinator | GoveePassiveSensorCoordinator | GoveeGatewayCoordinator | GoveeCloudCoordinator | GoveeLANCoordinator]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 BLE_PLATFORMS = [Platform.LIGHT, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 LAN_PLATFORMS = [Platform.BINARY_SENSOR, Platform.LIGHT]
 CLOUD_PLATFORMS = [Platform.LIGHT, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 PASSIVE_SENSOR_PLATFORMS = [Platform.BINARY_SENSOR, Platform.EVENT, Platform.SENSOR]
+GATEWAY_PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
 APPLIANCE_PLATFORMS = [Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 _LEGACY_ENTITY_SUFFIXES = {
     "_active_mode",
@@ -394,6 +397,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
             raise
         return True
     raw_model = entry.data.get(CONF_MODEL)
+    if isinstance(raw_model, str) and is_gateway_model(raw_model):
+        # Manual-entry gateway (H5042/H5043/H5044): no advertised-name
+        # discovery is evidenced, so the entry is created by address +
+        # model and validated here by connecting and enumerating.
+        # First refresh raises ConfigEntryNotReady (via UpdateFailed)
+        # when the gateway does not answer, so no partial list or
+        # entity is ever published from a failed enumeration.
+        coordinator = GoveeGatewayCoordinator(hass, entry.unique_id, raw_model.strip().upper())
+        entry.runtime_data = coordinator
+        try:
+            await coordinator.async_config_entry_first_refresh()
+            await hass.config_entries.async_forward_entry_setups(entry, GATEWAY_PLATFORMS)
+            _routing_register(hass, entry)
+        except Exception:
+            _routing_unregister(hass, entry)
+            await coordinator.async_shutdown()
+            raise
+        return True
     if isinstance(raw_model, str) and sensor_model_from_ble_name(raw_model) is not None:
         coordinator = GoveePassiveSensorCoordinator(hass, entry.unique_id, raw_model.strip().upper())
         entry.runtime_data = coordinator
@@ -573,6 +594,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) ->
             await entry.runtime_data.async_shutdown()
             _routing_unregister(hass, entry)
         return unload_ok
+    if isinstance(entry.runtime_data, GoveeGatewayCoordinator):
+        if unload_ok := await hass.config_entries.async_unload_platforms(entry, GATEWAY_PLATFORMS):
+            await entry.runtime_data.async_shutdown()
+            _routing_unregister(hass, entry)
+        return unload_ok
     effect_backend = get_effect_backend(hass)
     if effect_backend is not None:
         await effect_backend.preview.async_unload_device(entry.entry_id)
@@ -600,6 +626,14 @@ async def async_remove_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) ->
             clear_stale_gatt_recovery(hass, entry.unique_id)
         return
     raw_model = entry.data.get(CONF_MODEL)
+    if isinstance(raw_model, str) and is_gateway_model(raw_model):
+        # Gateway entries never register DreamView claims or editor
+        # state; keep their teardown in the gateway boundary.
+        ir.async_delete_issue(hass, DOMAIN, _unsupported_model_issue_id(entry))
+        if entry.unique_id is not None:
+            clear_availability_log_state(hass, entry.unique_id)
+            clear_stale_gatt_recovery(hass, entry.unique_id)
+        return
     if isinstance(raw_model, str) and sensor_model_from_ble_name(raw_model) is not None:
         ir.async_delete_issue(hass, DOMAIN, _unsupported_model_issue_id(entry))
         return

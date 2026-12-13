@@ -51,12 +51,14 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
     ``FamilySensorState``.  H5107 status/warning and H5109/H5310 pool
     frames are elicited in the app only over BLE to a gateway
     (H5042/H5043) during sub-device binding, and H5127 status frames
-    only over IoT in the available evidence; this integration has no
-    gateway entry and no evidenced direct-sensor GATT caller, so those
-    frames enter through the ``ingest_*`` methods below taking the
-    exact frames.  No transport is invented here, nothing uses the
-    cloud, and ``request_live_acquisition`` refuses with the exact
-    missing evidence (sensor_family_protocol.SOURCE_ONLY_BOUNDARIES).
+    only over IoT in the available evidence; the live route for those
+    frames is a manually-added H5042/H5043/H5044 gateway entry
+    (``gateway_coordinator.GoveeGatewayCoordinator``), not this
+    passive entry, so those frames still enter here only through the
+    ``ingest_*`` methods below taking the exact frames.  No transport
+    is invented here, nothing uses the cloud, and
+    ``request_live_acquisition`` refuses with the exact missing
+    evidence (sensor_family_protocol.SOURCE_ONLY_BOUNDARIES).
     """
 
     def __init__(self, hass, address: str, model: str) -> None:

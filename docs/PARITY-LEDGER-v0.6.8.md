@@ -33,11 +33,11 @@ no live acquisition; `unknown` = no exact caller/serializer established.
 
 | Capability | Exact trace | Missing live work |
 |---|---|---|
-| H5058 report-add parser | `ParseUtils4H5058` smali method `e` (battery = low 7 bits of [10], R3 fixed) | Gateway session/auth/reassembly/acquisition; no gateway entry |
-| H5044 leak sub-device mapping | `ParseUtils4H5044SubLeak` Java | Same gateway gap as above |
-| Gateway enumeration | `apk_trace_protocol.py` pure enumeration parsers/builders | Live gateway setup/session/reassembly; sno enumeration reply layout untraced |
-| H5109/H5310 pool frames | `ParseUtils4H5109` / `ParseUtils4H5310`, 17-byte valid-bytes frames | Gateway acquisition/readback, entity freshness |
-| H5901 water timer | Pure valve/status/read builders | Safe local session + valve close/duration/failure proof before any live wiring |
+| H5058 report-add parser | `ParseUtils4H5058` smali method `e` (battery = low 7 bits of [10], R3 fixed) | Live via a manual H5043 gateway entry (`gateway_coordinator.py`); remaining: steady-state poll safety + capture proof |
+| H5044 leak sub-device mapping | `ParseUtils4H5044SubLeak` Java | Live via a manual H5044 gateway entry; remaining: steady-state poll safety + capture proof |
+| Gateway enumeration | `apk_trace_protocol.py` pure enumeration parsers/builders | Live: `gateway_coordinator.py` enumerates via count + 0xAC pair-info reassembly (`gateway_protocol.GatewayPairInfoCollector`). V068-F4 resolved: the sno-enumeration reply layout is now consumed by `parse_gateway_pair_info_records`, not "untraced". Remaining: 0xAC continuation framing not APK-traced beyond the reassembled layout, advertised gateway name unproven (manual entry only), steady-state poll safety unproven — all three recorded as machine-readable records in `gateway_blocked.py` (`GATEWAY_UNPROVEN_ASPECTS`); a second 0xAC request builder exists in the grammar (`Message4ReadMatterSubs`, payload [2]) and is production-unimported, still no continuation framing |
+| H5109/H5310 pool frames | `ParseUtils4H5109` / `ParseUtils4H5310`, 17-byte valid-bytes frames | Live via a manual H5042/H5043/H5044 gateway entry; remaining: entity freshness under real polling + capture proof |
+| H5901 water timer | Pure valve/status/read builders | Gateway entry sends the evidenced AA 04 `[sno]` status read but keeps the reply uninterpreted and creates no entities; valve never operated — the only interpretable field is the sno echo (valid[0]); the traced `H5901IotStatus` layout demonstrably misreads gateway valid bytes (sno at raw[2] vs valid[0]), proven by `h5901_gateway_reply_layout_check` in `gateway_blocked.py`. Safe local session + valve close/duration/failure proof still required before any valve wiring: the six-item fail-safe checklist (`H5901_FAIL_SAFE_PROOF`) is all unproven, and `refuse_h5901_valve_write` always refuses |
 | H5127 presence extras | `H5127ParseUtils.parseIotStatus4Detail` | Live caller/session not wired |
 | H5129 | APK says Outdoor Motion Sensor; climate interpretation unverified | Motion acquisition/classification + capture; do not call it a verified climate sensor |
 | H5089 wake/sleep schedules, night-light colour | Pure wake/sleep layouts | Entity/session wiring, RGB semantics, verification |
@@ -50,9 +50,9 @@ no live acquisition; `unknown` = no exact caller/serializer established.
 | H1880 projector | In APK asset census (both 7.6.21 and 7.7.10) — membership only, no frame/serializer |
 | H5210 thermo mini | 7.7.10 resource-listed only — no local advertisement/GATT parser |
 | H1250 zones | Local zone/caller route unresolved; dead cloud toggles suppressed; only evidenced zone path is account/AWS frame, out of scope |
-| H5054 leak | 433 MHz RF-only leaf (rtl_433 decodes it); no direct BLE path |
-| H5058/H5059/H5830 leak products | Gateway sub-devices; usable acquisition route not established |
-| Gateways H5040/H5041/H5042/H5043/H5044/R5044/H5151 | No entry/discovery/coordinator; discovery identity, session/auth, multi-frame assembly, sub-device identity missing |
+| H5054 leak | 433 MHz RF-only leaf (rtl_433 decodes it); no direct BLE path. Blocked record in `gateway_blocked.py` (`GATEWAY_BLOCKED_RECORDS["H5054"]`): the unblocker is an SDR/rtl_433 ingest design decision, or an H5040 gateway-local capture — no SDR capture was performed in this pass |
+| H5058/H5059/H5830 leak products | Live via a manual H5042/H5043/H5044 gateway entry (`gateway_coordinator.py`); no own entry, advertised gateway name unproven, capture proof still missing |
+| Gateways H5040/H5041/H5042/H5043/H5044/R5044/H5151 | H5042/H5043/H5044 live as manual entries (address + model); H5040/H5041/R5044/H5151 still no entry/discovery/coordinator — no traced sub-device info-read controller for them; discovery identity, session/auth, multi-frame assembly, sub-device identity missing for the blocked four. Each blocked route is now a machine-readable record in `gateway_blocked.py` (`GATEWAY_BLOCKED_RECORDS`, with exact missing evidence + unblocker); R5044's name match to H5044 is recorded there as NOT protocol evidence, no alias registered |
 | Meat probes H5192/H5194/H5196/H5199/H5610 | No BLE advertisement layout in APK/community evidence; account-MQTT decoding elsewhere is not direct BLE |
 | Contact/motion H5023/H5024/H5026 | Gateway leaves (`needBle=false`); exact gateway/RF/local evidence missing |
 | H5081 plug | APK-listed, no BLE package/reference in checked layers; cloud-only listing is not BLE evidence |

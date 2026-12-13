@@ -149,6 +149,12 @@ class PlugCapability:
 # H5081 appears in no targeted APK package; it is listed only as a
 #   cloud switchSingle in homebridge-govee-reference constants.js.
 #   That is not BLE evidence, hence insufficient_evidence.
+#   Worker C (2026-12-13) re-verified the route as AWS-only, not
+#   local: its manual lists only IEEE 802.11 b/g/n 2.4 GHz (no BLE
+#   radio in the specs); homebridge wiki 2026-11-01 rows it LAN red /
+#   AWS green / BLE red; govee2mqtt users report it as legacy
+#   cloud-only. No local route exists in evidence; the row stays
+#   insufficient_evidence and outside PLUG_MODELS.
 MODEL_CAPABILITIES: dict[str, PlugCapability] = {
     "H5080": PlugCapability(
         "H5080", 43, 1, "mask", False, "implementable",
@@ -200,7 +206,9 @@ MODEL_CAPABILITIES: dict[str, PlugCapability] = {
     "H5081": PlugCapability(
         "H5081", None, None, None, False, "insufficient_evidence",
         "no com/govee/h5081 (or h5080/h5086) APK reference; cloud-only "
-        "reference listing is not BLE evidence",
+        "reference listing is not BLE evidence; worker C 2026-12-13: "
+        "route resolved as AWS-only (manual Wi-Fi-only; homebridge "
+        "wiki LAN red / AWS green / BLE red); no local route exists",
     ),
 }
 
@@ -321,6 +329,9 @@ def plug_entity_keys(model: str) -> tuple[str, ...]:
     payload traced from Controller4TotalSwitch.q()) and
     ``night_light`` (cmd 0x1B, Controller4NlSwitch.q()).
     H5086/H5089 expose ``child_lock`` (cmd 0x1F sub 2).
+    H5086 additionally exposes ``indicator`` (cmd 0x16 indicator
+    not-disturb enable; full 6-byte window layout traced from
+    LightController, read ``AA 16``; wired worker-e 2026-12-13).
     """
     cap = _require_implementable(model)
     keys = [f"outlet_{index}" for index in range(cap.outlets or 1)]
@@ -330,6 +341,8 @@ def plug_entity_keys(model: str) -> tuple[str, ...]:
         keys.append("night_light")
     if cap.model in CHILD_LOCK_MODELS:
         keys.append("child_lock")
+    if cap.model == "H5086":
+        keys.append("indicator")
     return tuple(keys)
 
 

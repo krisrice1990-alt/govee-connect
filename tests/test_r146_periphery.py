@@ -547,6 +547,10 @@ class _FakePassiveCoordinator:
     pass
 
 
+class _FakeGatewayCoordinator:
+    pass
+
+
 class R6FailedUnloadTests(unittest.TestCase):
     """Failed unload preserves routing registration, every branch."""
 
@@ -560,9 +564,11 @@ class R6FailedUnloadTests(unittest.TestCase):
             "CLOUD_PLATFORMS": ["cloud"], "LAN_PLATFORMS": ["lan"],
             "APPLIANCE_PLATFORMS": ["appliance"],
             "PASSIVE_SENSOR_PLATFORMS": ["passive"],
+            "GATEWAY_PLATFORMS": ["gateway"],
             "BLE_PLATFORMS": ["ble"],
             "GoveeApplianceCoordinator": _FakeApplianceCoordinator,
             "GoveePassiveSensorCoordinator": _FakePassiveCoordinator,
+            "GoveeGatewayCoordinator": _FakeGatewayCoordinator,
             "get_effect_backend": lambda hass: None,
             "_async_update_editor_panel": _panel,
             "_routing_unregister": lambda hass, entry: unregistered.append(

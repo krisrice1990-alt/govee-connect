@@ -585,6 +585,22 @@ H6072MusicAck = cast(
     Any, import_module("custom_components.govee_connect.generated_protocol.h6072_music_ack").H6072MusicAck
 )
 
+# Pure-Python H6181-family status variants (worker-a, 2026-12-13).
+# There is no generated Kaitai root for these: the adapter parses them
+# through h6181_protocol.parse_status_reply with the variant named here.
+# Grammar names follow hippo's roots ("H6181" is the legacy
+# h6181_status_reply; "H6181-modern" the later-Pact reply); the four
+# wired profiles use H6139, H6159 and H6182-modern.
+H6181_STATUS_VARIANTS = {
+    "H6181": "h6181_legacy",
+    "H6181-modern": "h6181_modern",
+    "H6139": "h6139",
+    "H6159": "h6159",
+    "H6182-legacy": "h6182_legacy",
+    "H6182-modern": "h6182_modern",
+}
+
+
 _STATUS_ROOTS = {
     "H600A": ("h600a_status_reply", H600aStatusReply),
     "H6072": ("h6072_status_reply", H6072StatusReply),

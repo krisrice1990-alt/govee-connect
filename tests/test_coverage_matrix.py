@@ -112,31 +112,41 @@ EXPLICIT = sorted(PROFILES)
 APPLIANCES = sorted(set(SETS["SIMPLE_POWER_APPLIANCE_MODELS"]) | set(SETS["ICE_MAKER_MODELS"]))
 PLUGS = sorted(SETS["PLUG_MODELS"])
 SENSORS_LIVE = sorted(set(SENSOR.PASSIVE_SENSOR_MODELS) - {"H5109", "H5310"})
-EVIDENCED_WIRED = sorted(set(EXPLICIT) | set(APPLIANCES) | set(PLUGS) | set(SENSORS_LIVE))
+# Batch 2 gateway live sets (source of truth: gateway_protocol.py;
+# test_gateway_acquisition_v068.py asserts these literals match it).
+GATEWAY_MODELS = {"H5042", "H5043", "H5044"}
+GATEWAY_MEDIATED_LIVE = {"H5058", "H5059", "H5830", "H5109", "H5310"}
+GATEWAY_LIVE = sorted(GATEWAY_MODELS | GATEWAY_MEDIATED_LIVE)
+EVIDENCED_WIRED = sorted(set(EXPLICIT) | set(APPLIANCES) | set(PLUGS)
+                         | set(SENSORS_LIVE) | set(GATEWAY_LIVE))
+# Gateway-mediated leaves stay in SENSOR_GAP_MODELS (no entry of their
+# own) but are not no-live-local: their live path is a gateway entry.
 NO_LIVE_LOCAL = sorted((set(SENSOR_FAMILY.SENSOR_GAP_MODELS) | {
-    "H5109", "H5310", "H5901", "H5081", "H1250", "H601F", "H1880"})
-    - {"B5023"})  # B5023 absent from APK census
+    "H5901", "H5081", "H1250", "H601F", "H1880"})
+    - set(GATEWAY_LIVE) - {"B5023"})  # B5023 absent from APK census
 
 
 class CoverageMatrixCountsTests(unittest.TestCase):
     def test_headline_counts(self):
-        self.assertEqual(len(EXPLICIT), 44)
+        self.assertEqual(len(EXPLICIT), 62)
         self.assertEqual(collections.Counter(PROFILES.values()),
-                         {"SUPPORTED": 36, "EXPERIMENTAL": 6, "SOURCE_DERIVED": 2})
-        self.assertEqual(len(CATALOGUE), 396)
-        self.assertEqual(len(SETS["_PORTABLE_GENERIC_RGB_MODELS"]), 64)
-        self.assertEqual(len(SETS["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"]), 332)
+                         {"SUPPORTED": 36, "EXPERIMENTAL": 24, "SOURCE_DERIVED": 2})
+        self.assertEqual(len(CATALOGUE), 378)
+        self.assertEqual(len(SETS["_PORTABLE_GENERIC_RGB_MODELS"]), 59)
+        self.assertEqual(len(SETS["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"]), 319)
         self.assertEqual(len(EXPLICIT) + len(CATALOGUE), 440)  # light profiles total
         self.assertEqual(len(APPLIANCES), 57)   # 54 simple-power + 3 ice makers
         self.assertEqual(len(PLUGS), 8)
         self.assertEqual(len(SENSOR.PASSIVE_SENSOR_MODELS), 46)
-        self.assertEqual(len(SENSORS_LIVE), 44)  # minus parser-only pool pair
-        self.assertEqual(len(EVIDENCED_WIRED), 153)
-        self.assertEqual(len(NO_LIVE_LOCAL), 27)
+        self.assertEqual(len(SENSORS_LIVE), 44)  # minus pool pair (gateway-live, not own entry)
+        self.assertEqual(len(GATEWAY_LIVE), 8)  # 3 gateway entries + 5 mediated leaves
+        self.assertEqual(len(EVIDENCED_WIRED), 179)
+        self.assertEqual(len(NO_LIVE_LOCAL), 19)
 
     def test_buckets_disjoint_and_sum_to_known_universe(self):
         buckets = [set(EXPLICIT), set(APPLIANCES), set(PLUGS),
-                   set(SENSORS_LIVE), set(CATALOGUE), set(NO_LIVE_LOCAL)]
+                   set(SENSORS_LIVE), set(GATEWAY_LIVE), set(CATALOGUE),
+                   set(NO_LIVE_LOCAL)]
         for i, a in enumerate(buckets):
             for b in buckets[i + 1:]:
                 self.assertFalse(a & b, a & b)
@@ -147,11 +157,10 @@ class CoverageMatrixCountsTests(unittest.TestCase):
     def test_no_live_local_exact_list(self):
         self.assertEqual(NO_LIVE_LOCAL, [
             "H1250", "H1880", "H5023", "H5024", "H5026", "H5040",
-            "H5041", "H5042", "H5043", "H5044", "H5054", "H5058", "H5059",
-            "H5081", "H5109", "H5151", "H5192", "H5194", "H5196", "H5199",
-            "H5210", "H5310", "H5610", "H5830", "H5901", "H601F", "R5044",
+            "H5041", "H5054", "H5081", "H5151", "H5192", "H5194", "H5196",
+            "H5199", "H5210", "H5610", "H5901", "H601F", "R5044",
         ])
-        self.assertEqual(len(SENSOR_FAMILY.SENSOR_GAP_MODELS), 22)  # incl. H5901 boundary (0.6.7)
+        self.assertEqual(len(SENSOR_FAMILY.SENSOR_GAP_MODELS), 19)  # incl. H5901 boundary (0.6.7); H5042/43/44 left in batch 2
         self.assertEqual(PLUG.MODEL_CAPABILITIES["H5081"].verdict, "insufficient_evidence")
 
     def test_appliance_family_table_matches_const_sets(self):
@@ -171,7 +180,7 @@ class CoverageMatrixCountsTests(unittest.TestCase):
         if not doc.exists():
             self.skipTest("docs/COVERAGE-MATRIX.md not integrated yet")
         text = doc.read_text()
-        for needle in ("655", "662", "664", "153", "396", "27", "H613E",
+        for needle in ("655", "662", "664", "179", "378", "19", "H613E",
                        "catalogue presence is not"):
             self.assertIn(needle.lower(), text.lower(), needle)
         # One row per known SKU in the family tables (feature rows extra).

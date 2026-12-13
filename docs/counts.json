@@ -26,21 +26,21 @@
     "derivation": "evidenced-wired-live + catalogue-derived-basic + no-live-local; named/evidenced universe in staging code + gap registries, NOT the 655-SKU APK denominator"
   },
   "evidenced_wired_live": {
-    "value": 153,
-    "derivation": "explicit light profiles 44 + appliances 57 (simple-power 54 + ice makers 3) + plugs 8 + live passive sensors 44 (registered 46 - parser-only pool 2); includes source-derived, experimental, family-inherited and H5129-unverified-diagnostic rows \u2014 see matrix caveats"
+    "value": 179,
+    "derivation": "explicit light profiles 62 + appliances 57 (simple-power 54 + ice makers 3) + plugs 8 + live passive sensors 44 (registered 46 - parser-only pool 2) + gateway live 8 (gateway entries 3 + gateway-mediated leaves 5); includes source-derived, experimental, family-inherited and H5129-unverified-diagnostic rows \u2014 see matrix caveats"
   },
   "explicit_light_profiles": {
-    "value": 44,
+    "value": 62,
     "derivation": "const.py MODEL_PROFILES non-catalogue rows (AST): 40 literal dict rows + H3001 + H615B + H1232/H1252 ceiling loop",
     "by_support_quality": {
-      "EXPERIMENTAL": 6,
+      "EXPERIMENTAL": 24,
       "SOURCE_DERIVED": 2,
       "SUPPORTED": 36
     }
   },
   "catalogue_derived_basic_lights": {
-    "value": 396,
-    "derivation": "const.py _LEGACY_GENERIC_RGB_MODELS = portable 64 + Homebridge-default 332; power/brightness/static only, catalogue equivalence, not per-model wire proof"
+    "value": 378,
+    "derivation": "const.py _LEGACY_GENERIC_RGB_MODELS = portable 59 + Homebridge-default 319; power/brightness/static only, catalogue equivalence, not per-model wire proof"
   },
   "light_profiles_total": {
     "value": 440,
@@ -87,10 +87,10 @@
   },
   "passive_sensors_live": {
     "value": 44,
-    "derivation": "registered - H5109/H5310 pool parser/ingest-only; includes H5129 unverified diagnostic climate and H5107 advertisement slots"
+    "derivation": "registered - H5109/H5310 (live only via a gateway entry, not their own); includes H5129 unverified diagnostic climate and H5107 advertisement slots"
   },
   "no_live_local_path": {
-    "value": 27,
+    "value": 19,
     "models": [
       "H1250",
       "H1880",
@@ -99,31 +99,23 @@
       "H5026",
       "H5040",
       "H5041",
-      "H5042",
-      "H5043",
-      "H5044",
       "H5054",
-      "H5058",
-      "H5059",
       "H5081",
-      "H5109",
       "H5151",
       "H5192",
       "H5194",
       "H5196",
       "H5199",
       "H5210",
-      "H5310",
       "H5610",
-      "H5830",
       "H5901",
       "H601F",
       "R5044"
     ],
-    "derivation": "sensor_family_protocol.SENSOR_GAP_MODELS 22 (leak 4, gateways 7, meat probes 5, contact/motion 4, H5210) + pool H5109/H5310 + H5081/H1250/H601F/H1880 (H5901 boundary-registered; B5023 excluded from required counts: absent from supplied APK asset census, boundary guard retained)"
+    "derivation": "sensor_family_protocol.SENSOR_GAP_MODELS 19 (leak 4, gateways 4, meat probes 5, contact/motion 4, H5210, H5901) + H5081/H1250/H601F/H1880 (H5901 boundary-registered; B5023 excluded from required counts: absent from supplied APK asset census, boundary guard retained) - gateway-mediated leaves H5058/H5059/H5830 and pool H5109/H5310, live via a gateway entry"
   },
   "live_local_path_total": {
-    "value": 549,
+    "value": 557,
     "derivation": "evidenced-wired-live + catalogue-derived-basic; catalogue rows are live in code but NOT counted as supported"
   },
   "hardware_verified": {
@@ -173,21 +165,24 @@
   },
   "known_richer_not_ported_in_code": {
     "models": [
+      "H1771",
+      "H1AB2",
       "H5161",
-      "H6138",
+      "H607C",
       "H617F",
-      "H618C"
+      "H618C",
+      "H705A"
     ],
     "derivation": "light_family_protocol.KNOWN_RICHER_EVIDENCE_NOT_PORTED"
   },
   "sensor_boundary_rows": {
-    "value": 28,
+    "value": 25,
     "derivation": "sensor_family_protocol.SOURCE_ONLY_BOUNDARIES (SKU+feature rows, incl. feature-only gaps on otherwise-live SKUs)"
   },
   "tests": {
-    "test_files": 41,
-    "test_methods": 760,
+    "test_files": 53,
+    "test_methods": 982,
     "derivation": "staging tests/test_*.py, `(async )?def test` count at generation time (drifts as tests are added); offline, not hardware proof"
   },
-  "arithmetic_check": "153 evidenced-wired + 396 catalogue-basic + 27 no-live-local = 576 known SKUs; + 1 alias token = 577 tokens"
+  "arithmetic_check": "179 evidenced-wired + 378 catalogue-basic + 19 no-live-local = 576 known SKUs; + 1 alias token = 577 tokens"
 }

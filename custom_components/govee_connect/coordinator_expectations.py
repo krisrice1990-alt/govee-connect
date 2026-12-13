@@ -6,6 +6,7 @@ from .community_ports_protocol import is_h60b0_native_frame, parse_h60b0_ct_fram
 from .const import MODE_COMMAND_GRAMMARS, VIDEO_GRAMMARS, ModelProfile, get_profile
 from .coordinator_status import ParsedMode
 from .generated_protocol_adapter import parse_command, parse_video_command, video_parameters_from_detail
+from .h6181_protocol import parse_command as parse_h6181_command
 from .light_commands import parse_static_write
 from .music_protocol import music_slug_for
 from .protocol_h6179 import parse_h6179_command
@@ -41,6 +42,8 @@ def expectations_from_packet(
         return {"color_temp_kelvin": kelvin} if kelvin is not None else {}
     if profile.command_grammar == "H6179":
         return _h6179_expectations(packet, model, static_echoes_color=static_echoes_color, profile=profile)
+    if profile.command_grammar == "H6181":
+        return _h6181_expectations(packet, model, profile=profile)
     video = parse_video_command(packet, model, profile=profile)
     if video is not None:
         detail = video.detail
@@ -218,6 +221,61 @@ def _h6179_expectations(
         ),
     }
     static = parse_static_write(packet, model)
+    if static is not None and static.rgb is not None:
+        expectations["rgb_color"] = static.rgb
+    elif static is not None and static.kelvin is not None:
+        expectations["color_temp_kelvin"] = static.kelvin
+    return expectations
+
+
+def _h6181_expectations(
+    packet: bytes,
+    model: str,
+    *,
+    profile: ModelProfile,
+) -> dict[str, Any]:
+    """Optimistic fields for one H6181-family command frame (worker-a).
+
+    Mirrors _h6179_expectations: the pure-Python command is decoded
+    directly, not through the generic Kaitai-shaped path. Brightness
+    expectations carry the register byte as the percent (hippo sends
+    percent straight through). Colour-mode expectations carry a None
+    detail, matching what parse_color_mode returns for this family.
+    """
+    command = parse_h6181_command(packet)
+    if command is None:
+        return {}
+    if command.opcode == "power":
+        return {"is_on": bool(command.is_on)}
+    if command.opcode == "brightness":
+        return {"brightness_pct": int(command.brightness_register or 0)}
+    if command.mode == "music":
+        code = int(command.music_mode) if command.music_mode is not None else -1
+        slug = music_slug_for(model, code, profile=profile)
+        return {
+            "color_mode": (ParsedMode.MUSIC, None),
+            "music_mode": slug,
+            "music_sensitivity": int(command.music_sensitivity or 0),
+            "music_color": command.music_fixed_colour,
+        }
+    if command.mode == "scene":
+        scene_code = int(command.scene_id or 0)
+        effect = scene_key_for_code(model, scene_code, profile=profile)
+        return {
+            "color_mode": (ParsedMode.SCENE, None),
+            "scene_code": scene_code,
+            "effect": effect,
+            "unknown_scene_code": scene_code if effect is None else None,
+        }
+    if command.mode == "diy":
+        return {
+            "color_mode": (ParsedMode.DIY, int(command.diy_code or 0)),
+            "effect": None,
+        }
+    if command.mode not in {"static_colour", "colour_effect"}:
+        return {}
+    expectations: dict[str, Any] = {"color_mode": (ParsedMode.COLOUR, None)}
+    static = parse_static_write(packet, model, profile=profile)
     if static is not None and static.rgb is not None:
         expectations["rgb_color"] = static.rgb
     elif static is not None and static.kelvin is not None:

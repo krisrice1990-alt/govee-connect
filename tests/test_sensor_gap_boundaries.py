@@ -30,7 +30,9 @@ cloud = _load("cloud_api")
 
 GAP_MODELS = {
     "H5054", "H5058", "H5059", "H5830",  # leak
-    "H5040", "H5041", "H5042", "H5043", "H5044", "R5044", "H5151",  # gateways
+    "H5040", "H5041", "R5044", "H5151",  # gateways still blocked
+    # H5042/H5043/H5044 left the gap set in batch 2: they have a live
+    # gateway entry (gateway_coordinator.py, manual address + model).
     "H5192", "H5194", "H5196", "H5199", "H5610",  # meat
     "H5023", "H5024", "H5026", "B5023",  # contact/motion
     "H5210",
@@ -61,6 +63,12 @@ class GapRegistryTests(unittest.TestCase):
                 family.sensor_gap_model_from_ble_name(f"Govee_{model}_ABCD"),
                 model,
             )
+        # Live gateway models are not gap-refused any more, but their
+        # advertised name is still unproven, so no name-based matcher
+        # claims them either: manual address + model is the only route.
+        for model in ("H5042", "H5043", "H5044"):
+            self.assertIsNone(
+                family.sensor_gap_model_from_ble_name(f"Govee_{model}_ABCD"))
         # Live/ingest models and look-alikes are not refused.
         for name in ("Govee_H5107_ABCD", "H5109_ABCD", "GVH5127_ABCD",
                      "Govee_H5129_ABCD", "Govee_H5055_ABCD", "H50540",

@@ -2057,6 +2057,40 @@ def resolve_heater_auto_variant(model: str, *, goods_type: int | None = None,
     return None
 
 
+# The resolver above speaks the APK gate language ("new"/"old");
+# build_heater_auto_write speaks per-family layout names.  The
+# translation is evidenced only for heater_h7135 (Support.F is an
+# h7135 table); h7132/h7133 gates are SKU+firmware (Support.t) and
+# have no resolver, so they stay None rather than borrowing this map.
+_HEATER_AUTO_BUILDER_VARIANTS: dict[str, dict[str, str]] = {
+    "heater_h7135": {"new": "h7135_new", "old": "legacy"},
+}
+
+
+def heater_auto_builder_variant(
+    model: str, *, goods_type: int | None = None,
+    protocol: float | None = None,
+) -> str | None:
+    """Builder variant for :func:`build_heater_auto_write`, or None.
+
+    Resolves without identity inputs only for the five SKU-list
+    models (H7136/H7137/H7138/H713D/H713E -> "h7135_new"); every
+    other model needs a goodsType/protocol/firmware identity read
+    that is not traced, so it stays unresolved (refuse).
+    """
+    resolved = resolve_heater_auto_variant(
+        model, goods_type=goods_type, protocol=protocol)
+    if resolved is None:
+        return None
+    fam = family_for_model(model)
+    if fam is None:
+        return None
+    table = _HEATER_AUTO_BUILDER_VARIANTS.get(fam.family)
+    if table is None:
+        return None
+    return table.get(resolved)
+
+
 def resolve_h7151_lock_pro(*, constructor_flag: bool | None = None) -> int | None:
     """LockControllerV1 pro depends on an unobserved constructor
     flag (0x33 vs sync 0x3A); unresolved flag refuses."""

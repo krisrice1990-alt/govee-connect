@@ -8,7 +8,7 @@ Pins the evidenced fixes only:
   CT is not claimed.
 - H5107: humidity-calibration flag is bit2 (0x04), long-life
   bit1 (0x02), gateway warning = not bit3 (0x08).
-- Generic lights: 396 catalogue-derived (64+332), 440 total (incl. H619Z explicit);
+- Generic lights: 382 catalogue-derived (61+321), 440 total (incl. H619Z explicit);
   sibling rows H5161/H618C/H617F source-derived; H6138 basic-only
   with richer evidence recorded not ported; H1232/H1252 explicit
   experimental ceiling profiles (2026-12-13).
@@ -176,21 +176,45 @@ class H5107Tests(unittest.TestCase):
 
 
 class GenericLightTests(unittest.TestCase):
-    def test_recount_396_generic_440_total(self):
+    def test_recount_378_generic_440_total(self):
         legacy = _tuple_strings(CONST["_LEGACY_GENERIC_RGB_MODELS"])
         homebridge = _tuple_strings(
             CONST["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"])
-        self.assertEqual(len(legacy), 64)
-        self.assertEqual(len(homebridge), 332)
+        self.assertEqual(len(legacy), 59)
+        self.assertEqual(len(homebridge), 319)
         generic = set(legacy) | set(homebridge)
-        self.assertEqual(len(generic), 396)
+        self.assertEqual(len(generic), 378)
         explicit = [k.value for k in CONST["MODEL_PROFILES"].keys
                     if isinstance(k, ast.Constant)]
         self.assertEqual(len(explicit), 40)  # incl. H619Z
         self.assertFalse(set(explicit) & generic)
-        # + H3001 + H615B specials + H1232/H1252 ceiling profiles.
-        self.assertEqual(len(explicit) + len(generic) + 2 + 2, 440)
-        self.assertIn("H6138", generic)
+        # Explicit profiles assigned after the generic update block
+        # (MODEL_PROFILES["H..."] = ...): H3001 + H615B specials, the
+        # 14 batch-1 teh-hippo ports, and the 4 worker-a H6181-family
+        # ports (H6138/H6139/H6159/H6182, 2026-12-13).
+        tree = ast.parse(CONST_TEXT)
+        subscript = {
+            node.targets[0].slice.value
+            for node in tree.body
+            if isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Subscript)
+            and getattr(node.targets[0].value, "id", "") == "MODEL_PROFILES"
+            and isinstance(node.targets[0].slice, ast.Constant)
+        }
+        self.assertEqual(subscript, {
+            "H3001", "H615B",
+            "H6127", "H61E5", "H7029", "H70C2",
+            "H1A43", "H6020", "H60B2", "H6117", "H612A",
+            "H618A", "H619A", "H605C", "H8604", "H6093",
+            "H6138", "H6139", "H6159", "H6182",
+        })
+        self.assertFalse(subscript & generic)
+        # + H1232/H1252 ceiling profiles.
+        self.assertEqual(
+            len(explicit) + len(generic) + len(subscript) + 2, 440)
+        self.assertIn("H6138", subscript)
+        for model in ("H6138", "H6139", "H6159", "H6182"):
+            self.assertNotIn(model, generic)
         for model in ("H1232", "H1252"):
             self.assertNotIn(model, generic)
 
@@ -222,10 +246,10 @@ class GenericLightTests(unittest.TestCase):
     def test_light_family_counts_and_registry(self):
         rows = {r.family: r.models
                 for r in light_family.FAMILY_VERDICTS}
-        self.assertEqual(rows["ble_legacy_generic_rgb"], 396)
+        self.assertEqual(rows["ble_legacy_generic_rgb"], 378)
         self.assertEqual(
-            rows["ble_scene_music_segment_generic"], 396)
-        for model in ("H6138", "H618C", "H617F", "H5161"):
+            rows["ble_scene_music_segment_generic"], 378)
+        for model in ("H618C", "H617F", "H5161"):
             self.assertIn(
                 model, light_family.KNOWN_RICHER_EVIDENCE_NOT_PORTED)
 

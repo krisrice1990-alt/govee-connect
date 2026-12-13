@@ -6,6 +6,7 @@ from types import MappingProxyType
 from typing import Any, Final, cast
 
 from .const import ModelProfile, get_profile
+from .h6181_protocol import H6181MusicMode
 
 GoveeCommon = cast(
     Any,
@@ -120,6 +121,12 @@ _H6099_PARAMETER_WRITE_CODES: Final[frozenset[int]] = frozenset(int(mode) for mo
 _H7020_MODE_CODES: Final[Mapping[str, int]] = MappingProxyType(
     {mode.name: int(mode) for mode in H7020CommandWrite.MusicMode}
 )
+# H6181 family (worker-a, 2026-12-13): the 0x13 music selector's four
+# modes, teh-hippo/ha-govee-led-ble@7a9b07a h6181_command_write.ksy
+# music_mode enum (dynamic 0, soft 1, bloom 48, radiant 49).
+_H6181_MODE_CODES: Final[Mapping[str, int]] = MappingProxyType(
+    {mode.name: int(mode) for mode in H6181MusicMode}
+)
 
 MUSIC_MODE_CODES_BY_MODEL: Final[Mapping[str, Mapping[str, int]]] = MappingProxyType(
     {
@@ -136,6 +143,7 @@ MUSIC_MODE_CODES_BY_MODEL: Final[Mapping[str, Mapping[str, int]]] = MappingProxy
         "H6199": _H6199_MODE_CODES,
         "H6046": MappingProxyType({mode.name: int(mode) for mode in H6046CommandWrite.MusicMode}),
         "H7020": _H7020_MODE_CODES,
+        "H6181": _H6181_MODE_CODES,
     }
 )
 
@@ -160,6 +168,10 @@ _MUSIC_STYLE_CODES_BY_MODEL: Final[Mapping[str, frozenset[int]]] = MappingProxyT
         "H6199": frozenset({int(H6199CommandWrite.MusicMode.rhythm)}),
         "H6046": frozenset({int(H6046CommandWrite.MusicMode.rhythm)}),
         "H7020": frozenset(),
+        # H6181 selectors carry no style byte: style lives in the A3
+        # companion upload (h6181_music_body), which this repo has no
+        # codec for, so no mode reports style on the selector.
+        "H6181": frozenset(),
     }
 )
 _MUSIC_PARAMETER_WRITE_CODES_BY_MODEL: Final[Mapping[str, frozenset[int]]] = MappingProxyType(
@@ -177,6 +189,9 @@ _MUSIC_PARAMETER_WRITE_CODES_BY_MODEL: Final[Mapping[str, frozenset[int]]] = Map
         "H6199": frozenset(),
         "H6046": frozenset(int(mode) for mode in H6046MusicBody.MusicMode),
         "H7020": frozenset(),
+        # No H6181 parameter-write codec: "h6181_music_body" is not in
+        # COMPANION_MUSIC_LAYOUTS, so H6181 music is selector-only.
+        "H6181": frozenset(),
     }
 )
 

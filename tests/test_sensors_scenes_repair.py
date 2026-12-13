@@ -170,8 +170,9 @@ class BoundaryRegistryTests(unittest.TestCase):
             ("H5054", "water_leak"), ("H5058", "water_leak"),
             ("H5059", "water_leak"), ("H5830", "water_leak"),
             ("H5040", "gateway"), ("H5041", "gateway"),
-            ("H5042", "gateway"), ("H5043", "gateway"),
-            ("H5044", "gateway"), ("R5044", "gateway"),
+            # H5042/H5043/H5044 left the boundary registry in batch 2:
+            # live gateway entry (see gateway_protocol.GATEWAY_MODELS).
+            ("R5044", "gateway"),
             ("H5151", "gateway"),
             ("H5192", "meat_probe"), ("H5194", "meat_probe"),
             ("H5196", "meat_probe"), ("H5199", "meat_probe"),

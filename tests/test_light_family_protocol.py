@@ -36,11 +36,11 @@ class ExactFixtureTests(unittest.TestCase):
         self.assertEqual(rows, [
             ("ble_rich_explicit", V.IMPLEMENTABLE_LOCAL, 23),
             ("ble_basic_explicit", V.IMPLEMENTABLE_LOCAL, 11),
-            ("ble_legacy_generic_rgb", V.IMPLEMENTABLE_LOCAL, 396),
+            ("ble_legacy_generic_rgb", V.IMPLEMENTABLE_LOCAL, 378),
             ("ble_encrypted_h3001", V.IMPLEMENTABLE_LOCAL, 1),
             ("ble_alt_characteristic_h615b", V.IMPLEMENTABLE_LOCAL, 1),
             ("ble_zone_frame_h1250_h601f", V.INSUFFICIENT_EVIDENCE, 2),
-            ("ble_scene_music_segment_generic", V.INSUFFICIENT_EVIDENCE, 396),
+            ("ble_scene_music_segment_generic", V.INSUFFICIENT_EVIDENCE, 378),
             ("ble_native_ct_sentinel_generic", V.INSUFFICIENT_EVIDENCE, None),
             ("lan_whole_light", V.IMPLEMENTABLE_LOCAL, None),
             ("lan_ptreal_segments_scenes", V.IMPLEMENTABLE_LOCAL, None),

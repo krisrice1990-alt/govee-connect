@@ -491,6 +491,8 @@ async def async_setup_entry(
                     entities.append(GoveePlugNightLightSwitch(coordinator))
                 elif key == "child_lock":
                     entities.append(GoveePlugChildLockSwitch(coordinator))
+                elif key == "indicator":
+                    entities.append(GoveePlugIndicatorSwitch(coordinator))
             async_add_entities(entities)
         else:
             from .appliance_control_entities import appliance_switch_entities
@@ -872,6 +874,39 @@ class GoveePlugChildLockSwitch(GoveeApplianceEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.coordinator.async_set_plug_child_lock(False)
+
+
+class GoveePlugIndicatorSwitch(GoveeApplianceEntity, SwitchEntity):
+    """H5086 indicator light (LightController cmd 0x16).
+
+    Write ``33 16 <enable> <startH> <startM> <endH> <endM> <forever>``,
+    read ``AA 16`` (same 6-byte layout).  The switch toggles only the
+    enable bit and preserves the not-disturb window from the last
+    readback; it stays unknown (and a set refuses) until that
+    readback arrives, so no window bytes are ever invented.  H5089
+    is excluded: its indicator serializer is not evidenced.
+    """
+
+    _attr_name = "Indicator light"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: GoveeApplianceCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}_plug_indicator"
+        )
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def is_on(self) -> bool | None:
+        state = (self.coordinator.data or {}).get("plug_indicator_not_disturb")
+        return state.enable if state is not None else None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_plug_indicator_enabled(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_plug_indicator_enabled(False)
 
 
 class GoveeH60B0SubLightSwitch(_ProjectedInstanceMixin, GoveeBLEEntity, SwitchEntity):

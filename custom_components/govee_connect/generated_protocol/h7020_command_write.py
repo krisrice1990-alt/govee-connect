@@ -262,7 +262,15 @@ class H7020CommandWrite(ReadWriteKaitaiStruct):
 
         def _read(self):
             self.count = self._io.read_u1()
-            if not  ((self.count == 1) or (self.count == 2)) :
+            # Batch 1 (v0.6.8): hand-widened from {1, 2} to {1, 2, 8, 16, 23, 24}.
+            # This repo ships no .ksy sources and no Kaitai compiler; the widened
+            # set is the valid set in teh-hippo/ha-govee-led-ble@7a9b07a
+            # tools/ble/kaitai/speculative/h7020_command_write.ksy
+            # (configured_strings_cmd.count valid any-of [1, 2, 8, 16, 23, 24]):
+            # H7020 writes a logical one- or two-string count; H7029 writes the
+            # exact 8, 16, 23 or 24-bulb layout. Regenerating from that .ksy
+            # produces this same validation.
+            if not  ((self.count == 1) or (self.count == 2) or (self.count == 8) or (self.count == 16) or (self.count == 23) or (self.count == 24)) :
                 raise kaitaistruct.ValidationNotAnyOfError(self.count, self._io, u"/types/configured_strings_cmd/seq/0")
             self.unknown_tail = self._io.read_bytes_full()
             self._dirty = False
@@ -281,7 +289,9 @@ class H7020CommandWrite(ReadWriteKaitaiStruct):
 
 
         def _check(self):
-            if not  ((self.count == 1) or (self.count == 2)) :
+            # Batch 1 (v0.6.8): hand-widened to match the _read validation above;
+            # see the hippo h7020_command_write.ksy citation there.
+            if not  ((self.count == 1) or (self.count == 2) or (self.count == 8) or (self.count == 16) or (self.count == 23) or (self.count == 24)) :
                 raise kaitaistruct.ValidationNotAnyOfError(self.count, None, u"/types/configured_strings_cmd/seq/0")
             self._dirty = False
 

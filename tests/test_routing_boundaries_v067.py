@@ -250,9 +250,12 @@ class CloudOnlySecondaryControlTests(unittest.TestCase):
 class GatewayGrammarSeparationTests(unittest.TestCase):
     """Pure grammar vs live acquisition separation for the
     gateway/leak/pool/timer set: traced parsers/builders exist and
-    are tested, but no production module wires them to a live
-    session/entity, and every item carries a registered boundary
-    or refusal naming the missing live dependency."""
+    are tested.  Batch 2 (v0.6.8 queue) wired the *read* grammar to
+    a live gateway session (gateway_protocol.py / gateway_coordinator.py
+    only): the write builders (factory-flag reset, leak volume,
+    H5310 close-warn, H5901 valve) stay unwired by every production
+    module.  Every remaining blocked item carries a registered
+    boundary or refusal naming the missing live dependency."""
 
     def test_apk_trace_grammar_not_wired_live(self):
         import importlib
@@ -265,26 +268,53 @@ class GatewayGrammarSeparationTests(unittest.TestCase):
             "parse_h5901_iot_status", "build_h5901_gateway_status_read",
         ):
             self.assertTrue(callable(getattr(grammar, name)), name)
-        # No production caller: grammar cannot silently become a
-        # live gateway session/valve path.
+        # Live callers (batch 2): only the gateway read path imports
+        # the pure grammar.  No other production module may.
         import re
 
+        importers = {
+            path.name
+            for path in PKG.glob("*.py")
+            if path.name != "apk_trace_protocol.py"
+            and re.search(
+                r"^\s*(from|import)\s+.*apk_trace_protocol",
+                path.read_text(), re.MULTILINE)
+        }
+        self.assertEqual(
+            importers, {"gateway_protocol.py", "gateway_coordinator.py"})
+        # The write builders are never imported by any production
+        # module: no factory reset, volume, close-warn or valve write
+        # can reach a device through this code.  (apk_trace_protocol.py
+        # itself defines them; it is the grammar source, not a caller.)
         for path in PKG.glob("*.py"):
             if path.name == "apk_trace_protocol.py":
                 continue
-            self.assertIsNone(
-                re.search(
-                    r"^\s*(from|import)\s+.*apk_trace_protocol",
-                    path.read_text(), re.MULTILINE),
-                path.name)
+            text = path.read_text()
+            for builder in (
+                "build_gateway_factory_flag_write",
+                "build_leak_volume_frame",
+                "build_h5310_close_warn_frame",
+                "build_h5901_valve_frame",
+            ):
+                self.assertNotIn(builder, text, path.name)
 
     def test_gateway_items_have_registered_live_blockers(self):
         import importlib
 
         family = importlib.import_module("gcu.sensor_family_protocol")
+        gateway = importlib.import_module("gcu.gateway_protocol")
+        # H5042/H5043/H5044 are live gateway models now (batch 2),
+        # not blocked items: they have no ("model", "gateway")
+        # boundary any more, and their remaining gaps live in
+        # gateway_protocol.GATEWAY_REMAINING_GAPS.
+        self.assertEqual(gateway.GATEWAY_MODELS, {"H5042", "H5043", "H5044"})
+        for model in ("H5042", "H5043", "H5044"):
+            self.assertIsNone(family.source_only_boundary(model, "gateway"))
+            self.assertIn(model, gateway.GATEWAY_REMAINING_GAPS)
         for model, feature in (
-            ("H5042", "gateway"), ("H5043", "gateway"),
-            ("H5044", "gateway"), ("H5054", "water_leak"),
+            ("H5040", "gateway"), ("H5041", "gateway"),
+            ("R5044", "gateway"), ("H5151", "gateway"),
+            ("H5054", "water_leak"),
             ("H5058", "water_leak"), ("H5059", "water_leak"),
             ("H5830", "water_leak"), ("H5109", "pool"),
             ("H5310", "pool"), ("H5107", "status_warning"),

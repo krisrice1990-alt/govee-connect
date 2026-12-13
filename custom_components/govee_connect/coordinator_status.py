@@ -18,6 +18,8 @@ from .generated_protocol_adapter import (
     parse_status_result,
     video_parameters_from_detail,
 )
+from .h6181_protocol import H6181ColourMode, H6181Status
+from .music_protocol import music_slug_for
 from .protocol_core import ProtocolParseResult
 from .protocol_h6179 import ParsedH6179Status, parse_h6179_status_result
 from .scenes import scene_key_for_code
@@ -152,6 +154,73 @@ class ParsedColorModeResponse:
 
 def parse_color_mode(generated: Any, model: str, *, profile: ModelProfile | None = None) -> ParsedColorModeResponse:
     profile = profile or get_profile(model)
+    if isinstance(generated, H6181Status):
+        # Pure-Python H6181 colour-mode reply (worker-a, 2026-12-13).
+        # Layouts are h6181_protocol.parse_status_reply's; the raw mode
+        # selector is carried as raw_mode (informational — the
+        # coordinator compares colour-mode expectations with the detail
+        # parse_color_mode returns: None, except DIY which carries the
+        # code, as _h6181_expectations does).
+        if generated.domain != "colour_mode":
+            return ParsedColorModeResponse()
+        mode = generated.colour_mode
+        if mode == int(H6181ColourMode.scene):
+            scene_code = int(generated.scene_id or 0)
+            return ParsedColorModeResponse(
+                mode=ParsedMode.SCENE,
+                effect=scene_key_for_code(model, scene_code, profile=profile),
+                scene_code=scene_code,
+            )
+        if mode == int(H6181ColourMode.diy):
+            return ParsedColorModeResponse(mode=ParsedMode.DIY, diy_code=int(generated.diy_code or 0))
+        if mode == int(H6181ColourMode.legacy_colour):
+            # Mode 0x02 carries a temperature flag, not Kelvin.
+            return ParsedColorModeResponse(
+                mode=ParsedMode.COLOUR, rgb_color=generated.rgb, raw_mode=mode
+            )
+        if mode == int(H6181ColourMode.static_colour):
+            if generated.kelvin:
+                # Hippo static_readback_kelvin_suppresses_rgb: a
+                # nonzero Kelvin suppresses the RGB companion.
+                return ParsedColorModeResponse(
+                    mode=ParsedMode.COLOUR,
+                    color_temp_kelvin=int(generated.kelvin),
+                    raw_mode=mode,
+                )
+            return ParsedColorModeResponse(
+                mode=ParsedMode.COLOUR, rgb_color=generated.rgb, raw_mode=mode
+            )
+        if mode == int(H6181ColourMode.legacy_music):
+            # Mode 0x03 carries no mode selector: music is active but
+            # the mode is unknown, so music_mode stays None. The
+            # coordinator records that as music off — a known readback
+            # limitation (hippo music_readback_ambiguous, no repo field).
+            return ParsedColorModeResponse(
+                mode=ParsedMode.MUSIC,
+                music_sensitivity=generated.music_sensitivity,
+                music_color=generated.music_fixed_colour,
+            )
+        if mode in (int(H6181ColourMode.music), int(H6181ColourMode.modern_music)):
+            code = (
+                int(generated.music_mode)
+                if generated.music_mode is not None
+                else -1
+            )
+            slug = music_slug_for(model, code, profile=profile)
+            if slug not in (profile.readback_music_modes or profile.music_modes):
+                raise ValueError("music selector is unsupported for model")
+            # 0x13 modern music carries a stored palette colour and an
+            # observed style byte, neither interpreted as a fixed colour
+            # or calm flag (no value table in the .ksy).
+            return ParsedColorModeResponse(
+                mode=ParsedMode.MUSIC,
+                music_mode=slug,
+                music_sensitivity=generated.music_sensitivity,
+                music_color=generated.music_fixed_colour
+                if mode == int(H6181ColourMode.music)
+                else None,
+            )
+        return ParsedColorModeResponse()
     if profile.status_grammar == "H6179":
         if not isinstance(generated, ParsedH6179Status) or generated.domain != "mode":
             return ParsedColorModeResponse()

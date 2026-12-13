@@ -42,10 +42,22 @@ class SceneSpeed:
     default_index: int
     pages: tuple[ScenePage, ...] = ()
     layer_speeds: tuple[tuple[int, ...], ...] = ()
+    # Projector scenes (H6093, hippo projector_speeds): each row is one
+    # speed option, a tuple of (parameter, values) pairs, e.g.
+    # (("aurora", (1, 40, 55)), ("stars", (50, 50))). No repo consumer
+    # applies them yet (the H6093 projector effect codec is unported);
+    # the field only preserves the catalogue data and bounds speed_index.
+    projector_speeds: tuple[tuple[tuple[str, tuple[int, ...]], ...], ...] = ()
 
     @property
     def option_count(self) -> int:
-        if self.layer_speeds:
+        if self.projector_speeds:
+            if self.pages or self.layer_speeds:
+                raise ValueError("Scene Speed cannot combine projector and page/layer options")
+            if any(not row for row in self.projector_speeds):
+                raise ValueError("Scene Speed projector rows contain no options")
+            count = len(self.projector_speeds)
+        elif self.layer_speeds:
             if self.pages:
                 raise ValueError("Scene Speed cannot combine page and per-layer options")
             counts = {len(row) for row in self.layer_speeds}
@@ -113,6 +125,16 @@ def _load_speed(data: dict[str, Any] | None) -> SceneSpeed | None:
         default_index=int(data["default_index"]),
         pages=pages,
         layer_speeds=tuple(tuple(int(value) for value in row) for row in data.get("layer_speeds", [])),
+        projector_speeds=tuple(
+            tuple(
+                tuple(
+                    (str(name), tuple(int(value) for value in values))
+                    for name, values in sorted(option.items())
+                )
+                for option in row
+            )
+            for row in data.get("projector_speeds", [])
+        ),
     )
     _ = speed.option_count
     return speed

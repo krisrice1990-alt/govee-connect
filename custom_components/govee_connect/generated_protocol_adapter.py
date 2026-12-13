@@ -11,6 +11,7 @@ from kaitaistruct import KaitaiStream, KaitaiStructError
 
 from .community_ports_protocol import is_ceiling_native_frame, is_h60b0_native_frame
 from .const import WHOLE_BULB_GRAMMARS, ModelProfile, ReadDomain, get_profile
+from . import h6181_protocol
 from .music_protocol import music_slug_for
 from .music_semantics import music_variant
 from .protocol_core import (
@@ -22,6 +23,7 @@ from .protocol_core import (
     _MUSIC_WRITE_ROOTS,
     _STATUS_QUERY_ROOTS,
     _STATUS_ROOTS,
+    H6181_STATUS_VARIANTS,
     CommandWrite,
     DiyType03,
     DiyType04,
@@ -93,12 +95,50 @@ from .transport import (
 )
 
 
+def _parse_h6181_status(frame: bytes, grammar: str) -> ProtocolParseResult:
+    """Parse one H6181-family AA status reply through the pure-Python module."""
+    if len(frame) != 20:
+        return ProtocolParseResult(None, "h6181_protocol", ProtocolParseRejection.INVALID_LENGTH)
+    if xor_checksum(frame[:-1]) != frame[-1]:
+        return ProtocolParseResult(None, "h6181_protocol", ProtocolParseRejection.INVALID_CHECKSUM)
+    parsed = h6181_protocol.parse_status_reply(frame, H6181_STATUS_VARIANTS[grammar])
+    if parsed is None:
+        return ProtocolParseResult(None, "h6181_protocol", ProtocolParseRejection.SCHEMA_REJECTED)
+    return ProtocolParseResult(parsed, "h6181_protocol", None)
+
+
+def _parse_h6181_command(frame: bytes) -> ProtocolParseResult:
+    """Parse one H6181-family 0x33 command frame through the pure-Python module."""
+    if len(frame) != 20:
+        return ProtocolParseResult(None, "h6181_protocol", ProtocolParseRejection.INVALID_LENGTH)
+    if xor_checksum(frame[:-1]) != frame[-1]:
+        return ProtocolParseResult(None, "h6181_protocol", ProtocolParseRejection.INVALID_CHECKSUM)
+    parsed = h6181_protocol.parse_command(frame)
+    if parsed is None:
+        return ProtocolParseResult(None, "h6181_protocol", ProtocolParseRejection.SCHEMA_REJECTED)
+    return ProtocolParseResult(parsed, "h6181_protocol", None)
+
+
+def _parse_h6181_ack(frame: bytes) -> ProtocolParseResult:
+    """Parse one H6181-family acknowledgement through the pure-Python module."""
+    if len(frame) != 20:
+        return ProtocolParseResult(None, "h6181_protocol", ProtocolParseRejection.INVALID_LENGTH)
+    if xor_checksum(frame[:-1]) != frame[-1]:
+        return ProtocolParseResult(None, "h6181_protocol", ProtocolParseRejection.INVALID_CHECKSUM)
+    parsed = h6181_protocol.parse_ack(frame)
+    if parsed is None:
+        return ProtocolParseResult(None, "h6181_protocol", ProtocolParseRejection.SCHEMA_REJECTED)
+    return ProtocolParseResult(parsed, "h6181_protocol", None)
+
+
 def parse_status_result(
     frame: bytes, model: str = "H617A", *, profile: ModelProfile | None = None
 ) -> ProtocolParseResult:
     from .low_blue_light import parse_setting
 
     profile = profile or get_profile(model)
+    if profile.status_grammar in H6181_STATUS_VARIANTS:
+        return _parse_h6181_status(frame, profile.status_grammar)
     setting = parse_setting(frame, profile)
     if setting.parsed is not None:
         return setting
@@ -139,6 +179,8 @@ def parse_command_result(
             if getattr(music.parsed.selector.mode_id, "name", None) is None:
                 return ProtocolParseResult(None, music.parser, ProtocolParseRejection.SEMANTIC_REJECTED)
             return music
+    if effective_profile.command_grammar == "H6181":
+        return _parse_h6181_command(frame)
     result = _parse_xor_frame(frame, effective_profile.command_grammar, _COMMAND_ROOTS)
     if result.parsed is not None and (
         _has_unknown_discriminator(result.parsed, result.parser or "")
@@ -169,6 +211,8 @@ def parse_command_ack_result(frame: bytes, model: str, *, profile: ModelProfile 
         music = _parse_xor_frame(frame, profile.music_grammar, _H6076_ACK_ROOTS)
         if music.parsed is not None:
             return music
+    if (profile.command_ack_grammar or profile.command_grammar) == "H6181":
+        return _parse_h6181_ack(frame)
     return _parse_xor_frame(frame, profile.command_ack_grammar or profile.command_grammar, _COMMAND_ACK_ROOTS)
 
 
@@ -263,6 +307,78 @@ def boolean_control_is_authorized(control: str, profile: ModelProfile) -> bool:
     )
 
 
+_H6181_QUERY_DOMAINS = {
+    h6181_protocol.H6181StatusDomain.power: ReadDomain.POWER,
+    h6181_protocol.H6181StatusDomain.brightness: ReadDomain.BRIGHTNESS,
+    h6181_protocol.H6181StatusDomain.colour_mode: ReadDomain.COLOUR_MODE,
+    h6181_protocol.H6181StatusDomain.firmware: ReadDomain.FIRMWARE,
+    h6181_protocol.H6181StatusDomain.hardware: ReadDomain.HARDWARE,
+}
+
+
+def _require_h6181_packet(frame: bytes, profile: ModelProfile) -> None:
+    """Validate one H6181-family packet against the profile's operations.
+
+    0x33 command frames decode through ``h6181_protocol.parse_command``
+    and must name an operation the profile authorizes; AA status queries
+    are accepted only for domains the profile can read. A3/A1/A4 upload
+    frames are refused: this repo has no H6181 effect or music companion
+    codec, so no upload is authorized for these profiles.
+    """
+    if len(frame) != 20 or xor_checksum(frame[:-1]) != frame[-1]:
+        raise ValueError("Invalid H6181 packet length or checksum")
+    if frame[0] == 0xAA:
+        try:
+            domain = h6181_protocol.H6181StatusDomain(frame[1])
+        except ValueError:
+            raise ValueError("Unknown H6181 status query domain") from None
+        read_domain = _H6181_QUERY_DOMAINS.get(domain)
+        if read_domain is not None and (
+            profile.command_operations is None or profile.can_read(read_domain)
+        ):
+            return
+        raise ValueError(f"{profile.name} does not support H6181 status domain {domain.name}")
+    command = h6181_protocol.parse_command(frame)
+    if command is None:
+        raise ValueError(f"{profile.name} does not support this operation")
+    if command.opcode in {"power", "brightness"}:
+        operation = command.opcode
+    else:
+        operation = {
+            "static_colour": "static",
+            "colour_effect": "static",
+            "scene": "scene",
+            "diy": "diy",
+            "music": "music",
+        }[command.mode or ""]
+    if profile.command_operations is not None and operation not in profile.command_operations:
+        raise ValueError(f"{profile.name} does not support {operation}")
+    if command.mode in {"static_colour", "colour_effect"}:
+        if not profile.supports_rgb:
+            raise ValueError(f"{profile.name} does not support RGB colour")
+        # Kelvin 0 means "RGB, no Kelvin" and skips the range check.
+        if command.mode == "static_colour" and command.kelvin:
+            if not profile.supports_color_temperature:
+                raise ValueError(f"{profile.name} does not support colour temperature")
+            if not profile.min_color_temp_kelvin <= command.kelvin <= profile.max_color_temp_kelvin:
+                raise ValueError("static Kelvin outside profile range")
+    if command.mode == "scene" and profile.scene_codes is not None:
+        if command.scene_id not in profile.scene_codes:
+            raise ValueError("scene selector is outside the confirmed revision")
+    if command.mode == "music":
+        code = int(command.music_mode) if command.music_mode is not None else -1
+        slug = music_slug_for(
+            profile.command_grammar or "", code, profile=profile
+        )
+        if slug not in profile.music_modes:
+            raise ValueError("music mode selector is outside profile capabilities")
+        variant = music_variant(profile, code)
+        if command.music_has_fixed_colour and (
+            not profile.supports_music_color or (variant is not None and not variant.supports_fixed_colour)
+        ):
+            raise ValueError("fixed music colour is outside profile capabilities")
+
+
 def require_profile_packet(frame: bytes, profile: ModelProfile) -> None:
     """Revalidate operation capabilities and geometry at each physical attempt."""
     from .light_commands import parse_static_write
@@ -330,6 +446,9 @@ def require_profile_packet(frame: bytes, profile: ModelProfile) -> None:
             raise ValueError("Invalid native effect frame") from error
         if native_frame.index == 0 and native_frame.body.subtype != H60a6EffectFrame.Subtype.native_effect:
             raise ValueError("Native effect subtype is outside profile capabilities")
+        return
+    if profile.command_grammar == "H6181":
+        _require_h6181_packet(frame, profile)
         return
     if profile.music_grammar in _MUSIC_WRITE_ROOTS:
         music = _parse_xor_frame(frame, profile.music_grammar, _MUSIC_WRITE_ROOTS).parsed
@@ -594,6 +713,19 @@ def _build_status_query(
     segment_group: int | None = None,
     colour_mode_selector: int = 0,
 ) -> bytes:
+    if grammar == "H6181":
+        # Pure-Python H6181 queries: AA <domain> + selector body + XOR.
+        # Colour-mode queries carry the profile's selector (1 for the
+        # wired family); hardware queries carry selector 3; every other
+        # domain is an all-zero body (h6181_protocol defaults).
+        try:
+            h6181_domain = h6181_protocol.H6181StatusDomain[domain]
+        except KeyError:
+            raise ValueError(f"H6181 has no status-query domain {domain!r}") from None
+        if display_setting is not None or segment_group is not None:
+            raise ValueError("H6181 has no display-setting or segment status query")
+        selector = colour_mode_selector if domain == "colour_mode" else None
+        return h6181_protocol.build_status_query(h6181_domain, selector=selector)
     if grammar not in _STATUS_QUERY_ROOTS:
         raise ValueError(f"{grammar} has no generated status-query grammar")
     root_type = _STATUS_QUERY_ROOTS[grammar][1]
@@ -1239,6 +1371,9 @@ def build_h617a_diy_multi_body(
 
 
 def build_power(on: bool, model: str = "H617A", *, profile: ModelProfile | None = None) -> bytes:
+    profile = profile or get_profile(model)
+    if profile.command_grammar == "H6181":
+        return h6181_protocol.build_power(on)
     root_type, power_type, _ = _command_types(model, profile)
     root = root_type()
     root.header = b"\x33"
@@ -1256,6 +1391,15 @@ def build_power(on: bool, model: str = "H617A", *, profile: ModelProfile | None 
 
 
 def build_brightness(percent: int, model: str = "H617A", *, profile: ModelProfile | None = None) -> bytes:
+    profile = profile or get_profile(model)
+    if profile.command_grammar == "H6181":
+        # The byte is the revision's raw register, NOT a percent scale:
+        # hippo sets no brightness_wire_range on any H6181-family
+        # profile, so the HA percent passes straight through as the
+        # register byte (h6181_command_write.ksy doc). No scaling is
+        # applied here; H6182's Telink 20..254 register is not encoded
+        # because no wired profile evidences that range.
+        return h6181_protocol.build_brightness_register(max(0, min(100, percent)))
     root_type, _, brightness_type = _command_types(model, profile)
     root = root_type()
     root.header = b"\x33"
@@ -1377,6 +1521,25 @@ def _build_whole_bulb_static_colour(
     return _serialize_xor(root)
 
 
+def _build_h6181_static_colour(
+    mask: int, direct: tuple[int, int, int], kelvin: int, profile: ModelProfile
+) -> bytes:
+    """H6181 whole-device static colour (mode 0x0D, no segment mask on the wire).
+
+    Same companion rule as hippo's _build_whole_bulb_static_colour and
+    this repo's H600A path: the companion is the shared 100 K Kelvin
+    table RGB for a CT write and (0, 0, 0) for an RGB write, so Kelvin
+    must lie on the 100 K grid.
+    """
+    if mask != profile.whole_device_mask or not mask:
+        raise ValueError("H6181 supports whole-device colour only")
+    if kelvin and not profile.min_color_temp_kelvin <= kelvin <= profile.max_color_temp_kelvin:
+        raise ValueError("H6181 Kelvin outside profile range")
+    if kelvin and kelvin not in _TABLE_KELVIN_RGB:
+        raise ValueError("H6181 Kelvin must use the 100 K grid")
+    return h6181_protocol.build_static_colour(direct, kelvin, table_kelvin_rgb(kelvin))
+
+
 def build_segment_colour(
     mask: int,
     red: int,
@@ -1390,6 +1553,8 @@ def build_segment_colour(
     resolved = profile.command_grammar
     if resolved == "H6072-legacy":
         return _build_h6072_legacy_colour(mask, (red, green, blue), 0, (0, 0, 0))
+    if resolved == "H6181":
+        return _build_h6181_static_colour(mask, (red, green, blue), 0, profile)
     if resolved in WHOLE_BULB_GRAMMARS:
         return _build_whole_bulb_static_colour(mask, (red, green, blue), 0, profile)
     if resolved == "H6179":
@@ -1445,6 +1610,8 @@ def build_colour_temperature(
     resolved = profile.command_grammar
     if resolved == "H6072-legacy":
         return _build_h6072_legacy_colour(mask, profile.kelvin_direct_rgb, value, preview)
+    if resolved == "H6181":
+        return _build_h6181_static_colour(mask, (255, 255, 255), kelvin, profile)
     if resolved in WHOLE_BULB_GRAMMARS:
         return _build_whole_bulb_static_colour(mask, (255, 255, 255), kelvin, profile)
     if resolved == "H6179":
@@ -1555,6 +1722,10 @@ def build_scene_activation(
         return build_h6179_scene(scene_code)
     if grammar == "H6199":
         return build_h6199_scene(scene_code, music_code)
+    if grammar == "H6181":
+        if music_code or scene_type:
+            raise ValueError("H6181 scene selector has no music-code or scene-type field")
+        return h6181_protocol.build_scene(scene_code)
     if grammar in WHOLE_BULB_GRAMMARS | {"H6046", "H6099"}:
         if music_code or scene_type:
             raise ValueError(f"{grammar} scene selector has no music-code or scene-type field")
@@ -1609,6 +1780,8 @@ def build_diy_activation(diy_code: int, model: str, *, profile: ModelProfile | N
     grammar = (profile or get_profile(model)).command_grammar
     if grammar in {"H6072", "H6072-legacy", "H617A", "H7020"}:
         return build_h617a_diy_activation(diy_code, root_type=_COMMAND_ROOTS[grammar][1])
+    if grammar == "H6181":
+        return h6181_protocol.build_diy(diy_code)
     if grammar in WHOLE_BULB_GRAMMARS | {"H6046"}:
         root_type = _COMMAND_ROOTS[grammar][1]
         root = root_type()
@@ -2020,6 +2193,13 @@ def build_music_mode(
         root.body = mode
         return _serialize_xor(root)
 
+    if resolved == "H6181":
+        # The 0x13 selector carries no style byte: style lives in the
+        # A3 companion upload (h6181_music_body), which this repo has
+        # no codec for, so calm is refused here rather than dropped.
+        if calm:
+            raise ValueError("H6181 music selectors carry no style byte")
+        return h6181_protocol.build_music(mode_id, sensitivity, fixed_colour=colour)
     if resolved != "H617A":
         raise ValueError(f"{model} has no generated music grammar")
     root = CommandWrite()

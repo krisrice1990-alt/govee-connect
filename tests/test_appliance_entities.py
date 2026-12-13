@@ -241,7 +241,7 @@ class CreationTests(unittest.TestCase):
             "H7105": (["gear", "auto", "sleep", "natural"],
                       ["Gear", "Oscillation Speed", "Oscillation Angle"],
                       ["Oscillation"], []),
-            "H7121": (None, ["Gear"], ["Child Lock"], ["Filter"]),
+            "H7121": (None, ["Gear"], ["Child Lock", "Indicator Light"], ["Filter"]),
             "H7122": (["gear", "auto", "sleep"],
                       ["Gear", "Timer Hour", "Timer Minute"],
                       ["Child Lock", "Timer"], ["Air Quality", "Filter"]),

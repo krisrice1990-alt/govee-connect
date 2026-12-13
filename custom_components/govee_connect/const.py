@@ -17,6 +17,15 @@ from .legacy_family_protocol import (
 )
 from .music_semantics import (
     H1A42_MUSIC_VARIANTS,
+    H6117_MUSIC_VARIANTS,
+    H6127_MUSIC_VARIANTS,
+    H6139_MUSIC_VARIANTS,
+    H6159_MUSIC_VARIANTS,
+    H617F_MUSIC_VARIANTS,
+    H6182_MUSIC_VARIANTS,
+    H618A_MUSIC_VARIANTS,
+    H619A_MUSIC_VARIANTS,
+    H61E5_MUSIC_VARIANTS,
     H61F5_MUSIC_VARIANTS,
     H66A0_MUSIC_VARIANTS,
     H617A_MUSIC_VARIANTS,
@@ -118,6 +127,185 @@ APPLIANCE_MODELS = ICE_MAKER_MODELS | SIMPLE_POWER_APPLIANCE_MODELS | PLUG_MODEL
 CONF_LAN_IP = "lan_ip"
 CONF_LAN_DEVICE_ID = "lan_device_id"
 CONF_LAN_SKU = "lan_sku"
+
+# ── Batch 4 (v0.6.8 implementation queue): LAN-routed SKUs ───────────────
+# SKUs whose local route is the generic govee-local-api LAN path: the
+# runtime source of truth is the dependency table itself
+# (``lan_coordinator`` reads ``GOVEE_LIGHT_CAPABILITIES`` directly, so
+# no per-SKU code is needed here).  This block is the batch-4 record of
+# which queue SKUs resolve through that path, and the test oracle for
+# their declared capabilities -- not a second capability table.
+#
+# Evidence: Galorhallen/govee-local-api, develop @ 18aa5338fe3a
+# (2026-12-04), SUPPORTED_DEVICES.md (auto-generated from
+# ``GOVEE_LIGHT_CAPABILITIES``), read 2026-12-13.  Each entry is
+# ``(features bitmask, segment_count, (min_kelvin, max_kelvin))`` with
+# the bitmask in ``lan_capabilities.LanLightFeature`` /
+# ``govee_local_api.GoveeLightFeatures`` terms: RGB 0x01, colour
+# temperature 0x02, brightness 0x04, segment control 0x08, scenes 0x10.
+# All ten rows carry RGB + colour temperature + brightness + scenes;
+# H60B3 and R1630 additionally carry segment control (3 and 4 segments).
+# Segment counts are the dependency's declared counts; H1250 is
+# deliberately NOT listed even though the same table rows it with 17
+# segments: this tree's evidence is that H1250 ignores ptReal over LAN
+# and its main panel sits outside the cloud segment range
+# (``cloud_api.SEGMENTED_ZONE_MODELS`` comment, homebridge-govee
+# #1333), so a dependency table row alone does not settle device
+# acceptance -- H1250 stays blocked (see tests/test_exact_routes_v068.py).
+# Real command/device acceptance for all ten rows is still
+# hardware-unverified; the route is evidenced, the device is not proven.
+BATCH4_LAN_ROUTED_SKUS: dict[str, tuple[int, int, tuple[int, int]]] = {
+    "H1310": (0x17, 0, (2000, 9000)),
+    "H618G": (0x17, 0, (2000, 9000)),
+    "H61D4": (0x17, 0, (2000, 9000)),
+    "H7030": (0x17, 0, (2000, 9000)),
+    "H60B3": (0x1F, 3, (2000, 9000)),
+    "H6861": (0x17, 0, (2000, 9000)),
+    "H6871": (0x17, 0, (2000, 9000)),
+    "R1630": (0x1F, 4, (2000, 9000)),
+    "R6871": (0x17, 0, (2000, 9000)),
+    "R707A": (0x17, 0, (2000, 9000)),
+}
+
+# ── Worker D (v0.6.8 implementation queue): omitted SKUs, still blocked ───
+# The remaining OMITTED_FROM_UPSTREAM_KNOWN_SET SKUs after Batch 4's
+# LAN-routed ten.  COUNT CORRECTION: the queue's omitted set has 89
+# rows, but only SEVEN of Batch 4's ten LAN SKUs are in it (H1310,
+# H618G, H61D4, H7030, R1630, R6871, R707A).  H60B3, H6861 and H6871
+# are QUALIFY_BASIC_GRAMMAR rows in the queue CSV, not omitted rows,
+# so Batch 4's "89 - 10 = 79" was short by three: the true remaining
+# set is 82 SKUs, listed here.  (Batch 4's own triage table lists the
+# same 82 blocked rows under a "79" heading.)
+#
+# Triage result 2026-12-13 (Worker D): 0 of the 82 newly wired.  Every
+# SKU was checked in order against (1) the supplied APK evidence --
+# all 82 are asset-listing only in docs/APK-SCOPE-INVENTORY.csv
+# ("APK membership only; not protocol/live-support/hardware proof")
+# with lan_dependency_features null in the coverage-details JSON, and
+# no caller/serializer/session exists anywhere in this tree;
+# (2) the supplied teh-hippo snapshot (inputs/hippo-7a9b07a const.py
+# and README) -- 0 of 82 appear; (3) community code in this tree --
+# no mention outside the APK inventory, the coverage rows and Batch 4's
+# report/tests; (4) the govee-local-api LAN dependency table at the
+# pinned commit (Galorhallen/govee-local-api, develop @ 18aa5338fe3a,
+# SUPPORTED_DEVICES.md, 290 models, re-read in full 2026-12-13) --
+# 0 of 82 appear; its only R-prefix rows are R1630, R6871 and R707A,
+# already recorded by Batch 4.  No light grammar was assigned on
+# name/catalogue similarity and no radio/protocol was inferred from a
+# product name.  Nothing here is hardware-proven.
+#
+# Two leads stay leads, not wiring (see tests/test_omitted_triage_v068.py
+# and worker-d-REPORT.md):
+# * R16D0 -- Brady-Woods/govee-ble-local 1.8.0 (MIT) PyPI docs place it
+#   on a pact-gated BK-firmware row grouped with H6076/H8076, admitted
+#   by default at pact (2,1) only; the row's support tier and grammar
+#   were not retrieved (spec/devices.yaml itself was not fetchable in
+#   this session), so no alias to this tree's H6076 profile is
+#   registered.
+# * H1162 family -- the same 1.8.0 docs confirm rows exist for "the
+#   H1162 family" among the rows whose held link the library does not
+#   follow.  H1162 itself is a Music Sync Box (Govee's product page:
+#   Bluetooth group control of up to 7 other Govee lights, 22 music
+#   modes, battery-powered) -- a controller accessory, not a light, so
+#   there is no light grammar to wire for it.  H1161/H1163/H1167/H1168
+#   have no such lead and stay asset-only blocked.
+# No Matter-only verdict was evidenced for any of the 82 (the Matter
+# models named on the Govee Matter page read 2026-12-13 -- B5083,
+# H6006, H6076/H6076A, H61F5, H60A1, H705E -- do not overlap this set).
+WORKERD_OMITTED_STILL_BLOCKED: frozenset[str] = frozenset({
+    "B7080", "B7081", "B7082",
+    "H1141", "H1161", "H1162", "H1163", "H1167", "H1168", "H1370",
+    "H14B1", "H3010", "H3011", "H3012", "H3013", "H3270", "H3700",
+    "H3810", "H5001", "H5010", "H5020", "H5186", "H6101", "H6103",
+    "H611B", "H611Z", "H6123", "H613G", "H6149", "H6164", "H617G",
+    "H6192", "H6197", "H61A4", "H6250", "H6611", "H6660", "H6820",
+    "H7005", "H7006", "H7007", "H7008", "H7014", "H7085", "H70C6",
+    "H70C8", "H7100", "H717C", "H7180", "H7184", "H7205", "H7212",
+    "H7214", "H7316", "H8102", "H8120", "H8121", "H8122", "H8131",
+    "H8150", "R1250", "R1310", "R1401", "R14A1", "R14B1", "R14C0",
+    "R14C1", "R14C2", "R1501", "R16D0", "R1741", "R1810", "R2A80",
+    "R2A81", "R3A51", "R60B3", "R617G", "R618D", "R6842", "R6861",
+    "R707B", "R707C",
+})
+# Leads recorded, not wired: SKU -> what is known and what is missing.
+WORKERD_OMITTED_LEADS: dict[str, str] = {
+    "R16D0": "Brady-Woods govee-ble-local 1.8.0 PyPI docs: pact-gated "
+    "BK-firmware row grouped with H6076/H8076, admitted by default at "
+    "pact (2,1) only. Missing: devices.yaml row (support tier, "
+    "grammar). No alias to H6076 registered.",
+    "H1162": "Brady-Woods govee-ble-local 1.8.0 PyPI docs: rows exist "
+    "for 'the H1162 family' (held link not followed; read on every "
+    "poll). H1162 is a Music Sync Box accessory per Govee's product "
+    "page (Bluetooth group control of up to 7 other lights, 22 music "
+    "modes) -- no light grammar to wire.",
+}
+
+# ── Worker C (2026-12-13): resolved routes for blocked SKUs ─────────────
+# Route taxonomy for queue SKUs whose transport is now pinned by an
+# exact community/manual source, but which gain NO capability here:
+# a resolved route is not a wired capability.  No SKU below gets a
+# profile, an entity, or a transport in this tree, and no alias is
+# registered on any of these rows.  Each entry is ``(route, provenance)``:
+#
+#   "aws_iot_ptreal_pull" -- the device answers read requests over the
+#       account AWS IoT ptReal channel only; it never volunteers a
+#       reading, so there is no local BLE advertisement route.  This
+#       tree has no AWS IoT account transport (ptReal here is
+#       LAN-only), so implementation stays blocked on that transport
+#       plus the upstream read-packet builders.
+#   "ble_advertisement" -- readings are decoded from the device's
+#       Bluetooth signal (passive); the exact byte layout is still to
+#       be retrieved, so no parser is wired.
+#   "matter_only" -- the only local route is Matter (HA's Matter
+#       integration, not this one); no LAN API and no BLE control
+#       protocol exist for the SKU.
+#   "aws_only" -- cloud-only device; no local route exists at all.
+#   "ble_bk_pact_lead" -- a BLE row exists upstream but its grammar
+#       is still unread, so this is a lead, not a route: no alias.
+#
+# Evidence (all read 2026-12-13; full per-SKU detail in
+# worker-c-REPORT.md):
+#   H5192/H5194: lasswellt/govee-homeassistant v2026.9.2 release +
+#       commit 4730b8f (issues #174/#185/#197, real hardware).
+#   H5610: homebridge-plugins/homebridge-govee issue #1425, beta
+#       11.41.1-beta.17.
+#   H601F: H601F manual "Matter Guide"; Hubitat Govee Integration V2;
+#       Galorhallen/govee-local-api issue #182 (open request).
+#   H5081: H5081 manual (Wi-Fi-only specs); homebridge-govee wiki
+#       Supported Devices 2026-11-01.
+#   R16D0: Brady-Woods/govee-ble-local 1.8.0 PyPI README (pact-gated
+#       BK-firmware row with H6076/H8076, admitted at pact (2,1)).
+#       The row's grammar/support tier is still unread (see report),
+#       so R16D0 stays unaliased.
+#   H1162 is deliberately NOT listed: no H1162 string appears in the
+#       PyPI 1.8.0 README text, so the batch-4 "Brady-Woods H1162
+#       family row" lead is unverified, not a route.
+WORKER_C_RESOLVED_ROUTES_20261213: dict[str, tuple[str, str]] = {
+    "H5192": (
+        "aws_iot_ptreal_pull",
+        "lasswellt v2026.9.2 #174/#185, docs/govee-protocol-reference.md §6.8; 2 probes",
+    ),
+    "H5194": (
+        "aws_iot_ptreal_pull",
+        "lasswellt 4730b8f, issue #197; same transport/registers/checksum as H5192; 4 probes",
+    ),
+    "H5610": (
+        "ble_advertisement",
+        "homebridge-govee #1425, 11.41.1-beta.17; per-probe temp + base battery from BLE signal",
+    ),
+    "H601F": (
+        "matter_only",
+        "H601F manual Matter Guide; Hubitat: no LAN API, just Matter; govee-local-api #182 open",
+    ),
+    "H5081": (
+        "aws_only",
+        "H5081 manual Wi-Fi-only; homebridge wiki LAN red / AWS green / BLE red",
+    ),
+    "R16D0": (
+        "ble_bk_pact_lead",
+        "Brady-Woods govee-ble-local 1.8.0 README: BK-firmware row with H6076/H8076, pact (2,1); grammar unread, no alias",
+    ),
+}
 CONF_TYPE_BLE = "BLE"
 CONF_TYPE_LAN = "LAN"
 CONF_TRANSPORT = "transport"
@@ -1732,6 +1920,11 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         music_requires_upload_ack=False,
         support_quality=SupportQuality.SUPPORTED,
         effect_grammar="H617A",
+        # teh-hippo/ha-govee-led-ble@7a9b07a (MIT) H617E, batch 1:
+        # physical IC count 30 and gradual static readback; the
+        # SUPPORTED basis and music upload flags are unchanged.
+        physical_ic_count=30,
+        static_readback_gradual=True,
         music_modes=(
             "energetic",
             "rhythm",
@@ -1846,6 +2039,13 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         effect_grammar="H617A",
         physical_ic_count=45,
         scene_catalogue_sku="H617F",
+        # teh-hippo/ha-govee-led-ble@7a9b07a (MIT) H617F, batch 1:
+        # hippo-evidenced music variants, gradual static readback and
+        # advanced scene carrier. support_quality stays SOURCE_DERIVED:
+        # hippo alone does not upgrade the sibling-inherited basis.
+        music_variants=H617F_MUSIC_VARIANTS,
+        static_readback_gradual=True,
+        advanced_scene_carrier=(29884, 41599),
     ),
     "H6076": _H6076_MUSIC_PROFILE,
     "H6072": _H6072_PROFILE,
@@ -2240,10 +2440,10 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
 # segment, effect, colour-temperature or state-readback semantics for them.
 _LEGACY_GENERIC_RGB_MODELS = (
     "H6009", "H6010", "H601A", "H601B", "H6047", "H604A", "H604B",
-    "H6054", "H6056", "H6057", "H6059", "H605C", "H6061", "H6062", "H6065",
-    "H6066", "H6067", "H6078", "H6088", "H610A", "H610B", "H6135", "H6137", "H6138", "H6139",
-    "H6143", "H6144", "H615E", "H6171", "H6173", "H618A", "H618E", "H6196",
-    "H619A", "H619C", "H619E", "H61A0", "H61A1", "H61A2", "H61A5", "H61A8",
+    "H6054", "H6056", "H6057", "H6059", "H6061", "H6062", "H6065",
+    "H6066", "H6067", "H6078", "H6088", "H610A", "H610B", "H6135", "H6137",
+    "H6143", "H6144", "H615E", "H6171", "H6173", "H618E", "H6196",
+    "H619C", "H619E", "H61A0", "H61A1", "H61A2", "H61A5", "H61A8",
     "H61B2", "H61C3", "H61C5", "H61E0", "H61E1", "H6602", "H6609", "H7021",
     "H7033", "H7041", "H7050", "H7051", "H7055", "H705A", "H705B", "H705C",
     "H7060", "H7061", "H7062", "H7065", "H7066", "H7090", "H70B1",
@@ -2253,47 +2453,47 @@ _LEGACY_GENERIC_RGB_MODELS = (
 # H1250/H601F, and alternate-characteristic H615B each need dedicated work.
 _HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS = (
     "H1270", "H12D0", "H1401", "H14A1", "H14C0", "H14C1",
-    "H14C2", "H1630", "H16B0", "H16C0", "H1741", "H1771", "H1811", "H1A43",
+    "H14C2", "H1630", "H16B0", "H16C0", "H1741", "H1771", "H1811",
     "H1A44", "H1A45", "H1AA2", "H1AA5", "H1AB1", "H1AB2", "H1AB3", "H1B6A",
     "H2800", "H2A40", "H2A41", "H30D0", "H30D1", "H3200", "H3351", "H3401",
     "H3500", "H3501", "H3510", "H3511", "H3751", "H3860", "H3A51", "H3A52",
     "H3A53", "H6001", "H6002", "H6003", "H6004", "H600B", "H600C", "H600D",
-    "H6011", "H6013", "H601D", "H601E", "H6020", "H6038", "H6039",
+    "H6011", "H6013", "H601D", "H601E", "H6038", "H6039",
     "H6042", "H6043", "H6048", "H6049", "H604C", "H604D", "H6050", "H6051",
     "H6055", "H605A", "H605B", "H605D", "H6063", "H6069", "H606A", "H6071",
     "H6073", "H6075", "H6079", "H607C", "H6085", "H6086", "H6087", "H6089",
-    "H608A", "H608B", "H608C", "H608D", "H6091", "H6092", "H6093", "H6094",
-    "H6095", "H6098", "H609D", "H60A0", "H60A4", "H60B1", "H60B2",
+    "H608A", "H608B", "H608C", "H608D", "H6091", "H6092", "H6094",
+    "H6095", "H6098", "H609D", "H60A0", "H60A4", "H60B1",
     "H60B3", "H60C1", "H6104", "H6105", "H6107", "H6109", "H6110", "H6113",
-    "H6114", "H6116", "H6117", "H6118", "H6119", "H611A", "H6121", "H6126",
-    "H6127", "H6129", "H612A", "H612B", "H612C", "H612D", "H612E", "H612F",
+    "H6114", "H6116", "H6118", "H6119", "H611A", "H6121", "H6126",
+    "H6129", "H612B", "H612C", "H612D", "H612E", "H612F",
     "H613C", "H613F", "H6141", "H6142", "H6145", "H6146", "H6147", "H6148",
-    "H614A", "H614B", "H614C", "H614E", "H6154", "H6159", "H615A", "H615C",
+    "H614A", "H614B", "H614C", "H614E", "H6154", "H615A", "H615C",
     "H615D", "H6160", "H6161", "H6163", "H6165", "H6166", "H6167", "H6168",
     "H6169", "H616B", "H616C", "H616D", "H616E", "H6170", "H6175", "H6176",
-    "H6178", "H6182", "H6184", "H6185", "H6188", "H6194", "H6195",
+    "H6178", "H6184", "H6185", "H6188", "H6194", "H6195",
     "H6198", "H619B", "H619D", "H61A3", "H61A9", "H61B1", "H61B3", "H61B5",
     "H61B6", "H61B8", "H61B9", "H61BA", "H61BC", "H61BE", "H61C2", "H61D2",
-    "H61D3", "H61D5", "H61D6", "H61E5", "H61E6", "H61F2", "H61F6", "H6350",
+    "H61D3", "H61D5", "H61D6", "H61E6", "H61F2", "H61F6", "H6350",
     "H6351", "H6601", "H6603", "H6604", "H6608", "H6630", "H6631", "H6640",
     "H6641", "H6671", "H6672", "H6690", "H66A1", "H6800", "H6810", "H6811",
     "H6821", "H6840", "H6841", "H6842", "H6843", "H6850", "H6860", "H6861",
     "H6870", "H6871", "H7001", "H7002", "H7004", "H7010", "H7011", "H7012",
     "H7013", "H7016", "H7017", "H7019", "H7022", "H7023", "H7024",
-    "H7026", "H7027", "H7028", "H7029", "H702A", "H702B", "H702C", "H7031",
+    "H7026", "H7027", "H7028", "H702A", "H702B", "H702C", "H7031",
     "H7032", "H7037", "H7038", "H7039", "H703A", "H703B", "H7040", "H7042",
     "H7045", "H7046", "H7052", "H7053", "H7056", "H7057", "H7058", "H705D",
     "H705E", "H705F", "H7063", "H7067", "H7068", "H7069", "H706A", "H706B",
     "H706C", "H7070", "H7071", "H7072", "H7073", "H7075", "H7076", "H7078",
     "H707A", "H707B", "H707C", "H7086", "H7087", "H7092", "H7093", "H7094",
     "H7095", "H70A1", "H70A2", "H70A3", "H70B3", "H70B4", "H70B5", "H70B6",
-    "H70B8", "H70BC", "H70C1", "H70C2", "H70C4", "H70C5", "H70C7", "H70C9",
+    "H70B8", "H70BC", "H70C1", "H70C4", "H70C5", "H70C7", "H70C9",
     "H70CB", "H70D1", "H70D2", "H70D3", "H7308", "H7309", "H7310", "H7311",
     "H7312", "H7313", "H7315", "H7317", "H7318", "H800B", "H8015", "H801A",
     "H801B", "H801C", "H801D", "H8022", "H8025", "H8026", "H802A", "H8048",
     "H8057", "H805A", "H805B", "H805C", "H805D", "H8066", "H8067", "H8069",
     "H806A", "H806C", "H8072", "H8076", "H807C", "H808A", "H8098", "H80A1",
-    "H80A4", "H80B5", "H80C4", "H80C5", "H80D1", "H8604", "H8630", "H8811",
+    "H80A4", "H80B5", "H80C4", "H80C5", "H80D1", "H8630", "H8811",
     "H8840", "H8841",
 )
 _LEGACY_GENERIC_RGB_MODELS += _HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS
@@ -2326,13 +2526,14 @@ MODEL_PROFILES.update(
     {
         model: ModelProfile(
             f"{model} Govee Light",
-            # Catalogue-derived basic control only (396 models:
-            # 64 portable-list + 332 Homebridge-default = 396;
-            # 440 BLE light profiles total incl. 44 explicit).  Presence in a catalogue is
+            # Catalogue-derived basic control only (378 models:
+            # 59 portable-list + 319 Homebridge-default = 378;
+            # 440 BLE light profiles total incl. 62 explicit).  Presence in a catalogue is
             # not per-model wire proof, and scene/music/segment/
-            # CT/status are not claimed.  H6138 (explicit teh-hippo
-            # H6181/H6139 grammar) has a richer evidenced layout
-            # that is NOT ported here; it keeps only this row.
+            # CT/status are not claimed.  H6138/H6139/H6159/H6182
+            # left this row when worker-a wired the H6181 family
+            # (2026-12-13); H1771/H1AB2/H705A/H607C still keep only
+            # this row (their grammars are unported).
             support_quality=SupportQuality.CATALOGUE_DERIVED,
             command_grammar="H617A",
             command_operations=frozenset({"power", "brightness", "static"}),
@@ -2344,6 +2545,1053 @@ MODEL_PROFILES.update(
         for model in _LEGACY_GENERIC_RGB_MODELS
     }
 )
+# ---------------------------------------------------------------------------
+# Batch 1 richer light profiles (2026-12-13) — teh-hippo/ha-govee-led-ble
+# @7a9b07ae2d57, MIT (see LICENSE.teh-hippo-MIT). Explicit per-SKU rows
+# replacing the generic catalogue-derived rows for these models. Only
+# features hippo evidences for the exact SKU are ported; every profile
+# is EXPERIMENTAL unless this repo already marks it SUPPORTED with a
+# stated basis (none in this block). Partial rows leave the missing
+# grammar fields as None so the unevidenced features stay refused:
+# status/effect/music/setting grammars that exist only as hippo .ksy
+# specs are NOT named here. Whole-device masks follow the repo's
+# established (1 << segment_count) - 1 pattern (H617A 15 -> 0x7FFF,
+# H61F5 10 -> 0x03FF, H7020 30 -> 0x3FFFFFFF, H6072 8 -> 0xFF).
+# ---------------------------------------------------------------------------
+
+# H1A43 scene allow-list: the shipped H1A43.json catalogue codes minus
+# hippo's excluded_scene_codes {42, 43} (both codes are in the catalogue).
+# scene_codes gates both scenes.py lookups and adapter scene frames.
+_H1A43_SCENE_CODES = frozenset({
+        3, 15, 22, 12026, 12027, 12028, 12029, 12030, 12031, 12032,
+        12033, 12034, 12035, 12036, 12037, 12038, 12039, 12040, 12041, 12042,
+        12043, 12044, 12045, 12046, 12047, 12048, 12049, 12050, 12051, 12052,
+        12053, 12054, 12055, 12056, 12057, 12058, 12059, 12060, 12061, 12062,
+        12063, 12064, 12065, 12066, 12067, 12068, 12069, 12070, 12071, 12072,
+        12073, 12074, 12075, 12076, 12077, 12078, 12079, 12080, 12081, 12082,
+        12083, 12084, 12085, 12086, 12087, 12088, 12089, 12090, 12660, 12661,
+        12662, 12663, 12664, 12665, 12666, 12667, 12668, 12669, 12670, 12671,
+        12672, 12673, 12674, 12675, 12676, 12677, 12678, 12679, 12680, 12681,
+        12682, 12683, 12684, 12685, 12686, 12687, 12688, 12689, 12690, 12691,
+        12692, 12693, 12694, 12695, 12696, 12697, 12698, 12699, 12700, 12701,
+        12702, 12704, 12705, 12706, 12707, 12708, 12709, 12710, 12711, 12712,
+        12713, 12714, 12715, 12716, 12717, 12718, 12719, 12720, 12721, 12722,
+        12723, 12724, 12725, 12726, 12727, 12728, 12729, 12730, 12731, 12732,
+        12733, 12734, 12735, 12736, 12737, 12738, 12739, 12740, 12741, 12742,
+        12807, 12808, 33898, 33899, 33900, 33901, 33902, 33903, 33904,
+    })
+
+MODEL_PROFILES["H6127"] = ModelProfile(
+    "H6127 DreamColor LED Strip",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=634,
+    command_grammar="H617A",
+    command_ack_grammar="H6125",
+    status_grammar="H6125",
+    effect_grammar="H617A",
+    profile_identity_fields=frozenset({"fw_version", "hw_version"}),
+    profile_pact_dependent=True,
+    colour_mode_query_selector=1,
+    read_domains=frozenset(
+        {
+            ReadDomain.POWER,
+            ReadDomain.BRIGHTNESS,
+            ReadDomain.COLOUR_MODE,
+            ReadDomain.FIRMWARE,
+            ReadDomain.HARDWARE,
+            ReadDomain.SEGMENTS,
+        }
+    ),
+    setup_required_read_domains=frozenset({ReadDomain.POWER}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    static_readback_kelvin=True,
+    static_readback_zero_kelvin_is_rgb=True,
+    static_readback_gradual=True,
+    physical_ic_count=50,
+    whole_device_mask=0x7FFF,
+    segment_count=15,
+    segment_group_size=3,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    supports_scenes=True,
+    scene_catalogue_sku="H6127",
+    local_scenes=(
+        (0, "Sunrise"),
+        (1, "Sunset"),
+        (4, "Film"),
+        (5, "Date"),
+        (7, "Romantic"),
+        (8, "Blinking"),
+        (9, "Candle"),
+        (15, "Snow"),
+    ),
+    supports_custom_effects=True,
+    supports_multi_layered_effects=True,
+    supports_advanced_effects=True,
+    advanced_diy_selector=402,
+    a1_diy_selector=0xFE,
+    diy_requires_upload_ack=True,
+    effect_readback="diy_code_only",
+    music_modes=(
+        "energetic",
+        "rhythm",
+        "spectrum",
+        "rolling",
+        "separation",
+        "hopping",
+        "piano_keys",
+        "fountain",
+        "day_and_night",
+        "bloom",
+        "shiny",
+    ),
+    music_variants=H6127_MUSIC_VARIANTS,
+    supports_music_color=True,
+    music_upload_before_selector=True,
+    music_requires_upload_ack=True,
+    music_params_require_activation=True,
+    boolean_controls=frozenset({"gradual"}),
+    connection_idle_timeout=3.0,
+)
+
+MODEL_PROFILES["H61E5"] = ModelProfile(
+    "H61E5 COB Strip Light Pro",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=731,
+    command_grammar="H617A",
+    status_grammar="H61F5",
+    effect_grammar="H617A",
+    music_grammar="H61F5",
+    profile_pact_dependent=True,
+    segment_colour_mode_ambiguous=True,
+    static_readback_gradual=True,
+    read_domains=frozenset(
+        {
+            ReadDomain.POWER,
+            ReadDomain.BRIGHTNESS,
+            ReadDomain.COLOUR_MODE,
+            ReadDomain.FIRMWARE,
+            ReadDomain.HARDWARE,
+            ReadDomain.SUBORDINATE_20,
+            ReadDomain.SUBORDINATE_21,
+            ReadDomain.PHYSICAL_IC_COUNT,
+            ReadDomain.SEGMENTS,
+        }
+    ),
+    setup_required_read_domains=frozenset(
+        {
+            ReadDomain.POWER,
+            ReadDomain.BRIGHTNESS,
+            ReadDomain.COLOUR_MODE,
+        }
+    ),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    supports_custom_effects=True,
+    supports_scenes=True,
+    music_modes=(
+        "energetic",
+        "rhythm",
+        "spectrum",
+        "rolling",
+        "separation",
+        "hopping",
+        "piano_keys",
+        "fountain",
+        "day_and_night",
+        "bloom",
+        "shiny",
+    ),
+    music_variants=H61E5_MUSIC_VARIANTS,
+    music_upload_before_selector=True,
+    music_requires_upload_ack=True,
+    music_params_require_activation=True,
+    supports_music_color=True,
+    supports_advanced_effects=True,
+    supports_multi_layered_effects=True,
+    effect_workflows=frozenset({"native_scenes", "painted", "single", "multi", "native_music", "advanced"}),
+    physical_ic_count=36,
+    # 36 IC over 12 segments, same IC-per-segment arithmetic as H61F5 (50/10=5).
+    ic_per_segment=3,
+    whole_device_mask=0x0FFF,
+    segment_count=12,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    # Hippo evidences segment CT False for H61E5 (unlike H61F5's True).
+    supports_segment_color_temperature=False,
+    scene_catalogue_sku="H61E5",
+    diy_requires_upload_ack=True,
+    effect_readback="diy_code_only",
+    boolean_controls=frozenset({"gradual"}),
+)
+
+MODEL_PROFILES["H7029"] = ModelProfile(
+    "H7029 LED Bulb String Lights",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=777,
+    profile_pact_dependent=True,
+    command_grammar="H7020",
+    status_grammar="H7020",
+    colour_mode_query_selector=1,
+    effect_grammar="H617A",
+    command_operations=frozenset(
+        {"power", "brightness", "static", "configured_strings", "scene", "diy", "effect_upload"}
+    ),
+    read_domains=frozenset(
+        {
+            ReadDomain.POWER,
+            ReadDomain.BRIGHTNESS,
+            ReadDomain.COLOUR_MODE,
+            ReadDomain.FIRMWARE,
+            ReadDomain.HARDWARE,
+            ReadDomain.CONFIGURED_STRINGS,
+            ReadDomain.SEGMENTS,
+        }
+    ),
+    setup_required_read_domains=frozenset({ReadDomain.POWER}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    segment_count=8,
+    segment_group_size=3,
+    configured_string_counts=(8, 16, 23, 24),
+    bulbs_per_string=1,
+    segment_colour_mode_ambiguous=True,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    static_readback_kelvin=True,
+    static_readback_zero_kelvin_is_rgb=True,
+    supports_custom_effects=True,
+    supports_advanced_effects=True,
+    supports_scenes=True,
+    supports_multi_layered_effects=True,
+    scene_catalogue_sku="H7029",
+    diy_requires_upload_ack=True,
+    effect_readback="diy_code_only",
+    connection_idle_timeout=3.0,
+    whole_device_mask=0xFF,
+    # No music in hippo: music_modes stays empty, music stays refused.
+)
+
+MODEL_PROFILES["H70C2"] = ModelProfile(
+    "H70C2 Christmas String Lights",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=795,
+    command_grammar="H617A",
+    status_grammar="H617A",
+    effect_grammar="H617A",
+    colour_mode_query_selector=1,
+    read_domains=frozenset(
+        {
+            ReadDomain.POWER,
+            ReadDomain.BRIGHTNESS,
+            ReadDomain.COLOUR_MODE,
+            ReadDomain.FIRMWARE,
+            ReadDomain.HARDWARE,
+            ReadDomain.SEGMENTS,
+        }
+    ),
+    setup_required_read_domains=frozenset(
+        {
+            ReadDomain.POWER,
+            ReadDomain.BRIGHTNESS,
+            ReadDomain.COLOUR_MODE,
+        }
+    ),
+    supports_rgb=True,
+    # RGB only: hippo sets no colour temperature for H70C2.
+    supports_custom_effects=True,
+    supports_scenes=True,
+    supports_advanced_effects=True,
+    supports_multi_layered_effects=True,
+    scene_catalogue_sku="H70C2",
+    physical_ic_count=200,
+    whole_device_mask=0x7FFF,
+    segment_count=15,
+    segment_group_size=3,
+    segment_colour_mode_ambiguous=True,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    static_readback_zero_kelvin_is_rgb=True,
+    diy_requires_upload_ack=True,
+    effect_retry_after_upload=False,
+    effect_readback="diy_code_only",
+    music_modes=(
+        "energetic",
+        "rhythm",
+        "spectrum",
+        "rolling",
+        "separation",
+        "hopping",
+        "piano_keys",
+        "fountain",
+        "day_and_night",
+        "bloom",
+        "shiny",
+    ),
+    music_variants=H617A_MUSIC_VARIANTS,
+    music_upload_before_selector=True,
+    music_requires_upload_ack=True,
+    music_retry_after_upload=False,
+    music_params_require_activation=True,
+    supports_music_color=True,
+    connection_idle_timeout=3.0,
+)
+
+# --- Partial ports: base commands/scenes portable, status/effect/music/
+# --- setting grammars blocked on named missing grammars (see report).
+# --- No status_grammar means no read_domains, no boolean_controls and
+# --- no static-readback flags: those features stay refused, not assumed.
+
+MODEL_PROFILES["H1A43"] = ModelProfile(
+    "H1A43 LED Strip Light 2",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=835,
+    command_grammar="H617A",
+    effect_grammar="H617A",
+    music_grammar="H1A42",
+    # BLOCKED: status H1A43 (hippo h1a43_status_reply.ksy, Pact 1/3,
+    # 20 ICs, 15 segment records) has no repo equivalent; status
+    # readback stays refused. No read_domains / boolean_controls.
+    # command_operations is set explicitly (the H617A op set minus
+    # unevidenced "limit") so the adapter's scene_codes gate fires
+    # on raw scene frames, not only in scene selection.
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy", "music", "effect_upload"}),
+    segment_colour_mode_ambiguous=True,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=1000,
+    max_color_temp_kelvin=10000,
+    supports_scenes=True,
+    scene_catalogue_sku="H1A43",
+    scene_codes=_H1A43_SCENE_CODES,
+    effect_workflows=frozenset({"native_scenes", "native_music"}),
+    # Music: only the 8 modes the repo's H1A42 codebook evidences
+    # (rhythm/spectrum/energetic/rolling/splash/spring/ripple/orbit).
+    # Hippo lists 16; separation/hopping/piano_keys/fountain/
+    # day_and_night/bloom/shiny/meteor need the wider H1A42 music-write
+    # enum (hippo h1a42_music_write.ksy) this repo does not have yet.
+    music_modes=(
+        "rhythm",
+        "spectrum",
+        "energetic",
+        "rolling",
+        "splash",
+        "spring",
+        "ripple",
+        "orbit",
+    ),
+    music_variants=H1A42_MUSIC_VARIANTS,
+    music_upload_before_selector=True,
+    music_requires_upload_ack=True,
+    music_params_require_activation=True,
+    supports_music_color=True,
+    physical_ic_count=20,
+    whole_device_mask=0x7FFF,
+    segment_count=15,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+)
+
+MODEL_PROFILES["H6020"] = ModelProfile(
+    "H6020 Table Lamp 2 Pro x Sound by JBL",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=839,
+    command_grammar="H617A",
+    command_ack_grammar="H60A6",
+    # BLOCKED: status H6020 (committed hippo .ksy, exact-SKU readback)
+    # and effect H6020 (native codec h6020-stock-scenes, 0x50 marker)
+    # have no repo equivalent; status/effect readback and effect
+    # upload stay refused. No music in hippo.
+    command_operations=frozenset({"power", "brightness", "static", "scene"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2200,
+    max_color_temp_kelvin=6500,
+    whole_device_mask=0x3F,
+    segment_count=6,
+    segment_group_size=3,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_scenes=True,
+    scene_catalogue_sku="H6020",
+    connection_idle_timeout=3.0,
+)
+
+MODEL_PROFILES["H60B2"] = ModelProfile(
+    "H60B2 Tree Floor Lamp",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=603,
+    command_grammar="H617A",
+    command_ack_grammar="H617A",
+    # BLOCKED: status H60B2, effect H60B2 (codec h60b2-palette),
+    # music H60B2 (h60b2_music_write.ksy) and setting H60B2
+    # (h60b2_control.ksy) have no repo equivalent; those features
+    # stay refused. Light-source booleans and legacy-encryption
+    # gating have no repo field and are not guessed.
+    command_operations=frozenset({"power", "brightness", "static", "scene"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    whole_device_mask=0x7,
+    segment_count=3,
+    segment_group_size=3,
+    physical_ic_count=3,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    segment_colour_mode_ambiguous=True,
+    supports_scenes=True,
+    scene_catalogue_sku="H60B2",
+)
+
+MODEL_PROFILES["H6117"] = ModelProfile(
+    "H6117 LED Strip",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=537,
+    command_grammar="H617A",
+    command_ack_grammar="H6125",
+    effect_grammar="H617A",
+    # BLOCKED: status H6117 (hippo h6117_status_reply.ksy is itself
+    # only a "compatibility hypothesis; no identified device replies
+    # are available") has no repo equivalent; status readback stays
+    # refused. No read_domains / boolean_controls.
+    profile_identity_fields=frozenset({"fw_version", "hw_version"}),
+    profile_pact_dependent=True,
+    brightness_zero_turns_off=True,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    supports_segment_color_temperature=True,
+    supports_custom_effects=True,
+    supports_scenes=True,
+    supports_advanced_effects=True,
+    supports_multi_layered_effects=True,
+    music_modes=(
+        "energetic",
+        "rhythm",
+        "spectrum",
+        "rolling",
+        "separation",
+        "hopping",
+        "piano_keys",
+        "fountain",
+        "day_and_night",
+        "bloom",
+        "shiny",
+    ),
+    music_variants=H6117_MUSIC_VARIANTS,
+    supports_music_color=True,
+    physical_ic_count=50,
+    whole_device_mask=0x7FFF,
+    segment_count=15,
+    segment_group_size=3,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    effect_readback="diy_code_only",
+    advanced_diy_selector=402,
+    diy_requires_upload_ack=True,
+    music_upload_before_selector=True,
+    music_requires_upload_ack=True,
+    connection_idle_timeout=3.0,
+    scene_catalogue_sku="H6117",
+)
+
+MODEL_PROFILES["H612A"] = ModelProfile(
+    "H612A RGBIC+W Strip Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=687,
+    command_grammar="H617A",
+    command_ack_grammar="H617A",
+    effect_grammar="H617A",
+    # BLOCKED: status H612A (hippo SPECULATIVE, "No complete owner
+    # capture is available yet") and extended static H612A (hippo
+    # _EXTENDED_STATIC_ROOTS; this repo has no extended-static
+    # support at all) have no repo equivalent; status readback and
+    # extended static stay refused. Power-on behaviour stays refused:
+    # the repo builder only supports setting grammars H60A6/H6097.
+    profile_pact_dependent=True,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    segment_colour_mode_ambiguous=True,
+    physical_ic_count=20,
+    whole_device_mask=0x03FF,
+    segment_count=10,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_scenes=True,
+    supports_custom_effects=True,
+    supports_advanced_effects=True,
+    supports_multi_layered_effects=True,
+    scene_catalogue_sku="H612A",
+    advanced_scene_carrier=(29884, 41599),
+    advanced_diy_selector=402,
+    diy_requires_upload_ack=True,
+    effect_retry_after_upload=False,
+    music_modes=(
+        "energetic",
+        "rhythm",
+        "spectrum",
+        "rolling",
+        "separation",
+        "hopping",
+        "piano_keys",
+        "fountain",
+        "day_and_night",
+        "bloom",
+        "shiny",
+    ),
+    music_variants=H617A_MUSIC_VARIANTS,
+    music_upload_before_selector=True,
+    music_requires_upload_ack=True,
+    music_retry_after_upload=False,
+    music_params_require_activation=True,
+    supports_music_color=True,
+    connection_idle_timeout=3.0,
+    effect_readback="diy_code_only",
+)
+
+MODEL_PROFILES["H618A"] = ModelProfile(
+    "H618A RGBIC Strip Lights",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=690,
+    command_grammar="H617A",
+    command_ack_grammar="H617A",
+    effect_grammar="H617A",
+    # BLOCKED: status H618A (hippo SPECULATIVE, Pacts 2/1+3/1, plus
+    # -pact3/-legacy status variants with unresolved revision
+    # routing) has no repo equivalent; status readback stays refused.
+    # (Hippo's colour_mode_query_selector=1 is not carried: with no
+    # status grammar no status queries are built.)
+    profile_pact_dependent=True,
+    profile_identity_fields=frozenset({"fw_version", "hw_version"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    physical_ic_count=15,
+    whole_device_mask=0x7FFF,
+    segment_count=15,
+    segment_group_size=3,
+    supports_scenes=True,
+    scene_catalogue_sku="H618A",
+    supports_custom_effects=True,
+    supports_advanced_effects=True,
+    supports_multi_layered_effects=True,
+    advanced_diy_selector=402,
+    diy_requires_upload_ack=True,
+    effect_readback="diy_code_only",
+    music_modes=(
+        "energetic",
+        "rhythm",
+        "spectrum",
+        "rolling",
+        "separation",
+        "hopping",
+        "piano_keys",
+        "fountain",
+        "day_and_night",
+        "bloom",
+        "shiny",
+    ),
+    music_variants=H618A_MUSIC_VARIANTS,
+    music_upload_before_selector=True,
+    music_requires_upload_ack=True,
+    music_params_require_activation=True,
+    supports_music_color=True,
+    connection_idle_timeout=3.0,
+)
+
+MODEL_PROFILES["H619A"] = ModelProfile(
+    "H619A RGBIC Pro Strip",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=567,
+    command_grammar="H617A",
+    command_ack_grammar="H617A",
+    effect_grammar="H617A",
+    # BLOCKED: status H619A (hippo SPECULATIVE, "pending owner
+    # traffic and hardware confirmation"; -legacy variant also
+    # exists) has no repo equivalent; status readback stays refused.
+    supports_rgb=True,
+    supports_color_temperature=True,
+    supports_custom_effects=True,
+    supports_scenes=True,
+    supports_advanced_effects=True,
+    supports_multi_layered_effects=True,
+    music_modes=(
+        "energetic",
+        "rhythm",
+        "spectrum",
+        "rolling",
+        "separation",
+        "hopping",
+        "piano_keys",
+        "fountain",
+        "day_and_night",
+        "bloom",
+        "shiny",
+    ),
+    music_variants=H619A_MUSIC_VARIANTS,
+    music_upload_before_selector=True,
+    music_requires_upload_ack=True,
+    supports_music_color=True,
+    physical_ic_count=20,
+    whole_device_mask=0x03FF,
+    segment_count=10,
+    segment_group_size=3,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    connection_idle_timeout=3.0,
+    scene_catalogue_sku="H619A",
+    advanced_diy_selector=402,
+    diy_requires_upload_ack=True,
+    effect_readback="diy_code_only",
+)
+
+MODEL_PROFILES["H605C"] = ModelProfile(
+    "H605C Envisual TV Backlight T2",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=571,
+    command_grammar="H6099",
+    effect_grammar="H617A",
+    music_grammar="H6199",
+    video_grammar="H6199",
+    dreamview_grammar="H6199",
+    # BLOCKED: status H605C (hippo SPECULATIVE), setting H607C and
+    # video H605C-video (h605c_video_command/settings.ksy) have no
+    # repo equivalent; status/setting/video-control readback stays
+    # refused. Video revision policy "h605c" has no repo value
+    # (only None/"H6199") and stays None.
+    dreamview_operations=frozenset(
+        {
+            "replace_group",
+            "delete_group",
+            "switch_group",
+            "member_brightness",
+            "same_brightness",
+            "member_connect",
+            "saturation",
+            "video_settings",
+            "sound",
+        }
+    ),
+    dreamview_reads=frozenset(
+        {
+            "switch_group",
+            "member_brightness",
+            "same_brightness",
+            "member_connect",
+            "saturation",
+            "video_settings",
+            "sound",
+        }
+    ),
+    dreamview_max_sub_devices=5,
+    dreamview_requires_group_ack=True,
+    profile_pact_dependent=True,
+    supports_rgb=True,
+    supports_installation_direction=True,
+    supports_color_temperature=True,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    whole_device_mask=0x3FFF,
+    segment_count=14,
+    segment_group_size=4,
+    supports_custom_effects=True,
+    supports_multi_layered_effects=True,
+    supports_advanced_effects=True,
+    supports_scenes=True,
+    scene_catalogue_sku="H605C",
+    advanced_scene_carrier=(29884, 41599),
+    diy_requires_upload_ack=True,
+    effect_retry_after_upload=False,
+    music_modes=("energetic", "rhythm", "spectrum", "rolling"),
+    music_variants=(
+        MusicVariant(0x05, "H605C Energetic short selector", supports_fixed_colour=False),
+        MusicVariant(0x03, "H605C Rhythm selector with style and colour", supports_style=True),
+        MusicVariant(0x04, "H605C Spectrum selector with colour"),
+        MusicVariant(0x06, "H605C Rolling selector with colour"),
+    ),
+    supports_music_color=True,
+    supports_video_mode=True,
+    video_modes=("movie", "game"),
+    supports_video_capture_region=True,
+    supports_video_saturation=True,
+    video_saturation_min=1,
+    supports_video_sound_effects=True,
+    supports_white_balance=True,
+    supports_white_balance_readback=True,
+    video_white_balance_default=13,
+    video_white_balance_max=25,
+video_white_balance_calibration=(
+            (5, 21), (5, 18), (6, 18), (6, 15), (7, 13),
+            (7, 10), (8, 8), (9, 5), (10, 8), (10, 6),
+            (11, 6), (12, 7), (12, 6), (13, 5), (13, 3),
+            (14, 5), (14, 3), (15, 4), (15, 3), (16, 5),
+            (16, 4), (16, 3), (18, 6), (18, 4), (21, 5),
+        ),
+    video_brightness_zones=("left", "top", "right", "bottom"),
+    supports_relative_brightness=True,
+    # Of hippo's six video firmware conditions only the single
+    # blank_screen condition is expressible here (one condition per
+    # control; whole_relative_brightness is not a repo control).
+    # The relative_brightness / whole_relative_brightness gates are
+    # recorded unported in the batch report, not silently dropped.
+    video_firmware_conditions=(VideoFirmwareCondition("blank_screen", "subordinate_21_version", "1.00.08"),),
+    supports_blank_screen=True,
+    default_effect_families_override=frozenset({EFFECT_FAMILY_VIDEO}),
+    effect_readback="diy_code_only",
+)
+
+MODEL_PROFILES["H8604"] = ModelProfile(
+    "H8604 Smart AI Sync Box",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=688,
+    command_grammar="H6099",
+    effect_grammar="H6099",
+    video_grammar="H6099",
+    dreamview_grammar="H6099",
+    # BLOCKED: status H8604 (hippo SPECULATIVE, revs 1-3), setting
+    # H8604 (h8604_settings.ksy) and music H8604
+    # (h8604_music_write.ksy, own music-write grammar) have no repo
+    # equivalent; status/setting/music stay refused. HDMI inputs,
+    # video colour calibration, video sensitivity and the hdmi blank
+    # screen representation have no repo fields and are not claimed.
+    # Video firmware conditions name controls outside the repo's
+    # allowed set (color_calibration_red / saturation_register).
+    dreamview_operations=frozenset(
+        {
+            "replace_group",
+            "delete_group",
+            "switch_group",
+            "member_brightness",
+            "same_brightness",
+            "member_connect",
+            "saturation",
+            "video_settings",
+            "sound",
+        }
+    ),
+    dreamview_reads=frozenset(
+        {
+            "switch_group",
+            "member_brightness",
+            "same_brightness",
+            "member_connect",
+            "saturation",
+            "video_settings",
+            "sound",
+        }
+    ),
+    dreamview_max_sub_devices=10,
+    profile_pact_dependent=True,
+    supports_installation_direction=True,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    supports_scenes=True,
+    supports_custom_effects=True,
+    supports_multi_layered_effects=True,
+    supports_advanced_effects=True,
+    scene_catalogue_sku="H8604",
+    advanced_scene_carrier=(29884, 41599),
+    diy_requires_upload_ack=True,
+    effect_retry_after_upload=False,
+    supports_video_mode=True,
+    video_modes=("movie",),
+    supports_video_capture_region=True,
+    supports_video_saturation=True,
+    video_saturation_min=1,
+    supports_video_sound_effects=True,
+    video_brightness_zones=("left", "top", "right", "bottom"),
+    supports_relative_brightness=True,
+    supports_blank_screen=True,
+    supports_black_border=True,
+    physical_ic_count=90,
+    whole_device_mask=0x3FFF,
+    segment_count=14,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    effect_readback="diy_code_only",
+)
+
+MODEL_PROFILES["H6093"] = ModelProfile(
+    "H6093 Star Light Projector (Aurora)",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=623,
+    command_grammar="H600A",
+    command_ack_grammar="H600A",
+    # BLOCKED: status H6093 (hippo SPECULATIVE, partial), effect
+    # H6093 (native codec h6093-projector), setting H6093 and the
+    # entire projector side (projector_grammar, 18 local sounds,
+    # aurora/coarse/fine/stars light sources) have no repo
+    # equivalent; status/effect/projector stay refused. No music in
+    # hippo (music_modes=()).
+    command_operations=frozenset({"power", "brightness", "static", "scene"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    # Colour-temperature range kept at the H600A static parser's
+    # evidenced 2700-6500 / 100 K table (light_commands.py); hippo's
+    # 2000-9000 claim for this SKU is recorded unproven, not widened.
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    whole_device_mask=1,
+    supports_scenes=True,
+    scene_catalogue_sku="H6093",
+    # Hippo IDLE_TIMEOUT_BULB (1.5 s), as for the H600A whole-bulb path.
+    connection_idle_timeout=1.5,
+)
+
+# --- Worker-a H6181-family wiring (2026-12-13) ---------------------------
+# H6138/H6139/H6159/H6182: the four Batch 1-blocked SKUs on hippo's
+# H6181 grammar family (teh-hippo/ha-govee-led-ble@7a9b07a, MIT).
+# The pure-Python protocol module (h6181_protocol.py, batch 1) is now
+# wired into the adapter (generated_protocol_adapter.py), status
+# parsing (coordinator_status.py), notifications and expectations, and
+# these profiles. Every profile is EXPERIMENTAL: hippo's .ksy specs are
+# SPECULATIVE ("awaiting recorded device traffic") and no owner traffic
+# has qualified any revision — owner qualification is still the user's
+# step, not claimed here. Hippo-only fields with no repo counterpart
+# are dropped and recorded in worker-a-REPORT.md (requires_qualified_
+# identity, requires_pact_confirmation, reconciles_marker_pact,
+# original_controller_name_prefix/revision, scene_command_versions,
+# authored_palette_scene_selector, music_readback_ambiguous,
+# static_readback_kelvin_suppresses_rgb, effect/scene identity fields).
+# Deliberately NOT wired, although hippo sets them:
+# - effect_grammar / effect_upload / diy_upload_transport: the H6181
+#   A3 effect/music companion codec (h6181_music_body, h6181_diy_body)
+#   has no repo codec, so custom/DIY effect uploads and the music
+#   palette upload hippo requires before the selector stay refused;
+#   music is selector-only (0x13) and scenes are selector activations.
+# - brightness_wire_range: hippo sets none on any H6181-family profile,
+#   so the HA percent passes straight through as the raw register byte
+#   (h6181_command_write.ksy doc); H6182's Telink 20..254 register is
+#   not encoded because no wired profile evidences that range, and a
+#   readback register above 100 is rejected, not misread.
+# - music_upload_before_selector / music_requires_upload_ack /
+#   music_params_require_activation: False here because the companion
+#   upload they gate does not exist in this repo.
+# The repo's own H6181 SKU profile is UNTOUCHED: it stays the
+# Mezzle-verified H600A 0x0D + percent-1..100 subset (SUPPORTED, fw
+# 2.03.11). Hippo H6181 (issue 580, H6181-modern status) is a different
+# device revision from that subset; do not merge them.
+# Kelvin: hippo KELVIN_RANGE_2000_9000; the 100 K step follows hippo's
+# shared companion-colour table ("Every colour temperature is a 100 K
+# step of the shared companion-colour table", hippo const.py:263).
+MODEL_PROFILES["H6138"] = ModelProfile(
+    "H6138 RGB LED Strip",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=752,
+    command_grammar="H6181",
+    command_ack_grammar="H6181",
+    status_grammar="H6139",
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy", "music"}),
+    read_domains=frozenset(
+        {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE, ReadDomain.FIRMWARE, ReadDomain.HARDWARE}
+    ),
+    setup_required_read_domains=frozenset({ReadDomain.POWER}),
+    colour_mode_query_selector=1,
+    profile_pact_dependent=True,
+    profile_identity_fields=frozenset({"fw_version", "hw_version"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2000,
+    max_color_temp_kelvin=9000,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    static_readback_echoes_color=True,
+    static_readback_kelvin=True,
+    static_readback_zero_kelvin_is_rgb=True,
+    whole_device_mask=1,
+    supports_scenes=True,
+    scene_catalogue_sku="H6138",
+    local_scenes=(
+        (4, "Movie"),
+        (5, "Date"),
+        (7, "Romantic"),
+        (8, "Blink"),
+        (9, "Candle"),
+        (16, "Colour cycle"),
+        (10, "Breathe"),
+    ),
+    music_modes=("dynamic", "soft", "bloom", "radiant"),
+    music_variants=H6139_MUSIC_VARIANTS,
+    supports_music_color=True,
+    effect_readback="diy_code_only",
+    connection_idle_timeout=3.0,
+)
+
+MODEL_PROFILES["H6139"] = ModelProfile(
+    "H6139 RGB LED Strip",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=705,
+    command_grammar="H6181",
+    command_ack_grammar="H6181",
+    status_grammar="H6139",
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy", "music"}),
+    read_domains=frozenset(
+        {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE, ReadDomain.FIRMWARE, ReadDomain.HARDWARE}
+    ),
+    setup_required_read_domains=frozenset({ReadDomain.POWER}),
+    colour_mode_query_selector=1,
+    profile_pact_dependent=True,
+    profile_identity_fields=frozenset({"fw_version", "hw_version"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2000,
+    max_color_temp_kelvin=9000,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    static_readback_echoes_color=True,
+    static_readback_kelvin=True,
+    static_readback_zero_kelvin_is_rgb=True,
+    whole_device_mask=1,
+    supports_scenes=True,
+    scene_catalogue_sku="H6139",
+    local_scenes=(
+        (4, "Movie"),
+        (5, "Date"),
+        (7, "Romantic"),
+        (8, "Blink"),
+        (9, "Candle"),
+        (16, "Colour cycle"),
+        (10, "Breathe"),
+    ),
+    music_modes=("dynamic", "soft", "bloom", "radiant"),
+    music_variants=H6139_MUSIC_VARIANTS,
+    supports_music_color=True,
+    effect_readback="diy_code_only",
+    connection_idle_timeout=3.0,
+)
+
+MODEL_PROFILES["H6159"] = ModelProfile(
+    "H6159 RGB LED Strip",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=636,
+    command_grammar="H6181",
+    command_ack_grammar="H6181",
+    status_grammar="H6159",
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy", "music"}),
+    read_domains=frozenset(
+        {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE, ReadDomain.FIRMWARE, ReadDomain.HARDWARE}
+    ),
+    setup_required_read_domains=frozenset({ReadDomain.POWER}),
+    colour_mode_query_selector=1,
+    profile_pact_dependent=True,
+    profile_identity_fields=frozenset({"fw_version", "hw_version"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2000,
+    max_color_temp_kelvin=9000,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    static_readback_echoes_color=True,
+    static_readback_kelvin=True,
+    static_readback_zero_kelvin_is_rgb=True,
+    whole_device_mask=1,
+    supports_scenes=True,
+    scene_catalogue_sku="H6159",
+    local_scenes=(
+        (0, "Sunrise"),
+        (1, "Sunset"),
+        (4, "Movie"),
+        (5, "Date"),
+        (7, "Romantic"),
+        (8, "Blink"),
+        (9, "Candle"),
+    ),
+    music_modes=("dynamic", "soft", "bloom", "radiant"),
+    music_variants=H6159_MUSIC_VARIANTS,
+    supports_music_color=True,
+    effect_readback="diy_code_only",
+    connection_idle_timeout=3.0,
+)
+
+MODEL_PROFILES["H6182"] = ModelProfile(
+    "H6182 RGB TV Backlight",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=654,
+    command_grammar="H6181",
+    command_ack_grammar="H6181",
+    status_grammar="H6182-modern",
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy", "music"}),
+    read_domains=frozenset(
+        {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE, ReadDomain.FIRMWARE, ReadDomain.HARDWARE}
+    ),
+    setup_required_read_domains=frozenset({ReadDomain.POWER}),
+    colour_mode_query_selector=1,
+    profile_pact_dependent=True,
+    profile_identity_fields=frozenset({"fw_version", "hw_version"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2000,
+    max_color_temp_kelvin=9000,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    static_readback_echoes_color=True,
+    static_readback_kelvin=True,
+    static_readback_zero_kelvin_is_rgb=True,
+    whole_device_mask=1,
+    supports_scenes=True,
+    scene_catalogue_sku="H6182",
+    local_scenes=(
+        (4, "Movie"),
+        (5, "Date"),
+        (9, "Candle"),
+        (7, "Romantic"),
+        (10, "Breathing"),
+        (8, "Blink"),
+        (16, "Energetic"),
+    ),
+    music_modes=("dynamic", "soft", "bloom", "radiant"),
+    music_variants=H6182_MUSIC_VARIANTS,
+    supports_music_color=True,
+    effect_readback="diy_code_only",
+    connection_idle_timeout=3.0,
+)
+
+# --- Batch 5 qualification (v0.6.8, 2026-12-13) ---------------------------
+# The 374 catalogue rows owned by this batch (Queue work_track
+# QUALIFY_BASIC_GRAMMAR_AND_PORT_APPLICABLE_APK_FEATURES; the other
+# 22 catalogue rows belonged to the richer-profile worker at batch
+# time — Batch 1 has since ported 14 of them to explicit profiles,
+# worker-a (2026-12-13) has since ported 4 more (H6138/H6139/H6159/
+# H6182, H6181 family), and 4 remain catalogue-derived) were each
+# checked against the supplied evidence and are basic-confirmed:
+# this generic row is their whole BLE profile.  No new explicit
+# profile was added, because no accepted source evidences more for
+# any of these exact SKUs over BLE:
+# - Details JSON: all 374 declared_light_profile rows are identical
+#   except `name` (power/brightness/static, RGB only, segment 0,
+#   no music/scenes/CT/status/DreamView).
+# - APK scope inventory: all 374 are "APK membership only; not
+#   protocol/live-support/hardware proof"; the 31 rgbic.json members
+#   are catalogue membership, not a BLE segment frame.
+# - teh-hippo/ha-govee-led-ble 8.0.0-rc.77: none of the 374 appears
+#   in its const.py or README model table; no scene catalogue ships
+#   for any of them; none has an explicit MODEL_PROFILES entry.
+# - LAN is a separate transport: govee-local-api declares Kelvin for
+#   223, scenes for 216 and segments for 58 of the 374, already
+#   consumed per SKU by lan_coordinator.py via the dependency.  LAN
+#   capability data is not BLE frame evidence and was not copied
+#   into any BLE profile.  Per-SKU BLE acceptance remains
+#   hardware-unverified (separate track, not a qualification block).
+# Pinned by tests/test_basic_qualification_v068.py (374 checked /
+# 374 basic-confirmed / 0 newly featured / 0 still-blocked).
+# --- End Batch 5 qualification -------------------------------------------
 
 # H1232/H1252 ceiling lights (lasswellt issue #223, MIT): explicit
 # experimental profiles.  Whole-light power/brightness/static keep

@@ -530,6 +530,11 @@ _NUMBER_SPECS: dict[str, tuple[str, float, float, float, str | None]] = {
     "kettle_diy_2_temperature": ("DIY 2 Temperature", 0, 100, 1, "°C"),
     "kettle_diy_3_temperature": ("DIY 3 Temperature", 0, 100, 1, "°C"),
     "kettle_diy_4_temperature": ("DIY 4 Temperature", 0, 100, 1, "°C"),
+    # H5089 night-light value: the raw signed-byte range of the
+    # Controller4NlSwitch int q() payload (Byte.parseByte, -128..127).
+    # The APK extract labels no unit or UI range for this value, so the
+    # number offers the wire range and no unit rather than inventing one.
+    "night_light_value": ("Night Light Value", -128, 127, 1, None),
 }
 
 
@@ -695,6 +700,11 @@ class GoveeApplianceNumber(
                 return None
             child = group.first if slot % 2 == 0 else group.second
             return child.temp_c if child is not None else None
+        if self._key == "night_light_value":
+            # H5089 plug snapshot: NightLightState or None until a
+            # night-light read/notify reply arrives.
+            night_light = (coord.data or {}).get("plug_night_light")
+            return night_light.value if night_light is not None else None
         return None
 
     @property
@@ -838,6 +848,8 @@ class GoveeApplianceNumber(
         elif self._key.startswith("kettle_diy_"):
             slot = int(self._key.split("_")[2]) - 1
             await coord.async_set_kettle_diy_slot(slot, temp_c=int(value))
+        elif self._key == "night_light_value":
+            await coord.async_set_plug_night_light_value(int(value))
 
 
 # --------------------------------------------------------------------------
@@ -856,6 +868,7 @@ _SWITCH_NAMES = {
     "swing_leaf": "Swing Leaf",
     "rotate": "Rotate",
     "not_disturb": "Do Not Disturb",
+    "indicator_light": "Indicator Light",
 }
 
 
@@ -867,7 +880,9 @@ class GoveeApplianceControlSwitch(
         self._key = key
         self._projection_instance = key
         self._projection_operation = f"appliance_switch_{key}"
-        if key == "child_lock":
+        if self._key == "child_lock":
+            self._attr_entity_category = EntityCategory.CONFIG
+        if self._key == "indicator_light":
             self._attr_entity_category = EntityCategory.CONFIG
 
     def _value_supported(self, value: Any) -> bool:
@@ -914,6 +929,8 @@ class GoveeApplianceControlSwitch(
         if self._key == "not_disturb":
             disturb = getattr(coord, "not_disturb", None)
             return disturb.enable if disturb is not None else None
+        if self._key == "indicator_light":
+            return getattr(coord, "indicator_light", None)
         return None
 
     @property
@@ -997,6 +1014,8 @@ class GoveeApplianceControlSwitch(
             await coord.async_set_rotate(enabled)
         elif self._key == "not_disturb":
             await coord.async_set_not_disturb(enable=enabled)
+        elif self._key == "indicator_light":
+            await coord.async_set_indicator_light(enabled)
 
 
 # --------------------------------------------------------------------------
@@ -1219,6 +1238,11 @@ def appliance_number_entities(
         keys.extend(["gear_position_low", "gear_position_high"])
     if "kettle_diy" in features:
         keys.extend(f"kettle_diy_{slot}_temperature" for slot in (1, 2, 3, 4))
+    if coordinator.model == "H5089":
+        # Plug models carry no appliance_features; the H5089
+        # night-light value setter + readback are evidenced in
+        # plug_protocol (33 1B 01 02 <value>, reply body [1, on, value]).
+        keys.append("night_light_value")
     return [GoveeApplianceNumber(coordinator, key) for key in keys]
 
 
@@ -1248,6 +1272,8 @@ def appliance_switch_entities(
         keys.append("rotate")
     if "not_disturb" in features:
         keys.append("not_disturb")
+    if "indicator_light" in features:
+        keys.append("indicator_light")
     return [GoveeApplianceControlSwitch(coordinator, key) for key in keys]
 
 

@@ -289,6 +289,9 @@ def setup_ns(coord_factory, events):
             "GoveePassiveSensorCoordinator": coord_factory,
             "GoveeBLECoordinator": coord_factory,
             "GoveeLANCoordinator": coord_factory,
+            "GoveeGatewayCoordinator": coord_factory,
+            "GATEWAY_PLATFORMS": ["gateway"],
+            "is_gateway_model": lambda m: m in ("H5042", "H5043", "H5044"),
             "sensor_model_from_ble_name":
                 lambda m: m if m == "H5107" else None,
             "is_appliance_model": lambda m: m == "H5083",
@@ -543,6 +546,8 @@ class RemoveTests(unittest.TestCase):
                             "sensor_model_from_ble_name":
                                 lambda m: m if m == "H5107" else None,
                             "is_appliance_model": lambda m: m == "H5083",
+                            "is_gateway_model":
+                                lambda m: m in ("H5042", "H5043", "H5044"),
                             "async_cleanup_dreamview_claims_on_entry_removed":
                                 _noop,
                             "get_effect_backend": lambda hass: backend,

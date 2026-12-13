@@ -35,6 +35,7 @@ from .generated_protocol_adapter import (
     upload_ack_success,
 )
 from .h6099_controls import h6099_control_status
+from .h6181_protocol import H6181Status
 from .light_commands import (
     kelvin_companion_rgb,
 )
@@ -576,6 +577,8 @@ class _NotificationMixin(_CoordinatorBase):
                 value = (
                     bool(generated.values["is_on"])
                     if isinstance(generated, ParsedH6179Status)
+                    else bool(generated.is_on)
+                    if isinstance(generated, H6181Status)
                     else bool(generated.body.is_on)
                 )
                 if self._accept_expected("is_on", value):
@@ -587,6 +590,13 @@ class _NotificationMixin(_CoordinatorBase):
                 brightness_value = (
                     int(generated.values["brightness_pct"])
                     if isinstance(generated, ParsedH6179Status)
+                    # H6181 reports the raw register as the brightness
+                    # byte; with no wire range the byte is read as the
+                    # percent (hippo sends percent straight through).
+                    # A Telink 20..254 register above 100 is rejected
+                    # by the range check below, not misread.
+                    else int(generated.brightness_register)
+                    if isinstance(generated, H6181Status)
                     else int(generated.body.percent)
                     if self.profile.status_grammar in PERCENT_BRIGHTNESS_STATUS_GRAMMARS
                     else int(generated.body.register)
@@ -684,13 +694,21 @@ class _NotificationMixin(_CoordinatorBase):
                 observed = self._apply_segment_group(generated)
             elif domain is StatusDomain.FIRMWARE:
                 version = (
-                    generated.values["version"] if isinstance(generated, ParsedH6179Status) else generated.body.text
+                    generated.values["version"]
+                    if isinstance(generated, ParsedH6179Status)
+                    else generated.version
+                    if isinstance(generated, H6181Status)
+                    else generated.body.text
                 )
                 if self._observe_identity_field("fw_version", version):
                     observed = ("fw_version",)
             elif domain is StatusDomain.HARDWARE:
                 version = (
-                    generated.values["version"] if isinstance(generated, ParsedH6179Status) else generated.body.text
+                    generated.values["version"]
+                    if isinstance(generated, ParsedH6179Status)
+                    else generated.version
+                    if isinstance(generated, H6181Status)
+                    else generated.body.text
                 )
                 if self._observe_identity_field("hw_version", version):
                     observed = ("hw_version",)

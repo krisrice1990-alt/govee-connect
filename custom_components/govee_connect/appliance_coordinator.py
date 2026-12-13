@@ -80,6 +80,7 @@ from .appliance_family_protocol import (
     build_heater_auto_write,
     build_ice_size_query,
     build_ice_size_write,
+    build_indicator_light_write,
     build_keep_warm_query,
     build_keep_warm_write,
     build_kettle_diy_query,
@@ -100,6 +101,7 @@ from .appliance_family_protocol import (
     build_timer_group_write,
     build_water_level_query,
     family_for_model,
+    heater_auto_builder_variant,
     parse_air_quality_reply,
     parse_air_quality_value_reply,
     parse_auto_humidity_reply,
@@ -151,6 +153,7 @@ from .plug_protocol import (
     CMD_CHECK_SECRET_KEY,
     CMD_READ_SECRET_KEY,
     ElectricReading,
+    IndicatorNotDisturb,
     PlugSessionState,
     build_child_lock_read_frame,
     build_child_lock_write_frame,
@@ -320,6 +323,11 @@ def appliance_features(model: str) -> frozenset[str]:
         features.add("air_quality")
     if "filter_state" in fam.capabilities:
         features.add("filter")
+    if "indicator_light" in fam.capabilities:
+        # H7121 only: IndicatorLightController, 33 16 <1|0>.  No read
+        # layout is evidenced, so state is optimistic (unknown until
+        # set from here); see async_set_indicator_light.
+        features.add("indicator_light")
     if fam.family in _TIMER_FAMILIES:
         features.add("timer")
     if fam.family in ("kettle_h7170", "kettle_h7171", "kettle_h7173",
@@ -413,8 +421,15 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.dehumidifier_run: DehumidifierRunState | None = None
         self.gear_position: GearPositionState | None = None
         self.kettle_diy: dict[int, KettleDiyGroup] = {}
-        # Heater auto variant is APK-gated; None means refuse to guess.
-        self.heater_auto_variant: str | None = None
+        # H7121 indicator light (no readback evidenced; None until set).
+        self.indicator_light: bool | None = None
+        # Heater auto variant is APK-gated.  It resolves at init only
+        # where the SKU list alone settles it (H7136/H7137/H7138/H713D/
+        # H713E -> "h7135_new"); every other model needs a
+        # goodsType/protocol/firmware identity read that is not traced,
+        # so it stays None and async_set_heater_auto refuses.
+        self.heater_auto_variant: str | None = heater_auto_builder_variant(
+            self.model)
         self.plug_session = PlugSessionState(model) if model in PLUG_MODELS else None
         # H5083-only V1 encrypted session; None for every plaintext
         # model, so their frames are never wrapped/unwrapped.
@@ -724,6 +739,14 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         await self._write(build_night_light_read_frame(self.model))
                     if self.model in ("H5086", "H5089"):
                         await self._write(build_child_lock_read_frame(self.model))
+                    if self.model == "H5086":
+                        # Indicator not-disturb window (AA 16): the
+                        # reply is parsed by PlugSessionState and
+                        # published via the notification handler; the
+                        # poll waiter is satisfied by the switch
+                        # reply, so this read cannot stall the poll.
+                        await self._write(
+                            build_indicator_not_disturb_read_frame(self.model))
                     if cap.energy:
                         await self._write(self.plug_session.electric_read_frame())
                     try:
@@ -914,6 +937,33 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             build_indicator_not_disturb_write_frame(self.model, info),
             build_indicator_not_disturb_read_frame(self.model),
             "plug indicator not-disturb")
+
+    async def async_set_plug_indicator_enabled(self, enabled: bool) -> None:
+        """H5086 indicator light on/off, preserving the stored window.
+
+        The 6-byte LightController payload always carries the full
+        not-disturb window (start/end + forever flag), so the enable
+        bit cannot be sent on its own.  The window is taken from the
+        last ``AA 16`` readback (polled every update); if no readback
+        has arrived yet, refuse rather than invent window bytes.
+        """
+        if self.plug_session is None:
+            raise ValueError(
+                f"Govee {self.model}: not a plug session")
+        current = self.plug_session.indicator_not_disturb
+        if current is None:
+            raise ValueError(
+                f"Govee {self.model}: indicator window unknown -- "
+                "no AA 16 readback yet; refusing to invent window bytes")
+        await self.async_set_plug_indicator_not_disturb(
+            IndicatorNotDisturb(
+                enable=bool(enabled),
+                start_hour=current.start_hour,
+                start_min=current.start_min,
+                end_hour=current.end_hour,
+                end_min=current.end_min,
+                forever=current.forever,
+            ))
 
     async def _async_plug_switch_write(self, enabled: bool, outlet: int) -> None:
         """Write one outlet and confirm it; never publish optimistic state.
@@ -1187,6 +1237,21 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self._async_write_family(
             frame, readback=build_child_lock_query(self.model),
             optimistic=optimistic)
+
+    async def async_set_indicator_light(self, enabled: bool) -> None:
+        """H7121 indicator light: ``33 16 <1|0>``.
+
+        No indicator-light read layout is evidenced in the APK
+        extract, so there is no readback frame: state is updated
+        optimistically and stays unknown until set from here.
+        """
+        self._require("indicator_light")
+        frame = build_indicator_light_write(self.model, enabled)
+
+        def optimistic() -> None:
+            self.indicator_light = enabled
+
+        await self._async_write_family(frame, optimistic=optimistic)
 
     async def async_set_shake(
         self, enabled: bool, *, speed: int | None = None,
@@ -2385,6 +2450,9 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "plug_switch_states": self.plug_session.switch_states if self.plug_session else None,
             "plug_night_light": self.plug_session.night_light if self.plug_session else None,
             "plug_child_lock": self.plug_session.child_lock if self.plug_session else None,
+            "plug_indicator_not_disturb": (
+                self.plug_session.indicator_not_disturb
+                if self.plug_session else None),
             "plug_switch_outcome": self.plug_switch_outcome,
             "plug_power_w": electric.power_w if electric else None,
             "plug_voltage_v": electric.voltage_v if electric else None,

@@ -18,6 +18,7 @@ from .generated_protocol_adapter import (
     build_segment_brightness as build_segment_brightness_mask,
 )
 from .protocol_h6179 import parse_h6179_command
+from .transport import xor_checksum
 
 SEGMENT_COUNT = 15
 ALL_SEGMENTS: tuple[int, ...] = tuple(range(1, SEGMENT_COUNT + 1))
@@ -264,6 +265,37 @@ def parse_static_write(
             segment_mask=None,
             whole_device_mask=0,
             rgb=command.values["rgb"],
+        )
+    if profile.command_grammar == "H6181":
+        # Pure-Python H6181 static routes: 0x0D static colour (RGB +
+        # Kelvin BE16 + companion RGB) and 0x02 colour effect (RGB +
+        # temperature flag + companion RGB). The temperature flag is not
+        # Kelvin and is not reported as one.
+        if len(packet) != 20 or packet[:2] != b"\x33\x05" or packet[2] not in (0x02, 0x0D):
+            return None
+        if xor_checksum(packet[:-1]) != packet[-1]:
+            return None
+        rgb = (packet[3], packet[4], packet[5])
+        if packet[2] == 0x02:
+            return ParsedStaticWrite(
+                operation=0x02,
+                segment_mask=profile.whole_device_mask,
+                whole_device_mask=profile.whole_device_mask,
+                rgb=rgb,
+            )
+        kelvin = int.from_bytes(packet[6:8], "big")
+        companion = (packet[8], packet[9], packet[10])
+        if kelvin and kelvin % 100:
+            raise ValueError("H6181 Kelvin must use 100 K steps")
+        if kelvin and companion != table_kelvin_rgb(kelvin):
+            raise ValueError("H6181 authored companion RGB does not match Kelvin")
+        return ParsedStaticWrite(
+            operation=0x0D,
+            segment_mask=profile.whole_device_mask,
+            whole_device_mask=profile.whole_device_mask,
+            rgb=None if kelvin else rgb,
+            kelvin=kelvin or None,
+            kelvin_companion_rgb=companion if kelvin else None,
         )
     generated = parse_command(packet, model, profile=profile)
     if generated is None or not hasattr(generated.opcode, "name"):

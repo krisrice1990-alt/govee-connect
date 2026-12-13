@@ -1182,17 +1182,26 @@ def family_state_value(state: FamilySensorState | None, value_key: tuple[object,
 #   -86), 20-byte ``BleUtils.generate20Bytes`` envelope with XOR
 #   checksum at [19], reply valid bytes are frame[2:19] (17 bytes;
 #   warning parsers read the first 7).
-# * No gateway (H5042/H5043/H5044) config entry, discovery matcher or
-#   coordinator exists in this integration, no GATT service/
-#   characteristic UUID literal appears in the h5042/h5043/gwcommon
-#   packages (the app's shared BLE manager owns it), and the compose
-#   readers are binding-flow reads, not a steady-state poll.  Wiring
-#   live acquisition therefore needs a gateway entry type first --
-#   it cannot be bolted onto the passive H5107/H5109/H5310 entries,
-#   whose BLE address is the sensor/gateway advertisement, not a
-#   proven GATT endpoint for these commands.  The pure request
-#   builders below are the evidenced frames a future gateway caller
-#   would send; nothing here opens a connection.
+# * No gateway (H5040/H5041/R5044/H5151) config entry, discovery
+#   matcher or coordinator exists in this integration, and no GATT
+#   service/characteristic UUID literal appears in the
+#   h5042/h5043/gwcommon packages (the app's shared BLE manager owns
+#   it).  The shared transport UUIDs the gateway controllers use are
+#   nevertheless evidenced in BleCommGroup and live in
+#   ``transport.py`` (service 00010203-...-1910, write ...-2b11,
+#   notify ...-2b10); ``gateway_coordinator.py`` runs the H5042 /
+#   H5043 / H5044 gateway session over them (manual address + model
+#   entry, because the advertised gateway name is unproven).  The
+#   compose readers are binding-flow reads, not a proven steady-state
+#   poll, and the 0xAC pair-info continuation framing is confirmed
+#   only by the reassembled layout the parser consumes, not by a
+#   capture.  Live acquisition still cannot be bolted onto the
+#   passive H5107/H5109/H5310 entries, whose BLE address is the
+#   sensor/gateway advertisement, not a proven GATT endpoint for
+#   these commands: the live route is a gateway entry bound to the
+#   same gateway the app bound the leaf to.  The pure request
+#   builders below are the evidenced frames the gateway coordinator
+#   sends; nothing here opens a connection.
 # * H5127 presence extras: ``H5127ParseUtils`` /
 #   ``parseIotStatus4Detail`` / ``onlyIdentifyHuman`` /
 #   ``radarSensitivity`` do not occur anywhere in the 7.6.21 Java or
@@ -1239,11 +1248,15 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         "H5107", "status_warning",
         "17-byte status frame + 7-byte warning ranges parsed; 7.6.21 "
         "Compose4ReadH5107 (h5043 gateway BLE, cmd 0x04 [sno] info, "
-        "cmd 0x08 [sno, 3/4] warnings) in the sub-device binding flow",
-        "a gateway (H5042/H5043/H5044) config entry/coordinator in "
-        "this integration, the gateway GATT service/characteristic "
-        "UUIDs, sno enumeration for bound sub-sensors, and proof the "
-        "binding-flow read is safe/repeatable as a steady-state poll",
+        "cmd 0x08 [sno, 3/4] warnings) in the sub-device binding flow; "
+        "live route exists through a manually-added H5043 gateway "
+        "entry (gateway_coordinator.py), not through this passive entry",
+        "a bound gateway entry for this passive entry (live acquisition "
+        "runs through the gateway entry, never from the sensor "
+        "advertisement), the gateway's advertised name (manual entry "
+        "only), confirmation of the 0xAC pair-info continuation "
+        "framing, and proof the binding-flow read is safe/repeatable "
+        "as a steady-state poll",
         "BLE capture (HCI snoop or proxy log) of the app reading an "
         "H5107 sub-sensor through its gateway outside binding: GATT "
         "service/characteristic UUIDs, notification registration, "
@@ -1254,11 +1267,16 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         "17-byte pool frame + scan-record window parsed; 7.6.21 "
         "Compose4ReadH5109 (h5042 gateway BLE, cmd 0x04 [sno], "
         "cmd 0x08 [sno, 0] temperature warning) in the binding flow; "
-        "widget scan-record form bytes 31..47",
-        "gateway entry/coordinator + GATT UUIDs as for H5107, and "
-        "the manufacturer-payload mapping of the scan-record window "
-        "(which AD structure/company id carries bytes 31..47 in a "
-        "scanner-reported advertisement)",
+        "widget scan-record form bytes 31..47; live route exists "
+        "through a manually-added H5042 gateway entry "
+        "(gateway_coordinator.py), not through this passive entry",
+        "a bound gateway entry for this passive entry (live acquisition "
+        "runs through the gateway entry), the gateway's advertised "
+        "name, confirmation of the 0xAC pair-info continuation "
+        "framing, proof the binding-flow read is safe as a "
+        "steady-state poll, and the manufacturer-payload mapping of "
+        "the scan-record window (which AD structure/company id "
+        "carries bytes 31..47 in a scanner-reported advertisement)",
         "gateway BLE capture as for H5107, plus a raw advertisement/"
         "scan-response capture of a standalone H5109 with name, "
         "company ids and full hex so the window can be mapped",
@@ -1266,9 +1284,15 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
     ("H5310", "pool"): SourceOnlyBoundary(
         "H5310", "pool",
         "17-byte pool frame parsed; 7.6.21 Compose4ReadH5310 "
-        "(h5043 gateway BLE, cmd 0x04 [sno]) in the binding flow",
-        "gateway entry/coordinator + GATT UUIDs as for H5107; "
-        "meaning of the packed third value and warning scales",
+        "(h5043 gateway BLE, cmd 0x04 [sno]) in the binding flow; "
+        "live route exists through a manually-added H5043 gateway "
+        "entry (gateway_coordinator.py), not through this passive entry",
+        "a bound gateway entry for this passive entry (live acquisition "
+        "runs through the gateway entry), the gateway's advertised "
+        "name, confirmation of the 0xAC pair-info continuation "
+        "framing, proof the binding-flow read is safe as a "
+        "steady-state poll; meaning of the packed third value and "
+        "warning scales",
         "gateway BLE capture as for H5107, with the pool sensor's "
         "displayed temperature/warning state recorded alongside",
     ),
@@ -1338,35 +1362,55 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
             ("H5058",
              "gateway sub-device (APK h5043 Controller4SetVolume4H5058New, "
              "gwsub LeakSubInfo; lasswellt ee34 multiSync decode is "
-             "account-MQTT push from the hub, wet bytes [14]/[16])",
-             "a gateway entry/coordinator + GATT UUIDs + sno enumeration "
-             "(as H5107), and any BLE advertisement parser; account "
-             "MQTT/BFF lane is out of scope",
+             "account-MQTT push from the hub, wet bytes [14]/[16]); "
+             "live route exists through a manually-added H5043 gateway "
+             "entry (gateway_coordinator.py)",
+             "a bound H5043 gateway entry for a standalone leaf (live "
+             "acquisition runs through the gateway entry), the "
+             "gateway's advertised name, confirmation of the 0xAC "
+             "pair-info continuation framing, and any BLE advertisement "
+             "parser; account MQTT/BFF lane is out of scope",
              "gateway BLE capture outside binding reading a bound "
              "H5058 (GATT UUIDs, request/reply frames, sno, dry/wet "
              "trips, gateway model + firmware)"),
             ("H5059",
              "gateway sub-device behind H5044 (lasswellt issue-87 "
              "diagnostics: BFF sno 0-4, ee34 wet bytes [14]/[16] over "
-             "account MQTT; no APK BLE advertisement parser)",
-             "gateway entry/coordinator + GATT UUIDs + sno enumeration; "
-             "account MQTT/BFF lane is out of scope",
+             "account MQTT; no APK BLE advertisement parser); live "
+             "route exists through a manually-added H5044 gateway "
+             "entry (gateway_coordinator.py)",
+             "a bound H5044 gateway entry for a standalone leaf (live "
+             "acquisition runs through the gateway entry), the "
+             "gateway's advertised name, and confirmation of the 0xAC "
+             "pair-info continuation framing; account MQTT/BFF lane "
+             "is out of scope",
              "gateway BLE capture as for H5058, with single-probe trips "
              "to label probe bytes"),
             ("H5830",
              "H5151-family gateway sub-device in APK catalogue/UI "
              "(h5151 leak dialogs, LeakSubInfo fields); no BLE "
-             "advertisement parser in 7.6.21",
+             "advertisement parser in 7.6.21; type-4 sub-leak dispatch "
+             "exists through a manually-added H5044 gateway entry "
+             "(ParseUtils4H5044SubLeak, gateway_coordinator.py)",
+             "a bound H5044 gateway entry for the type-4 route, or an "
              "H5151 gateway entry/coordinator, its sub-device channel "
-             "layout and sno enumeration; account lane out of scope",
+             "layout and sno enumeration for the H5151 route; account "
+             "lane out of scope",
              "H5151 gateway BLE capture reading a bound H5830 "
-             "(GATT UUIDs, frames, dry/wet/level trips, firmware)"),
+             "(GATT UUIDs, frames, dry/wet/level trips, firmware), or "
+             "an H5044 capture showing a bound type-4 sub-device"),
         )
     },
     **{
         (model, "gateway"): SourceOnlyBoundary(
             model, "gateway", evidenced, missing, capture,
         )
+        # H5042/H5043/H5044 are NOT here: they have a live gateway
+        # entry (gateway_coordinator.py, manual address + model).
+        # Their remaining gaps live in
+        # gateway_protocol.GATEWAY_REMAINING_GAPS, not in this
+        # no-live-path registry.  H5040/H5041/R5044/H5151 stay
+        # blocked: no traced sub-device info-read controller.
         for model, evidenced, missing, capture in (
             ("H5040",
              "Wi-Fi gateway for 433 MHz sub-devices (APK com.govee."
@@ -1383,32 +1427,6 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
              "gateway variant (APK gateway H5041MainModel/SkuH5041 only)",
              "as H5040, plus which sub-device families it serves",
              "as H5040, on an H5041"),
-            ("H5042",
-             "gateway BLE read frames evidenced for bound sub-devices "
-             "(Compose4ReadH5109 cmd 0x04 [sno], cmd 0x08 [sno, 0]; "
-             "controllers extend base2light AbsMustController4Read, "
-             "shared service 00010203-...-1910 / write ...-2b11 in "
-             "BleCommGroup)",
-             "gateway entry/discovery (advertised name unproven), sno "
-             "enumeration (Controller4SubDeviceNum cmd 0x03 reply "
-             "layout untraced), proof binding reads are safe as a "
-             "steady-state poll, encryption/session requirements",
-             "gateway BLE capture outside binding: advertisement, "
-             "GATT UUIDs actually used, sub-device list + info/warning "
-             "replies, firmware"),
-            ("H5043",
-             "gateway BLE reads evidenced (Compose4ReadH5107/H5310 "
-             "cmd 0x04, warnings cmd 0x08; Item4H5043 needBle=true, "
-             "goods 158; shared base2light UUIDs as H5042)",
-             "as H5042: discovery identity, sno enumeration reply, "
-             "steady-state safety, session requirements",
-             "as H5042, on an H5043 with H5107/H5310/H5058 bound"),
-            ("H5044",
-             "gateway item in APK (h5043.pact Item4H5044, needBle=true "
-             "via AbsItem4Gateway); leak hub in lasswellt diagnostics "
-             "(H5059 sno map, account MQTT)",
-             "as H5043, plus sprinkler H5901 sub-device unknowns",
-             "as H5042, on an H5044"),
             ("R5044",
              "catalogue gateway variant only (inventory-sensors-lan 1.2)",
              "any APK class, advertisement identity or frame evidence "
@@ -1431,34 +1449,70 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         )
         for model, evidenced, missing, capture in (
             ("H5192",
-             "no class/broadcast parser in APK evidence (goods 282); "
-             "lasswellt probe_thermometer decode is account-MQTT "
-             "ptReal pull, not local BLE",
-             "BLE advertisement layout or direct GATT caller; account "
-             "MQTT lane out of scope; cloud entities only if the "
-             "Developer API reports known capabilities (no dump)",
-             "raw advertisement/scan-response capture + app BLE "
-             "session capture, or a Developer-API capability/state dump"),
+             "2-probe Wi-Fi meat thermometer with base; PULL device: "
+             "never volunteers a reading (lasswellt v2026.9.2, "
+             "#174/#185, real hardware -- a 10 K change with the app "
+             "closed produced zero frames); answers read requests "
+             "over account AWS IoT ptReal only (register map in "
+             "lasswellt docs/govee-protocol-reference.md §6.8); BFF "
+             "lastDeviceData stays {\"online\": false} permanently; "
+             "no BLE advertisement layout -- Bluetooth-Devices/"
+             "govee-ble parser.py (Ubuntu mirror, blob dec6451f, read "
+             "2026-12-13) has no H5192; its BBQ-probe branch covers "
+             "H5181-H5185/H5191/H5198 only",
+             "an AWS IoT account transport in this tree (none exists: "
+             "ptReal here is LAN-only, lan_coordinator.py) plus the "
+             "ptReal read-packet builders (build_probe_read_packet / "
+             "build_limits_read_packet) and status-frame int16 "
+             "endianness from lasswellt api/probe_thermometer.py; "
+             "cloud entities only if the Developer API reports known "
+             "capabilities (no dump)",
+             "already captured upstream (lasswellt #174 fixtures); "
+             "in-tree unblock is the AWS IoT transport + packet "
+             "builders, not another capture"),
             ("H5194",
-             "4-probe sibling in account-MQTT decode only (lasswellt "
-             "issue 197 capture); APK 7.6.21 has UI resources, no "
-             "broadcast parser traced",
+             "4-probe sibling of H5192 on the same transport, "
+             "registers and checksum (lasswellt 4730b8f, issue #197, "
+             "real hardware); PROBE_COUNT_BY_SKU {H5192: 2, H5194: "
+             "4}; status frame byte 1 == 0x0F, six int16 per probe, "
+             "16 bytes apart, offsets {1: 10, 2: 26}, SENTINEL "
+             "0xFFFF, SCALE 100.0, XOR checksum; APK 7.6.21 has UI "
+             "resources, no broadcast parser traced; govee-ble has "
+             "no H5194 either",
              "as H5192",
              "as H5192, on an H5194"),
             ("H5196",
              "Wi-Fi meat thermometer, catalogue only in evidence; no "
-             "broadcast parser, no cloud dump",
-             "local layout and Developer-API capability grammar",
-             "Developer-API dump and/or BLE capture"),
+             "broadcast parser, no cloud dump, no register map; "
+             "govee-ble has no H5196; same product family as H5192/"
+             "H5194 (Wi-Fi base + wireless probes) but no per-SKU "
+             "transport proof",
+             "per-SKU AWS IoT register map (as lasswellt #174/#197 "
+             "did for H5192/H5194) or a Developer-API capability/"
+             "state dump",
+             "Developer-API dump and/or AWS IoT capture with known "
+             "probe temperatures, as lasswellt #174 did for H5192"),
             ("H5199",
-             "Wi-Fi meat thermometer; APK UI resources only, no "
-             "broadcast parser traced, no cloud dump",
+             "Wi-Fi meat thermometer (2 probes, Wi-Fi + Bluetooth "
+             "base per its manual); APK UI resources only, no "
+             "broadcast parser traced, no cloud dump, no register "
+             "map; govee-ble has no H5199",
              "as H5196",
              "as H5196, on an H5199"),
             ("H5610",
-             "Wi-Fi meat thermometer, catalogue icon only in 7.6.21",
-             "as H5196",
-             "as H5196, on an H5610"),
+             "Wi-Fi meat thermometer; readings ARE decoded from its "
+             "Bluetooth signal by homebridge-govee (issue #1425, "
+             "beta 11.41.1-beta.17: one temperature tile per probe "
+             "plus a base battery tile; a probe's tile appears the "
+             "first time that probe is plugged in); exact BLE "
+             "advertisement byte layout not yet retrieved -- the "
+             "homebridge H5610 commit diff was not indexed/retrievable "
+             "in this session",
+             "the exact BLE advertisement layout (company id, "
+             "offsets, scale, battery byte) from the homebridge-govee "
+             "H5610 commit (11.41.1-beta.17)",
+             "the homebridge-govee H5610 commit diff, or a raw "
+             "advertisement capture with known probe temperatures"),
         )
     },
     **{
@@ -1497,12 +1551,17 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         "H5901", "water_timer",
         "pure APK grammar traced (apk_trace_protocol.py): IoT status "
         "parser, direct-BLE read builders, gateway status read and "
-        "valve frame builder; no production module imports it",
-        "live session/acquisition (gateway entry/GATT UUIDs/sno "
-        "enumeration or direct-BLE session proof), Developer-API "
-        "capability dump, and fail-safe valve behaviour proof; the "
-        "valve must not be operated before fail-safe behaviour is "
-        "established (a stuck-open valve floods)",
+        "valve frame builder; the valve frame builder is imported by "
+        "no production module. A "
+        "gateway entry now exists (H5042/H5043/H5044, "
+        "gateway_coordinator.py) and the coordinator sends the "
+        "evidenced AA 04 [sno] status read, but keeps the reply "
+        "uninterpreted and creates no H5901 entities",
+        "the mapping from the AA 04 gateway status reply to the "
+        "traced H5901IotStatus raw layout, a direct-BLE session "
+        "proof, a Developer-API capability dump, and fail-safe valve "
+        "behaviour proof; the valve must not be operated before "
+        "fail-safe behaviour is established (a stuck-open valve floods)",
         "gateway/direct-BLE capture of the app reading H5901 status "
         "outside binding, plus hardware fail-safe evidence (power/"
         "connection loss valve state) before any control wiring",
@@ -1511,7 +1570,13 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         "H5210", "climate",
         "thermo-hygrometer mini, catalogue only (goods 407); no "
         "parser class in APK evidence and no community BLE parser "
-        "(govee-ble supported list has no H5210)",
+        "(govee-ble supported list has no H5210); verified again "
+        "2026-12-13: govee-ble parser.py (Ubuntu mirror, blob "
+        "dec6451f) contains no H5210 string, the HA govee_ble "
+        "supported-devices list has no H5210, and the openHAB Govee "
+        "binding lists no H5210; the device is brand-new -- FCC ID "
+        "2A7VD-H5210 granted 2026-11-23 (Smart Thermo-Hygrometer "
+        "mini, 2402-2480 MHz)",
         "advertisement layout (company id, offsets, battery/error "
         "byte) -- sibling layouts must not be inherited by name",
         "raw advertisement + scan-response capture with displayed "
@@ -1611,8 +1676,8 @@ def build_gateway_subdevice_info_request(sno: int) -> bytes:
     ControllerInfo, H5109 via h5042 Controller4SubDeviceInfo4Bind --
     all AbsMustController4Read (read pro 0xAA) in the binding flow.
     The reply's valid bytes (frame[2:19]) are the 17-byte status/
-    pool frame the parsers above consume.  Pure builder only: no
-    gateway transport is wired (see SOURCE_ONLY_BOUNDARIES).
+    pool frame the parsers above consume.  Pure builder: the live
+    caller is ``gateway_coordinator.GoveeGatewayCoordinator``.
     """
     return _gateway_frame(0x04, bytes([_check_sno(sno)]))
 

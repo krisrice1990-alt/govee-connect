@@ -778,6 +778,129 @@ H617C_MUSIC_VARIANTS = tuple(
     for variant in H6102_MUSIC_VARIANTS
 )
 
+# Batch 1 richer-profile ports (teh-hippo/ha-govee-led-ble@7a9b07a, MIT):
+# H617F relabels the H617A selectors; H61E5 takes the first 11 H61F5
+# selectors (no splash/spring/meteor/ripple/orbit); H6127/H6117 relabel
+# the H6102 RGBIC set; H618A/H619A use the same dreamcolor transform as
+# H617C above, with the 0x37 day-and-night speed default pinned to 10.
+H617F_MUSIC_VARIANTS = tuple(
+    replace(
+        variant,
+        evidence=variant.evidence.replace("H617A ", "H617F "),
+        requires_physical_ic_count=True,
+    )
+    if variant.mode_code in (0x32, 0x33, 0x34, 0x35, 0x37)
+    else replace(variant, evidence=variant.evidence.replace("H617A ", "H617F "))
+    for variant in H617A_MUSIC_VARIANTS
+)
+
+H61E5_MUSIC_VARIANTS = tuple(
+    replace(variant, evidence=variant.evidence.replace("H61F5 ", "H61E5 "))
+    for variant in H61F5_MUSIC_VARIANTS[:11]
+)
+
+H6127_MUSIC_VARIANTS = tuple(
+    replace(variant, evidence="H6127 revision-qualified RGBIC onboard music")
+    for variant in H6102_MUSIC_VARIANTS
+)
+
+H6117_MUSIC_VARIANTS = tuple(
+    replace(variant, evidence="H6117 RGBIC compatibility hypothesis")
+    for variant in H6102_MUSIC_VARIANTS
+)
+
+
+def _dreamcolor_music_variants(model: str) -> tuple[MusicVariant, ...]:
+    """DreamColor RGBIC palette/parameter contract shared by H617C/H618A/H619A.
+
+    Same transform as H617C_MUSIC_VARIANTS above, plus the 0x37
+    day-and-night speed default pinned to 10 for H618A/H619A.
+    """
+    return tuple(
+        replace(
+            variant,
+            evidence=f"{model} RGBIC palette and physical-IC parameter contract",
+            layout="music_body" if variant.layout == "h6099_music_parameters" else variant.layout,
+            style_companions=(0x50, 0x14)
+            if variant.mode_code == 0x30
+            else (0x0564, 0x1446)
+            if variant.mode_code == 0x31
+            else variant.style_companions,
+            gradient_companions=(99, 98) if variant.mode_code == 0x32 else variant.gradient_companions,
+            piano_derived_half=True if variant.mode_code == 0x34 else variant.piano_derived_half,
+            direction_values=(("clockwise", 0, 5), ("counterclockwise", 2, 5), ("two_way", 1, 3))
+            if variant.mode_code == 0x35
+            else variant.direction_values,
+            parameters=tuple(
+                replace(spec, default=10)
+                if variant.mode_code == 0x37 and spec.profile_key == "speed"
+                else replace(spec, wire_field="piece_num")
+                if variant.mode_code == 0x35 and spec.profile_key == "direction"
+                else spec
+                for spec in variant.parameters
+            ),
+        )
+        for variant in H6102_MUSIC_VARIANTS
+    )
+
+
+H618A_MUSIC_VARIANTS = _dreamcolor_music_variants("H618A")
+H619A_MUSIC_VARIANTS = _dreamcolor_music_variants("H619A")
+
+
+# H6181-family music variants (worker-a, 2026-12-13) — teh-hippo/
+# ha-govee-led-ble@7a9b07a music_semantics.py H6139 L139, H6159 L164,
+# H6182 L214, MIT, transcribed exactly. Layout "h6181_music_body" is
+# NOT in COMPANION_MUSIC_LAYOUTS: this repo has no codec for the A3
+# companion upload, so these variants only authorize the 0x13 selector
+# (build_music_mode); the palette upload hippo requires before the
+# selector is NOT ported and stays refused.
+def _h6181_music_variants(model: str) -> tuple[MusicVariant, ...]:
+    """H6181-family onboard music: dynamic/soft selectors + Bloom/Radiant palettes."""
+    # Hippo's H6182 selector evidence differs from H6139/H6159 (onboard
+    # sound response / later-controller soft selector); the palette
+    # variants are identical across the three.
+    dynamic_evidence = (
+        "H6182 onboard sound response"
+        if model == "H6182"
+        else f"{model} revision-qualified dynamic selector"
+    )
+    soft_evidence = (
+        "H6182 later-controller soft selector"
+        if model == "H6182"
+        else f"{model} revision-qualified soft selector"
+    )
+    palette_qualifier = "revision-qualified" if model == "H6182" else "onboard"
+    return (
+        MusicVariant(0, dynamic_evidence),
+        MusicVariant(1, soft_evidence),
+        MusicVariant(
+            48,
+            f"{model} {palette_qualifier} Bloom palette",
+            "h6181_music_body",
+            bytes.fromhex("3001ff00000a50"),
+            supports_style=True,
+            style_companions=(80, 20),
+            palette_bounds=(1, 8),
+            supports_fixed_colour=False,
+        ),
+        MusicVariant(
+            49,
+            f"{model} {palette_qualifier} Radiant palette",
+            "h6181_music_body",
+            bytes.fromhex("3101ff000005640a"),
+            supports_style=True,
+            style_companions=(0x0564, 0x1446),
+            palette_bounds=(1, 8),
+            supports_fixed_colour=False,
+        ),
+    )
+
+
+H6139_MUSIC_VARIANTS = _h6181_music_variants("H6139")
+H6159_MUSIC_VARIANTS = _h6181_music_variants("H6159")
+H6182_MUSIC_VARIANTS = _h6181_music_variants("H6182")
+
 _H6076_MODE = import_module(
     "custom_components.govee_connect.generated_protocol.h6076_music_write"
 ).H6076MusicWrite.MusicMode

@@ -70,6 +70,7 @@ from .const import (
 )
 from .effect_setup import get_effect_backend
 from .firmware_version import FirmwareVersion
+from .gateway_protocol import GATEWAY_MODELS
 from .plug_protocol import matter_routing_decision
 from .h6102_protocol import H6102_PACTS
 from .schema_compat import vol
@@ -858,7 +859,11 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
     def _show_user_form(
         self, *, errors: dict[str, str] | None = None, step_id: str = "user"
     ) -> ConfigFlowResult:
-        models = [*MODEL_PROFILES.keys(), *sorted(APPLIANCE_MODELS), *sorted(PASSIVE_SENSOR_MODELS)]
+        # Gateway models H5042/H5043/H5044 are manual-entry only: their
+        # advertised BLE name is unproven, so Bluetooth discovery still
+        # refuses them and only an explicit address + model creates a
+        # gateway entry (validated by connecting and enumerating).
+        models = [*MODEL_PROFILES.keys(), *sorted(APPLIANCE_MODELS), *sorted(PASSIVE_SENSOR_MODELS), *sorted(GATEWAY_MODELS)]
         return self.async_show_form(
             step_id=step_id,
             data_schema=vol.Schema(
@@ -877,7 +882,7 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] | None = None,
     ) -> ConfigFlowResult:
         current = entry.data.get(CONF_MODEL)
-        models = [*MODEL_PROFILES.keys(), *sorted(APPLIANCE_MODELS), *sorted(PASSIVE_SENSOR_MODELS)]
+        models = [*MODEL_PROFILES.keys(), *sorted(APPLIANCE_MODELS), *sorted(PASSIVE_SENSOR_MODELS), *sorted(GATEWAY_MODELS)]
         default = current if isinstance(current, str) and current in models else models[0]
         return self.async_show_form(
             step_id="reconfigure",

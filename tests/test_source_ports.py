@@ -188,7 +188,11 @@ class ConstRowPortTests(unittest.TestCase):
     def test_corrected_models_not_in_legacy_catalogue(self):
         const = (PKG / "const.py").read_text()
         legacy = const.split("_LEGACY_GENERIC_RGB_MODELS = (", 1)[1]
-        legacy = legacy.split("BLE_DISCOVERABLE_MODELS", 1)[0]
+        # Only the two generic tuple literals: the span up to
+        # BLE_DISCOVERABLE_MODELS now also contains the worker-a
+        # H6181-family profiles, whose command_grammar="H6181"
+        # strings would false-positive the H6181 check below.
+        legacy = legacy.split("_LEGACY_GENERIC_RGB_MODELS +=", 1)[0]
         for model in ("H6006", "H6181", "H6022", "H60B0", "H7015"):
             self.assertNotIn(f'"{model}"', legacy, model)
             self.assertIn(f'"{model}": ModelProfile(', const, model)

@@ -29,18 +29,18 @@ Owner checks: [HARDWARE-TEST.md](HARDWARE-TEST.md).
 | BLE plug H5081 | Insufficient evidence (no APK BLE package) — unsupported locally |
 | BLE appliances H710x–H717x | 54/57 models in 25 family groups implementable beyond power (mode/gear/temp/humidity/timer/lock/etc in `appliance_family_protocol.py`); H7106/H7112/H7149 insufficient beyond power (H7149 rhythm write only). Entity wiring for mode controls done 0.3.1 (`appliance_control_entities.py`); gated variants refuse rather than guess |
 | BLE climate sensors | Added H5053, H5111, H5171, H5220 advertisement parsing (wired into passive climate entities) |
-| BLE gateway/pool/presence | H5107 advertisement sub-sensor slots + H5127 occupancy/motion live; H5109/H5310 pool, H5107 status/warning, H5127 extras parsers + ingest tested. 7.6.21 caller for pool/status/warning is BLE **to an H5042/H5043/H5044 gateway** during sub-device binding (`Compose4ReadH5107/H5109/H5310`, read cmd 0x04 `[sno]`, warning cmd 0x08); no gateway entry/discovery/coordinator or GATT UUID evidence here, so live acquisition is refused by guard, not invented; H5127 extras IoT/source-only |
+| BLE gateway/pool/presence | H5107 advertisement sub-sensor slots + H5127 occupancy/motion live; H5109/H5310 pool, H5107 status/warning live through a manual H5042/H5043/H5044 gateway entry (`gateway_coordinator.py`: enumeration, per-sno reads, entities; hardware-unproven). 7.6.21 caller for pool/status/warning is BLE **to an H5042/H5043/H5044 gateway** during sub-device binding (`Compose4ReadH5107/H5109/H5310`, read cmd 0x04 `[sno]`, warning cmd 0x08); advertised gateway name unproven (manual entry only), 0xAC continuation framing capture-unproven, steady-state poll safety unproven; H5127 extras IoT/source-only |
 | Buttons | Complete: H5122/H5125/H5126 + H5130 already parsed; no other button SKU in evidence |
-| Leak H5054/H5058/H5059/H5830 | **Unsupported locally** as a live path: pure APK sub-device parsers traced for H5058/H5059/H5830 (`apk_trace_protocol.py`, not imported by production code), H5054 is 433 MHz RF-only; no gateway entry/session/acquisition wired |
+| Leak H5054/H5058/H5059/H5830 | H5058/H5059/H5830 live **via a manual H5042/H5043/H5044 gateway entry** (leak entities from gateway reads + unsolicited EE reports; hardware-unproven). H5054 is 433 MHz RF-only; no gateway entry/session/acquisition wired for it |
 | LAN ptReal | Envelope/segment/scene/music layouts implemented (`lan_ptreal_protocol.py`), incl. parameter-less library scenes; scene library cache-only by default with explicit one-shot download/refresh option, no-cache/corrupt-cache cold start graceful, cached scenes offline, failed refresh preserves cache; per-model acceptance still gated/unproven; raw-hex wire variant not present in APK — not implemented |
 | BLE lights | 44 explicit profiles (incl. H619Z, H1232/H1252 ceiling, H3001, H615B) + 396 catalogue-basic; BLE zone frames for H1250/H601F and generic-396 scene/music/segment/CT: insufficient evidence, guard refuses invented frames. H601F main/background zones are wired through cloud segmented capabilities (optimistic, hardware-unproven) |
-| Water timer H5901/H5044, cameras, Matter-only | H5901 pure grammar traced (status/reads/valve frame, production-unimported); live session unwired and valve not operated pending fail-safe proof. Cameras/Matter-only: insufficient evidence / use HA Matter |
+| Water timer H5901/H5044, cameras, Matter-only | H5901 pure grammar traced (status/reads/valve frame); the gateway entry sends the evidenced AA 04 `[sno]` status read but keeps the reply uninterpreted and creates no entities, and the valve is never operated pending fail-safe proof. Cameras/Matter-only: insufficient evidence / use HA Matter |
 | Gateway/Wi-Fi sensors (cloud values) | Cloud-only — unsupported locally |
 
 Counts: plugs 8 wired (H5080/H5082/H5083/H5085/H5086/H5089/H5160/H5161;
 H5085 Matter-preferred) + 1 insufficient (H5081);
 appliances 25/28 groups implementable, 3 models insufficient beyond
-power; sensors 4 climate models wired + H5107/H5127 advertisement wiring live, H5109/H5310/H5107-status/H5127-extras ingest-only (gateway-bound/IoT caller, see summary);
+power; sensors 4 climate models wired + H5107/H5127 advertisement wiring live, H5109/H5310/H5107-status live via a manual gateway entry, H5127-extras ingest-only (gateway-bound/IoT caller, see summary);
 lights/rest 21 family rows: 10 implementable (already), 2 cloud-only,
 9 insufficient (rows overlap; plug/appliance rows superseded by the
 plug/appliance sections below).
@@ -195,7 +195,9 @@ Evidence: decompiled Govee Home APK packages `com/govee/h5080` and
   in the parser — confirm against a real plug/app UI before naming
   HA sensors `total_increasing` kWh.
 - Child lock `0x1F` is wired with an entity (H5086/H5089);
-  indicator `0x16` has a builder/coordinator method but no entity.
+  indicator `0x16` is wired with an entity since worker-e
+  2026-12-13 (H5086 only: enable switch preserving the polled
+  `AA 16` not-disturb window; refuses until a readback arrives).
   Other evidenced cmds (not implemented): basic info `0x07`,
   exception state `0x17`, time monitor `0x1A`, power warning `0x27`
   (`ble/controller/ControllerProtocol.smali` + controller

@@ -149,6 +149,13 @@ def _install_stubs():
         f"{PKG_NAME}.appliance_coordinator",
         GoveeApplianceCoordinator=type("GoveeApplianceCoordinator", (), {}),
     )
+    # Gateway coordinator is a separate lane (batch 2): this file tests
+    # passive entities only, so it stays stubbed here like the
+    # appliance coordinator above.
+    stubs[f"{PKG_NAME}.gateway_coordinator"] = _module(
+        f"{PKG_NAME}.gateway_coordinator",
+        GoveeGatewayCoordinator=type("GoveeGatewayCoordinator", (), {}),
+    )
     stubs[f"{PKG_NAME}.coordinator"] = _module(
         f"{PKG_NAME}.coordinator",
         GoveeBLECoordinator=type("GoveeBLECoordinator", (), {}),

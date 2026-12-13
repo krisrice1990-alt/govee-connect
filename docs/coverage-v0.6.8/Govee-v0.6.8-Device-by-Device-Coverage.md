@@ -1157,11 +1157,11 @@ For each row, resolve the explicit remaining work using the supplied APK Java/sm
 
 - APK: 7.6.21:categories.json,sku_ic.json | 7.7.10:categories.json,sku_ic.json
 - Implementation bucket: WIRED_PLUG_OR_APPLIANCE
-- BLE/local code present: authenticated outlet switching: 1 outlet(s); extras=outlet_0, child_lock; energy/current/voltage/power; child lock; electric notification parsing
+- BLE/local code present: authenticated outlet switching: 1 outlet(s); extras=outlet_0, child_lock, indicator; energy/current/voltage/power; child lock; indicator light (enable only, preserves polled AA 16 window); electric notification parsing
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Energy/runtime units and real-load readings unverified; source-only indicator/power-warning functions need explicit wiring check; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: Energy/runtime units and real-load readings unverified; power warning (0x27) still unwired (write-only, no readback, v1/v2 form rule and threshold unit unknown); basic info 0x07 / exception 0x17 / time monitor 0x1A have no payload builders traced; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: plug_protocol.capability_for / plug_entity_keys
 

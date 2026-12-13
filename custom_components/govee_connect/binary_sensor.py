@@ -9,6 +9,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .appliance_entity import GoveePassiveSensorEntity
+from .gateway_coordinator import GoveeGatewayCoordinator
+from .gateway_protocol import (
+    GatewayLeakDescriptor,
+    gateway_leak_descriptors,
+    gateway_leak_value,
+)
 from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
 from .sensor_family_protocol import (
     FAMILY_SENSOR_MODELS,
@@ -24,6 +30,51 @@ async def async_setup_entry(
     hass: HomeAssistant, config_entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     """Dispatch LAN connectivity and passive BLE binary sensors."""
+    if isinstance(config_entry.runtime_data, GoveeGatewayCoordinator):
+        coordinator = config_entry.runtime_data
+        # Gateway sub-device binary fields (leak, online, warning
+        # enabled, power save, gateway warning) are created as their
+        # data actually arrives over the gateway session.
+        added: set[str] = set()
+
+        def add_gateway_entities() -> None:
+            data = coordinator.data
+            if data is None:
+                return
+            new: list[GoveeGatewayFamilyBinarySensor | GoveeGatewayLeakBinarySensor] = []
+            for leaf_model, state in sorted(data.family_states.items()):
+                for descriptor in family_entity_descriptors(state):
+                    if descriptor.platform != "binary_sensor":
+                        continue
+                    key = f"{leaf_model}:{descriptor.unique_suffix}"
+                    if key in added:
+                        continue
+                    added.add(key)
+                    new.append(
+                        GoveeGatewayFamilyBinarySensor(
+                            coordinator, leaf_model, descriptor
+                        )
+                    )
+            for sno in sorted(data.leaks):
+                reading = data.leaks[sno]
+                for descriptor in gateway_leak_descriptors(reading):
+                    if descriptor.platform != "binary_sensor":
+                        continue
+                    key = f"leak:{descriptor.unique_suffix}"
+                    if key in added:
+                        continue
+                    added.add(key)
+                    new.append(
+                        GoveeGatewayLeakBinarySensor(coordinator, sno, descriptor)
+                    )
+            if new:
+                async_add_entities(new)
+
+        add_gateway_entities()
+        config_entry.async_on_unload(
+            coordinator.async_add_listener(add_gateway_entities)
+        )
+        return
     if isinstance(config_entry.runtime_data, GoveePassiveSensorCoordinator):
         coordinator = config_entry.runtime_data
         if coordinator.model in FAMILY_SENSOR_MODELS:
@@ -156,6 +207,13 @@ _BINARY_DEVICE_CLASSES = {
     "connectivity": BinarySensorDeviceClass.CONNECTIVITY,
     "problem": BinarySensorDeviceClass.PROBLEM,
 }
+# Moisture exists in real Home Assistant; resolve it defensively so a
+# minimal stub enum without MOISTURE still imports this module.
+if getattr(BinarySensorDeviceClass, "MOISTURE", None) is not None:
+    _BINARY_DEVICE_CLASSES["moisture"] = BinarySensorDeviceClass.MOISTURE
+# Battery device class for leak low-battery binaries, same guard.
+if getattr(BinarySensorDeviceClass, "BATTERY", None) is not None:
+    _BINARY_DEVICE_CLASSES["battery"] = BinarySensorDeviceClass.BATTERY
 
 
 class GoveeFamilyBinarySensor(_GoveePassivePresenceSensor):
@@ -177,6 +235,65 @@ class GoveeFamilyBinarySensor(_GoveePassivePresenceSensor):
         data = self.coordinator.data
         value = family_state_value(
             data if isinstance(data, FamilySensorState) else None,
+            self.descriptor.value_key,
+        )
+        return value if isinstance(value, bool) else None
+
+
+class GoveeGatewayFamilyBinarySensor(_GoveePassivePresenceSensor):
+    """One gateway H5107/H5109/H5310 binary field, created on arrival."""
+
+    def __init__(
+        self,
+        coordinator: GoveeGatewayCoordinator,
+        leaf_model: str,
+        descriptor: FamilyEntityDescriptor,
+    ) -> None:
+        super().__init__(coordinator, descriptor.unique_suffix)
+        self.leaf_model = leaf_model
+        self.descriptor = descriptor
+        self._attr_name = f"{leaf_model} {descriptor.name}"
+        # Leaf-qualified: two leaf models share the gateway address.
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}"
+            f"_{leaf_model.lower()}_{descriptor.unique_suffix}"
+        )
+        if descriptor.device_class in _BINARY_DEVICE_CLASSES:
+            self._attr_device_class = _BINARY_DEVICE_CLASSES[descriptor.device_class]
+        if descriptor.diagnostic:
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def is_on(self) -> bool | None:
+        value = family_state_value(
+            self.coordinator.family_state(self.leaf_model),
+            self.descriptor.value_key,
+        )
+        return value if isinstance(value, bool) else None
+
+
+class GoveeGatewayLeakBinarySensor(_GoveePassivePresenceSensor):
+    """One gateway leak sub-device binary field (leak/online/warning)."""
+
+    def __init__(
+        self,
+        coordinator: GoveeGatewayCoordinator,
+        sno: int,
+        descriptor: GatewayLeakDescriptor,
+    ) -> None:
+        super().__init__(coordinator, descriptor.unique_suffix)
+        self._sno = sno
+        self.descriptor = descriptor
+        self._attr_name = descriptor.name
+        if descriptor.device_class in _BINARY_DEVICE_CLASSES:
+            self._attr_device_class = _BINARY_DEVICE_CLASSES[descriptor.device_class]
+        if descriptor.diagnostic:
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def is_on(self) -> bool | None:
+        value = gateway_leak_value(
+            self.coordinator.leak_reading(self._sno),
             self.descriptor.value_key,
         )
         return value if isinstance(value, bool) else None

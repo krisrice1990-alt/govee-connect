@@ -186,11 +186,11 @@ APK_REPORTED = {
 HARDWARE_VERIFIED = ["H613E"]  # RGB + 5000 K; docs/BLE_EVIDENCE.md, EVIDENCE-LEDGER
 ALIAS_TOKENS = {"B5178": "H5178"}  # advertisement-name alias, not a SKU
 
-# No live local path, beyond sensor_family_protocol.SENSOR_GAP_MODELS (22)
+# No live local path, beyond sensor_family_protocol.SENSOR_GAP_MODELS (19)
 # and the parser-only pool pair.  Each entry: route/blocker summary.
+# H5109/H5310 left this dict in batch 2: live via a gateway entry
+# (gateway_protocol.GATEWAY_MEDIATED_LIVE_MODELS).
 EXTRA_NO_LIVE_LOCAL = {
-    "H5109": ("none (gateway-BLE parser/ingest only)", "pool frame parsed; no gateway entry/GATT/steady-state caller"),
-    "H5310": ("none (gateway-BLE parser/ingest only)", "pool frame parsed; no gateway entry/GATT/steady-state caller"),
     "H5901": ("none local; cloud capability unknown", "pure grammar traced (IoT status, direct-BLE reads, valve frame); live session/acquisition unwired, valve not operated; needs fail-safe proof + account dump"),
     "H5081": ("cloud only (listing); no BLE", "no APK BLE package/reference in checked layers; cloud entities only if it reports known grammar"),
     "H1250": ("none local; cloud toggles dead, LAN ptReal ignored", "zone serializer not evidenced; only evidenced zone path is account/AWS (out of scope); dead toggles suppressed"),
@@ -209,6 +209,25 @@ LIGHT_EVIDENCE = ("APK serializers 7.5.30 + 7.7.10 catalogue resources; "
                   "7.6.21 anchors cited (sensor rows direct-checked) — docs/EVIDENCE-LEDGER.md")
 SENSOR_EVIDENCE = ("7.6.21 direct-checked advertisement parsers "
                    "(H50/H51ThBroadParseImp etc.) + community corroboration — docs/EVIDENCE-LEDGER.md")
+
+
+def parse_gateway_sets(pkg: pathlib.Path):
+    """Return (gateway_models, gateway_mediated_live) from
+    gateway_protocol.py by AST: the module has relative imports, so
+    it cannot be loaded by file path like the other pure protocols.
+    Batch 2: H5042/H5043/H5044 are live gateway entries; the
+    mediated set (leak/pool leaves) has a live path only through one."""
+    tree = ast.parse((pkg / "gateway_protocol.py").read_text())
+    env: dict[str, ast.AST] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            if isinstance(target, ast.Name):
+                env[target.id] = node.value
+    return (
+        _strings(env["GATEWAY_MODELS"], env),
+        _strings(env["GATEWAY_MEDIATED_LIVE_MODELS"], env),
+    )
 
 
 def light_capabilities(kw: dict) -> str:
@@ -284,10 +303,15 @@ def build(staging: pathlib.Path):
     passive = sorted(sensor.PASSIVE_SENSOR_MODELS)
     pool_parser_only = ["H5109", "H5310"]
     sensors_live = sorted(set(passive) - set(pool_parser_only))
+    gateway_models, gateway_mediated = parse_gateway_sets(pkg)
+    gateway_live = sorted(set(gateway_models) | set(gateway_mediated))
 
-    evidenced_wired = sorted(set(explicit) | set(appliances) | set(plugs) | set(sensors_live))
+    evidenced_wired = sorted(
+        set(explicit) | set(appliances) | set(plugs) | set(sensors_live)
+        | set(gateway_live))
     # buckets must be disjoint for the headline arithmetic to mean anything
-    buckets = [set(explicit), set(appliances), set(plugs), set(sensors_live), set(catalogue)]
+    buckets = [set(explicit), set(appliances), set(plugs), set(sensors_live),
+               set(gateway_live), set(catalogue)]
     for i in range(len(buckets)):
         for j in range(i + 1, len(buckets)):
             assert not (buckets[i] & buckets[j]), (i, j, buckets[i] & buckets[j])
@@ -295,7 +319,12 @@ def build(staging: pathlib.Path):
     sensor_gap = sorted(sensor_family.SENSOR_GAP_MODELS)
     # B5023: absent from supplied APK asset census -> outside required
     # scope (boundary guard retained in code, not counted here).
-    no_live_local = sorted((set(sensor_gap) | set(EXTRA_NO_LIVE_LOCAL)) - {"B5023"})
+    # Gateway-mediated leaves (H5058/H5059/H5830) stay in
+    # SENSOR_GAP_MODELS — they have no entry of their own — but are
+    # not no-live-local: their live path is a gateway entry.
+    no_live_local = sorted(
+        (set(sensor_gap) | set(EXTRA_NO_LIVE_LOCAL))
+        - set(gateway_live) - {"B5023"})
     assert not (set(no_live_local) & set(evidenced_wired))
     assert not (set(no_live_local) & set(catalogue))
 
@@ -343,7 +372,9 @@ def build(staging: pathlib.Path):
             "derivation": f"explicit light profiles {len(explicit)} + appliances {len(appliances)} "
                           f"(simple-power {len(simple)} + ice makers {len(ice)}) + plugs {len(plugs)} "
                           f"+ live passive sensors {len(sensors_live)} "
-                          f"(registered {len(passive)} - parser-only pool {len(pool_parser_only)}); "
+                          f"(registered {len(passive)} - parser-only pool {len(pool_parser_only)}) "
+                          f"+ gateway live {len(gateway_live)} (gateway entries "
+                          f"{len(gateway_models)} + gateway-mediated leaves {len(gateway_mediated)}); "
                           "includes source-derived, experimental, family-inherited and "
                           "H5129-unverified-diagnostic rows — see matrix caveats"},
         "explicit_light_profiles": {"value": len(explicit),
@@ -371,12 +402,13 @@ def build(staging: pathlib.Path):
             "by_set": {name: len(getattr(sensor, name)) for name in sorted(dir(sensor))
                        if name.startswith("PASSIVE_") and name != "PASSIVE_SENSOR_MODELS"}},
         "passive_sensors_live": {"value": len(sensors_live),
-            "derivation": "registered - H5109/H5310 pool parser/ingest-only; includes "
+            "derivation": "registered - H5109/H5310 (live only via a gateway entry, not their own); includes "
                           "H5129 unverified diagnostic climate and H5107 advertisement slots"},
         "no_live_local_path": {"value": len(no_live_local), "models": no_live_local,
             "derivation": f"sensor_family_protocol.SENSOR_GAP_MODELS {len(sensor_gap)} "
-                          "(leak 4, gateways 7, meat probes 5, contact/motion 4, H5210) "
-                          "+ pool H5109/H5310 + H5081/H1250/H601F/H1880 (H5901 boundary-registered; B5023 excluded from required counts: absent from supplied APK asset census, boundary guard retained)"},
+                          "(leak 4, gateways 4, meat probes 5, contact/motion 4, H5210, H5901) "
+                          "+ H5081/H1250/H601F/H1880 (H5901 boundary-registered; B5023 excluded from required counts: absent from supplied APK asset census, boundary guard retained) "
+                          "- gateway-mediated leaves H5058/H5059/H5830 and pool H5109/H5310, live via a gateway entry"},
         "live_local_path_total": {"value": len(evidenced_wired) + len(catalogue),
             "derivation": "evidenced-wired-live + catalogue-derived-basic; catalogue rows are "
                           "live in code but NOT counted as supported"},
@@ -483,19 +515,47 @@ def build(staging: pathlib.Path):
     for cap, models in sensor_sets:
         for sku in sorted(models):
             if sku in pool_parser_only:
-                continue  # counted in no-live-local, row there
+                continue  # gateway-live, row in the gateway section
             blocker = "hardware-unproven"
             if sku == "H5129":
                 blocker = ("UNVERIFIED diagnostic: APK says Outdoor Motion Sensor, community parses "
                            "climate; neither proven — needs raw advertisement capture")
             if sku == "H5107":
-                blocker = "advertisement slots live; status/warning gateway acquisition not wired (see feature gaps)"
+                blocker = "advertisement slots live; status/warning live via a gateway entry (see gateway section)"
             if sku == "H5127":
                 blocker = "occupancy/motion live; presence extras IoT/source-only (see feature gaps)"
             rows.append((sku, cap, SENSOR_EVIDENCE, "BLE advertisement",
                          "sensor_protocol.py PASSIVE_* + passive_sensor_coordinator.py",
                          "tests/test_sensor_entities.py, test_sensor_gap_boundaries.py", blocker))
     sections.append((f"Passive BLE sensors live ({len(rows)}) — evidenced-wired", rows))
+
+    # Gateway entries + gateway-mediated leaves (batch 2): the only
+    # evidenced-wired SKUs whose live path is a gateway entry, not
+    # their own advertisement/profile.  Hardware-unproven throughout.
+    rows = []
+    gateway_caps = {
+        "H5042": "BLE gateway entry (manual address + model); enumerates sub-devices, per-sno reads",
+        "H5043": "BLE gateway entry (manual address + model); enumerates sub-devices, per-sno reads",
+        "H5044": "BLE gateway entry (manual address + model); enumerates sub-devices, per-sno reads",
+        "H5058": "water-leak sub-device via gateway (leak contacts + battery)",
+        "H5059": "water-leak sub-device via gateway (leak contacts + battery)",
+        "H5830": "water-leak sub-device via gateway (leak contacts + battery)",
+        "H5109": "pool thermometer sub-device via gateway (temp + warning range)",
+        "H5310": "pool thermometer sub-device via gateway (temp)",
+    }
+    for sku in gateway_live:
+        rows.append((sku, gateway_caps[sku],
+                     "7.6.21 base2light read controllers (Compose4ReadH5107/H5109/H5310, "
+                     "gateway sub-device enumeration) + apk_trace_protocol.py pure parsers",
+                     "BLE gateway",
+                     "gateway_coordinator.py + gateway_protocol.py",
+                     "tests/test_gateway_acquisition_v068.py",
+                     "hardware-unproven; advertised gateway name unproven (manual entry only); "
+                     "0xAC continuation framing capture-unproven; steady-state poll safety unproven; "
+                     "blocked-gateway records + H5901 fail-safe checklist: gateway_blocked.py"
+                     + ("; H5901/unknown sub-device types read as uninterpreted, no entities"
+                        if sku in gateway_models else "")))
+    sections.append((f"Gateway entries + gateway-mediated leaves ({len(rows)}) — evidenced-wired", rows))
 
     rows = [(sku, "basic power/brightness/static colour [catalogue-derived]",
              "portable/Homebridge catalogue equivalence; localSkuComponentConfigs presence is "

@@ -239,7 +239,13 @@ class InsufficientEvidenceError(ValueError):
 
 
 REFUSALS: dict[str, str] = {
-    "H5081": "no APK BLE package/reference; cloud-only listing is not BLE evidence",
+    "H5081": (
+        "no local route: Wi-Fi-only plug per its manual (IEEE "
+        "802.11 b/g/n 2.4 GHz; no BLE radio in the specs); "
+        "homebridge wiki 2026-11-01: LAN red / AWS green / BLE "
+        "red; govee2mqtt users report it as legacy cloud-only; "
+        "AWS-only, no BLE advertisement or LAN layout in evidence"
+    ),
     "H5089_NIGHT_LIGHT_COLOUR": (
         "night-light switch/value/total traced 2026-12-13 "
         "(33 1B 01 01 <on>, 33 1B 01 02 <value>, 33 02 <on>); "
@@ -260,40 +266,95 @@ REFUSALS: dict[str, str] = {
         "compose readers were found (H5042 Compose4ReadH5109, "
         "H5043 Compose4ReadH5107/Compose4ReadH5310, H5044 "
         "gateway family; read cmd 0x04, warning cmd 0x08, sent "
-        "over BLE to the gateway during sub-device binding), but "
-        "live acquisition is still unwired: no H5042/H5043/H5044 "
-        "gateway entry/discovery/coordinator exists here, no GATT "
-        "UUID literals are in the gateway packages, and a "
+        "over BLE to the gateway during sub-device binding). Live "
+        "acquisition now runs through a manually-added H5042/H5043/"
+        "H5044 gateway entry (gateway_coordinator.py: GATT session, "
+        "sno enumeration, per-sno info/warning reads, entities); "
+        "advertised gateway identity, 0xAC continuation framing and "
+        "steady-state poll safety are still capture-unproven, and a "
         "binding-flow read is not proven steady-state polling. "
         "H5127 presence extras remain IoT/source-only. "
-        "Ingest-only until a gateway entry, GATT UUIDs and a "
-        "steady-state capture are evidenced "
         "(docs/EVIDENCE-LEDGER.md)"
     ),
     "H5054": "leak: cloud/gateway push shape only, no local layout",
     "H5058": (
         "leak: gateway sub-device (types 12/13); pure valid-bytes "
-        "grammar traced in apk_trace_protocol, but live gateway "
-        "acquisition (entry/GATT/sno enumeration) is not wired"
+        "grammar traced in apk_trace_protocol; live acquisition runs "
+        "through a manually-added H5043 gateway entry "
+        "(gateway_coordinator.py)"
     ),
     "H5059": (
         "leak: H5044 gateway sub-device (type 2); pure sub-leak "
-        "grammar traced in apk_trace_protocol, but live gateway "
-        "acquisition is not wired"
+        "grammar traced in apk_trace_protocol; live acquisition runs "
+        "through a manually-added H5044 gateway entry "
+        "(gateway_coordinator.py)"
     ),
     "H5830": (
         "leak: gateway sub-device (type 4, leak/level modes); pure "
-        "sub-leak grammar traced in apk_trace_protocol, but live "
-        "gateway acquisition is not wired"
+        "sub-leak grammar traced in apk_trace_protocol; type-4 "
+        "dispatch runs through a manually-added H5044 gateway entry "
+        "(gateway_coordinator.py); the H5151 gateway route is unwired"
     ),
-    "H1250": "zone-frame light: no SKU serializer layout in evidence",
-    "H601F": "zone-frame light: no SKU serializer layout in evidence",
-    "H5192": "meat thermometer: catalogue/goods type only, no parser",
-    "H5194": "meat thermometer: catalogue/goods type only, no parser",
-    "H5196": "Wi-Fi meat thermometer: no local parser in evidence",
-    "H5199": "Wi-Fi meat thermometer: no local parser in evidence",
-    "H5610": "Wi-Fi meat thermometer: catalogue only",
-    "H5210": "thermo-hygrometer mini: catalogue only, no parser class",
+    "H1250": (
+        "zone-frame light: no SKU serializer layout in evidence; "
+        "re-verified 2026-12-13 still blocked -- whole-light LAN "
+        "row exists (dependency table 17 seg; HA govee_light_local "
+        "list includes H1250) but zone control stays refused "
+        "(homebridge-govee #1333 dead toggles, main panel segment "
+        "16 outside cloud range 0-15, LAN ptReal ignored)"
+    ),
+    "H601F": (
+        "Matter-only local route, no LAN/BLE route: the manual has "
+        "a Matter Guide (QR code, IPv6, BLE commissioning only); "
+        "Hubitat Govee Integration V2: no LAN API, just Matter; "
+        "homebridge wiki all unknown; govee-local-api issue #182 "
+        "is an open request (7 segments), no LAN row -- absent "
+        "from the HA govee_light_local list (H601A then H6020); "
+        "this tree has no Matter transport, so zone control stays "
+        "blocked; cloud segmented zones (main 6, ring 0-5) do not "
+        "resolve the local gap"
+    ),
+    "H1880": (
+        "galaxy projector: no row anywhere checked 2026-12-13 -- "
+        "homebridge wiki: absent; HA govee_light_local list: "
+        "absent; Brady-Woods curated SKUs: absent; hippo const.py: "
+        "absent; LAN table @18aa5338: absent; no dedicated local "
+        "whole-device serializer/caller"
+    ),
+    "H5192": (
+        "meat thermometer: no local BLE route -- pull device over "
+        "account AWS IoT ptReal only (lasswellt v2026.9.2 #174/"
+        "#185, §6.8; 2 probes); this tree has no AWS IoT transport"
+    ),
+    "H5194": (
+        "meat thermometer: no local BLE route -- same AWS IoT "
+        "ptReal transport/registers/checksum as H5192 (lasswellt "
+        "4730b8f, issue #197; 4 probes); this tree has no AWS IoT "
+        "transport"
+    ),
+    "H5196": (
+        "Wi-Fi meat thermometer: no local parser in evidence and "
+        "no per-SKU AWS IoT register map (unlike H5192/H5194); "
+        "needs a lasswellt-style register map or a Developer-API dump"
+    ),
+    "H5199": (
+        "Wi-Fi meat thermometer: no local parser in evidence and "
+        "no per-SKU AWS IoT register map (unlike H5192/H5194); "
+        "needs a lasswellt-style register map or a Developer-API dump"
+    ),
+    "H5610": (
+        "Wi-Fi meat thermometer: BLE advertisement route "
+        "identified (homebridge-govee #1425, beta 11.41.1-beta.17: "
+        "per-probe temperature + base battery from the Bluetooth "
+        "signal) but the exact advertisement byte layout is not "
+        "yet retrieved, so no parser is wired"
+    ),
+    "H5210": (
+        "thermo-hygrometer mini: catalogue only, no parser class; "
+        "no community parser anywhere (govee-ble, HA govee_ble, "
+        "openHAB all lack H5210); FCC grant 2026-11-23, needs a "
+        "raw advertisement capture"
+    ),
     "H5023": "contact sensor: classes exist, advertisement layout not extracted",
     "H5024": "motion sensor: classes exist, advertisement layout not extracted",
     "H5026": "motion sensor: classes exist, advertisement layout not extracted",
