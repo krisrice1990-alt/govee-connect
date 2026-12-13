@@ -264,6 +264,11 @@ class GoveeGatewayFamilyBinarySensor(_GoveePassivePresenceSensor):
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property
+    def available(self) -> bool:
+        # A failed/removed/reassigned leaf is unavailable, not stale.
+        return super().available and self.is_on is not None
+
+    @property
     def is_on(self) -> bool | None:
         value = family_state_value(
             self.coordinator.family_state(self.leaf_model),
@@ -291,7 +296,18 @@ class GoveeGatewayLeakBinarySensor(_GoveePassivePresenceSensor):
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and not self.coordinator.is_unreadable(self._sno)
+            and self.coordinator.leak_reading(self._sno) is not None
+            and self.is_on is not None
+        )
+
+    @property
     def is_on(self) -> bool | None:
+        if self.coordinator.is_unreadable(self._sno):
+            return None
         value = gateway_leak_value(
             self.coordinator.leak_reading(self._sno),
             self.descriptor.value_key,

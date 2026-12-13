@@ -536,7 +536,17 @@ class H7020StatusReply(ReadWriteKaitaiStruct):
 
         def _read(self):
             self.count = self._io.read_u1()
-            if not  ((self.count == 1) or (self.count == 2)) :
+            # Hand-widened from {1, 2} to {1, 2, 8, 16, 23, 24} to match
+            # teh-hippo/ha-govee-led-ble@7a9b07a
+            # tools/ble/kaitai/speculative/h7020_status_reply.ksy
+            # (configured_strings_body.count valid any-of
+            # [1, 2, 8, 16, 23, 24]): H7020 reports 1/2 strings, H7029
+            # reports its 8/16/23/24-bulb layout.  This shared grammar
+            # union is NOT family-wide authorisation: the adapter and
+            # coordinator reject counts outside each profile's own
+            # configured_string_counts.  Regenerating from that .ksy
+            # produces this same validation.
+            if not  ((self.count == 1) or (self.count == 2) or (self.count == 8) or (self.count == 16) or (self.count == 23) or (self.count == 24)) :
                 raise kaitaistruct.ValidationNotAnyOfError(self.count, self._io, u"/types/configured_strings_body/seq/0")
             self.unknown_tail = self._io.read_bytes_full()
             self._dirty = False
@@ -555,7 +565,9 @@ class H7020StatusReply(ReadWriteKaitaiStruct):
 
 
         def _check(self):
-            if not  ((self.count == 1) or (self.count == 2)) :
+            # Hand-widened to match the _read validation above; see the
+            # hippo h7020_status_reply.ksy citation there.
+            if not  ((self.count == 1) or (self.count == 2) or (self.count == 8) or (self.count == 16) or (self.count == 23) or (self.count == 24)) :
                 raise kaitaistruct.ValidationNotAnyOfError(self.count, None, u"/types/configured_strings_body/seq/0")
             self._dirty = False
 

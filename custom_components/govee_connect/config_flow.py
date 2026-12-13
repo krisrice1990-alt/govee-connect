@@ -794,6 +794,7 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="experimental",
             description_placeholders={
                 "feedback_url": f"https://github.com/teh-hippo/ha-govee-led-ble/issues/{issue}",
+                "qualification": MODEL_PROFILES[model].support_qualification or "",
             },
         )
 

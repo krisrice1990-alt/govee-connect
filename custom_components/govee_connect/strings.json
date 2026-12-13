@@ -115,7 +115,7 @@
       },
       "experimental": {
         "title": "Experimental support",
-        "description": "Support for this model has not yet been confirmed on actual hardware.  After trying the device, please share what works and what doesn't.  This will help other owners.\n\n[Feedback on GitHub]({feedback_url})"
+        "description": "Support for this model has not yet been confirmed on actual hardware.  {qualification}  After trying the device, please share what works and what doesn't.  This will help other owners.\n\n[Feedback on GitHub]({feedback_url})"
       },
       "bluetooth": {
         "description": "Govee {name} found via Bluetooth"

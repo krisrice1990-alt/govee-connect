@@ -138,11 +138,35 @@ def parse_status_result(
 
     profile = profile or get_profile(model)
     if profile.status_grammar in H6181_STATUS_VARIANTS:
-        return _parse_h6181_status(frame, profile.status_grammar)
+        result = _parse_h6181_status(frame, profile.status_grammar)
+        # Raw brightness register range is unqualified for this
+        # speculative family: a register above the percent-like
+        # 0..100 assumption is refused, never read as a percent.
+        if (
+            result.parsed is not None
+            and result.parsed.domain == "brightness"
+            and result.parsed.brightness_register is not None
+            and not 0 <= result.parsed.brightness_register <= 100
+        ):
+            return ProtocolParseResult(
+                None, result.parser, ProtocolParseRejection.SEMANTIC_REJECTED
+            )
+        return result
     setting = parse_setting(frame, profile)
     if setting.parsed is not None:
         return setting
-    return _parse_xor_frame(frame, profile.status_grammar, _STATUS_ROOTS)
+    result = _parse_xor_frame(frame, profile.status_grammar, _STATUS_ROOTS)
+    # The shared H7020 grammar accepts the union of H7020/H7029
+    # configured counts; each profile only accepts its own counts.
+    if (
+        result.parsed is not None
+        and getattr(result.parsed.domain, "name", None) == "configured_strings"
+        and int(result.parsed.body.count) not in profile.configured_string_counts
+    ):
+        return ProtocolParseResult(
+            None, result.parser, ProtocolParseRejection.SEMANTIC_REJECTED
+        )
+    return result
 
 
 def parse_status(frame: bytes, model: str = "H617A", *, profile: ModelProfile | None = None) -> Any | None:
@@ -180,8 +204,32 @@ def parse_command_result(
                 return ProtocolParseResult(None, music.parser, ProtocolParseRejection.SEMANTIC_REJECTED)
             return music
     if effective_profile.command_grammar == "H6181":
-        return _parse_h6181_command(frame)
+        result = _parse_h6181_command(frame)
+        if result.parsed is not None and (
+            result.parsed.mode == "colour_effect"
+            or (
+                result.parsed.opcode == "brightness"
+                and not 0 <= (result.parsed.brightness_register or 0) <= 100
+            )
+        ):
+            # 0x02 colour-effect has no established revision boundary
+            # against 0x0D static and no builder here; brightness
+            # registers above 100 are outside the unqualified
+            # percent-like assumption.  Both stay gated.
+            return ProtocolParseResult(
+                None, result.parser, ProtocolParseRejection.SEMANTIC_REJECTED
+            )
+        return result
     result = _parse_xor_frame(frame, effective_profile.command_grammar, _COMMAND_ROOTS)
+    if (
+        result.parsed is not None
+        and getattr(result.parsed.opcode, "name", None) == "configured_strings"
+        and int(result.parsed.body.count)
+        not in effective_profile.configured_string_counts
+    ):
+        return ProtocolParseResult(
+            None, result.parser, ProtocolParseRejection.SEMANTIC_REJECTED
+        )
     if result.parsed is not None and (
         _has_unknown_discriminator(result.parsed, result.parser or "")
         or (
@@ -341,6 +389,18 @@ def _require_h6181_packet(frame: bytes, profile: ModelProfile) -> None:
     command = h6181_protocol.parse_command(frame)
     if command is None:
         raise ValueError(f"{profile.name} does not support this operation")
+    if command.mode == "colour_effect":
+        raise ValueError(
+            f"{profile.name} does not support the unqualified 0x02 "
+            "colour-effect branch (no revision boundary vs 0x0D static)"
+        )
+    if command.opcode == "brightness" and not (
+        0 <= (command.brightness_register or 0) <= 100
+    ):
+        raise ValueError(
+            f"{profile.name} brightness register range is unqualified; "
+            "values above 100 are refused, not passed through"
+        )
     if command.opcode in {"power", "brightness"}:
         operation = command.opcode
     else:
@@ -518,6 +578,14 @@ def require_profile_packet(frame: bytes, profile: ModelProfile) -> None:
                     not in profile.music_modes
                 ):
                     raise ValueError("music mode selector is outside profile capabilities")
+        if operation == "configured_strings" and (
+            int(command.body.count) not in profile.configured_string_counts
+        ):
+            raise ValueError(
+                f"{profile.name} does not support configured string "
+                f"count {int(command.body.count)} (shared H7020 grammar "
+                "values are per-profile, not family-wide)"
+            )
         control = boolean_control_name(operation)
         if control is not None:
             if boolean_control_is_authorized(control, profile):
@@ -1395,11 +1463,18 @@ def build_brightness(percent: int, model: str = "H617A", *, profile: ModelProfil
     if profile.command_grammar == "H6181":
         # The byte is the revision's raw register, NOT a percent scale:
         # hippo sets no brightness_wire_range on any H6181-family
-        # profile, so the HA percent passes straight through as the
-        # register byte (h6181_command_write.ksy doc). No scaling is
-        # applied here; H6182's Telink 20..254 register is not encoded
-        # because no wired profile evidences that range.
-        return h6181_protocol.build_brightness_register(max(0, min(100, percent)))
+        # profile, so the HA percent is the register byte under a
+        # percent-like assumption (h6181_command_write.ksy doc).  The
+        # register range itself is unqualified (H6182's Telink
+        # 20..254 register is not encoded because no wired profile
+        # evidences that range), so out-of-range percents are
+        # refused here rather than silently clamped/passed through.
+        if type(percent) is not int or not 0 <= percent <= 100:
+            raise ValueError(
+                "H6181-family brightness percent must be 0..100; the "
+                "raw register range is unqualified"
+            )
+        return h6181_protocol.build_brightness_register(percent)
     root_type, _, brightness_type = _command_types(model, profile)
     root = root_type()
     root.header = b"\x33"

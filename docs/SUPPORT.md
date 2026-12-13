@@ -135,17 +135,31 @@ cloud is optional/second, labelled per device above.
 ## Support labels (0.6.8)
 
 Coverage counts: 577 known model tokens (576 SKUs; B5178 is an
-advertisement alias of H5178); 161 evidenced-wired live models;
-396 catalogue-derived basic light profiles; 19 evidenced models
+advertisement alias of H5178); 179 evidenced-wired live models;
+378 catalogue-derived basic light profiles; 19 evidenced models
 with no live local path; 1 hardware-verified model (H613E).
+"Evidenced-wired" is a wiring count, not a works count: it includes
+experimental profiles (24 of the 62 explicit light profiles),
+among them the 4 speculative H6181-family rows below.
 
-- 396 generic BLE light profiles (440 total) are **catalogue-derived
+- 378 generic BLE light profiles (440 total) are **catalogue-derived
   basic** profiles, not "supported": power/brightness/static colour
   only, no per-model protocol proof.
 - H5161, H618C and H617F are source-derived (sibling evidence), not
-  APK-traced per SKU. H6138 keeps a basic catalogue row; its richer
-  teh-hippo layout (H6181/H6139 grammars, pact-dependent) is known
-  but not ported. H1232/H1252 are explicit experimental ceiling
+  APK-traced per SKU.
+- H6138, H6139, H6159 and H6182 are **experimental** profiles on
+  teh-hippo's speculative H6181-family grammar (.ksy specs awaiting
+  recorded traffic): not exact-SKU APK proof and not
+  hardware-verified. Revision/readback routes, the raw brightness
+  register range, the 83-scene catalogues and selector-only music
+  are unqualified; only the 9 selector scenes per catalogue are
+  exposed (the 74 parameter scenes need the unwired A3 companion
+  upload), the 0x02 colour-effect branch is gated off, and
+  brightness registers above 100 are refused. The H6181 SKU itself
+  keeps its separate Mezzle-verified H600A profile. H7029 is likewise
+  experimental: its 8/16/23/24 configured counts come from the
+  speculative shared H7020 grammar and are authorised only for
+  H7029's own profile, never family-wide. H1232/H1252 are explicit experimental ceiling
   profiles (17-segment masked colour/brightness; H1252 masked
   Kelvin 2700-6500 K and main/ring zone switches; optimistic
   state, no readback claimed). R5112 dual-probe advertisements
@@ -201,8 +215,8 @@ with no live local path; 1 hardware-verified model (H613E).
   frame/serializer evidence in tree — unsupported locally.
   B5023 is absent from that census: outside required scope
   (discovery guard retained, not counted in matrix totals).
-- teh-hippo richer-profile parity (24 models incl. H6138) is not
-  ported: upstream profiles need grammars/fields/catalogues this
-  tree lacks (e.g. H6138 = H6181 command/effect + H6139 status,
-  pact-dependent); those models keep their current rows and richer
-  features are not claimed.
+- teh-hippo richer-profile parity is not complete: upstream
+  profiles need grammars/fields/catalogues this tree lacks (e.g.
+  H1771/H1AB2/H705A/H607C remain catalogue-basic; the H6181-family
+  A3 effect/music companion uploads are not wired). Partial or
+  experimental rows are not full parity.

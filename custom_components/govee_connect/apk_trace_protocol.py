@@ -80,12 +80,19 @@ class LeakSubReading:
     sku: str | None
     online: bool
     battery_percent: int
-    is_low_battery: bool
+    # None when the layout carries no traced low-battery bit for this
+    # device type (H5058 type 12: contact bits are type 13 only).
+    # Unknown must never be reported as False ("not low" / "dry").
+    is_low_battery: bool | None
     leak_status: int
     mute_level: int  # 0 mute, 1 low, 2 medium, 3 high (LeakSubInfo)
-    up_leak: bool
-    mid_leak: bool
-    down_leak: bool
+    # None when the wet/dry contact mapping is not traced for this
+    # device type (H5058 type 12; ParseUtils4H5058 applies the
+    # contact bits only to type 13, and no traced caller maps the
+    # type-12 raw leak_status to wet/dry).
+    up_leak: bool | None
+    mid_leak: bool | None
+    down_leak: bool | None
     leak_time_seconds: int | None
     soft_version: str | None
     hard_version: str | None
@@ -122,7 +129,10 @@ def parse_h5058_valid_bytes(valid: bytes, *, common: bool) -> LeakSubReading:
     [0] sno, [1] device type, [2] online(MSB)+battery(7 bits),
     [3] leak status, [4] mute level, [5] contact bits (type 13 only),
     [6:10] leak time big-endian, common adds [10] soft / [11] hard
-    nibble versions, [12] signed signal.
+    nibble versions, [12] signed signal.  For type 12 the contact
+    fields and low-battery are ``None`` (unknown): the raw
+    ``leak_status`` is retained, but no traced evidence maps it to
+    wet/dry, so it must never be read as dry.
     """
     if len(valid) < 13:
         raise ValueError("H5058 valid bytes need at least 13 bytes")
@@ -134,12 +144,12 @@ def parse_h5058_valid_bytes(valid: bytes, *, common: bool) -> LeakSubReading:
         sku=SUB_DEVICE_TYPE_SKUS.get(device_type),
         online=bool(valid[2] & 0x80),
         battery_percent=valid[2] & 0x7F,
-        is_low_battery=bool(contact and contact["low_battery"]),
+        is_low_battery=contact["low_battery"] if contact else None,
         leak_status=valid[3],
         mute_level=valid[4],
-        up_leak=bool(contact and contact["up"]),
-        mid_leak=bool(contact and contact["mid"]),
-        down_leak=bool(contact and contact["down"]),
+        up_leak=contact["up"] if contact else None,
+        mid_leak=contact["mid"] if contact else None,
+        down_leak=contact["down"] if contact else None,
         leak_time_seconds=int.from_bytes(valid[6:10], "big"),
         soft_version=_nibble_version(valid[10]) if common else None,
         hard_version=_nibble_version(valid[11]) if common else None,
@@ -174,12 +184,12 @@ def parse_h5058_report_add_valid_bytes(valid: bytes) -> LeakSubReading:
         sku=SUB_DEVICE_TYPE_SKUS.get(device_type),
         online=online,
         battery_percent=valid[10] & 0x7F,
-        is_low_battery=bool(contact and contact["low_battery"]),
+        is_low_battery=contact["low_battery"] if contact else None,
         leak_status=valid[11],
         mute_level=valid[12],
-        up_leak=bool(contact and contact["up"]),
-        mid_leak=bool(contact and contact["mid"]),
-        down_leak=bool(contact and contact["down"]),
+        up_leak=contact["up"] if contact else None,
+        mid_leak=contact["mid"] if contact else None,
+        down_leak=contact["down"] if contact else None,
         leak_time_seconds=None,
         soft_version=_nibble_version(valid[14]),
         hard_version=_nibble_version(valid[15]),

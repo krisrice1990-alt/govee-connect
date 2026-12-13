@@ -151,6 +151,9 @@ class GoveeLight(LightEntity, RestoreEntity):
             "govee_model": self._device_label,
             "govee_transport": "Local — LAN (Wi-Fi)",
         }
+        source = getattr(self._coordinator, "lan_capability_source", None)
+        if source:
+            attrs["govee_lan_capability_source"] = source
         if getattr(self._coordinator, "is_known_model", True) is False:
             attrs["govee_unknown_model"] = (
                 "This model is not in the known capability list, so only "

@@ -204,15 +204,23 @@ GATEWAY_UNPROVEN_ASPECTS: dict[str, GatewayUnprovenAspect] = {
         "ac_continuation_framing",
         "H5042/H5043/H5044 (live entries)",
         "0xAC pair-info request builder (subtype 1 payload [1], "
-        "Controller4SubDevicePairInfo4Bind) and the reassembled "
-        "layout it feeds (parse_gateway_pair_info_records: [count] + "
-        "count x 20-byte records); a second 0xAC request builder "
-        "also exists in the traced grammar (subtype 1 payload [2], "
-        "Message4ReadMatterSubs) and is production-unimported — "
-        "neither traces how a multi-frame reply is split",
-        "the 0xAC continuation framing itself: per-chunk header / "
-        "sequence / terminator, i.e. how the gateway splits a "
-        "pair-info reply across 20-byte notifications",
+        "Controller4SubDevicePairInfo4Bind), its start-header "
+        "predicate (pro 0xAC, index 0, command byte 5, subtype "
+        "byte 6), the structured multi-reply family shape "
+        "(SingleReadMultiReplyComm: metadata bytes 2-6, initial "
+        "data from offset 7, continuations from offset 2, terminal "
+        "index 0xFF, final-length field), and the reassembled "
+        "layout (parse_gateway_pair_info_records: [count] + count "
+        "x 20-byte records); GatewayPairInfoCollector now "
+        "implements that assembler and rejects unknown variants. "
+        "A second 0xAC request builder also exists in the traced "
+        "grammar (subtype 1 payload [2], Message4ReadMatterSubs) "
+        "and is production-unimported",
+        "hardware confirmation of the 0xAC continuation framing: "
+        "no real gateway capture has verified the assembler, the "
+        "byte-3 metadata field, or any single-packet form (both "
+        "refused as unknown until traced), so live acquisition is "
+        "still not hardware-validated",
         "gateway BLE capture of enumeration with more than one "
         "sub-device bound, showing the exact 0xAC notification "
         "sequence",

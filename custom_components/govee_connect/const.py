@@ -399,6 +399,31 @@ class SupportQuality(StrEnum):
     SOURCE_DERIVED = "source-derived"
 
 
+# N5 qualification (2026-12-13 review): the H6181-family routes for
+# these four SKUs come from teh-hippo's SPECULATIVE .ksy grammars
+# (h6181_protocol.py), not exact-SKU APK serializer traces and not
+# hardware proof.  They stay EXPERIMENTAL everywhere they surface
+# (config flow, diagnostics, coverage counts/docs); the repo's own
+# H6181 SKU profile is a different, Mezzle-verified H600A dialect and
+# must not be overwritten by this speculative sibling grammar.
+SPECULATIVE_H6181_FAMILY_SKUS: frozenset[str] = frozenset(
+    {"H6138", "H6139", "H6159", "H6182"}
+)
+H6181_FAMILY_QUALIFICATION = (
+    "experimental: speculative teh-hippo H6181-family .ksy grammar "
+    "(not exact-SKU APK proof, not hardware-verified); revision/"
+    "readback route, raw brightness register range, 83-scene "
+    "catalogue and selector-only music are unqualified; A3 "
+    "effect/music companion uploads are not wired"
+)
+# Only the scene_type-0 selector scenes in each 83-entry catalogue
+# can be activated without the unwired A3 companion upload; the
+# other 74 entries carry param bodies and stay gated off.
+H6181_SELECTOR_SCENE_CODES: frozenset[int] = frozenset(
+    {0, 1, 4, 5, 7, 8, 9, 10, 16}
+)
+
+
 class ReadDomain(StrEnum):
     POWER = "power"
     BRIGHTNESS = "brightness"
@@ -593,6 +618,10 @@ class ModelProfile:
     supports_power_on_behaviour: bool = False
     default_effect_families_override: frozenset[str] | None = None
     effect_readback: str = "none"
+    # Explicit qualification/provenance for experimental or otherwise
+    # unproven routes, surfaced in diagnostics and docs.  None means
+    # no extra qualification beyond support_quality.
+    support_qualification: str | None = None
 
     def __post_init__(self) -> None:
         if self.diy_upload_transport not in {None, "a1_02", "a3"}:
@@ -2775,6 +2804,12 @@ MODEL_PROFILES["H7029"] = ModelProfile(
     connection_idle_timeout=3.0,
     whole_device_mask=0xFF,
     # No music in hippo: music_modes stays empty, music stays refused.
+    support_qualification=(
+        "experimental: configured-count values 8/16/23/24 come from "
+        "the speculative teh-hippo h7020 .ksy grammar shared with "
+        "H7020; they are authorised only for this profile's "
+        "configured_string_counts, never family-wide"
+    ),
 )
 
 MODEL_PROFILES["H70C2"] = ModelProfile(
@@ -3418,6 +3453,8 @@ MODEL_PROFILES["H6138"] = ModelProfile(
     whole_device_mask=1,
     supports_scenes=True,
     scene_catalogue_sku="H6138",
+    scene_codes=H6181_SELECTOR_SCENE_CODES,
+    support_qualification=H6181_FAMILY_QUALIFICATION,
     local_scenes=(
         (4, "Movie"),
         (5, "Date"),
@@ -3461,6 +3498,8 @@ MODEL_PROFILES["H6139"] = ModelProfile(
     whole_device_mask=1,
     supports_scenes=True,
     scene_catalogue_sku="H6139",
+    scene_codes=H6181_SELECTOR_SCENE_CODES,
+    support_qualification=H6181_FAMILY_QUALIFICATION,
     local_scenes=(
         (4, "Movie"),
         (5, "Date"),
@@ -3504,6 +3543,8 @@ MODEL_PROFILES["H6159"] = ModelProfile(
     whole_device_mask=1,
     supports_scenes=True,
     scene_catalogue_sku="H6159",
+    scene_codes=H6181_SELECTOR_SCENE_CODES,
+    support_qualification=H6181_FAMILY_QUALIFICATION,
     local_scenes=(
         (0, "Sunrise"),
         (1, "Sunset"),
@@ -3547,6 +3588,8 @@ MODEL_PROFILES["H6182"] = ModelProfile(
     whole_device_mask=1,
     supports_scenes=True,
     scene_catalogue_sku="H6182",
+    scene_codes=H6181_SELECTOR_SCENE_CODES,
+    support_qualification=H6181_FAMILY_QUALIFICATION,
     local_scenes=(
         (4, "Movie"),
         (5, "Date"),

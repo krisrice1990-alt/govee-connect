@@ -283,13 +283,46 @@ def h5059_sub_leak_valid() -> bytes:
     ])
 
 
+def _xor_frame(frame: bytearray) -> bytes:
+    checksum = 0
+    for byte in frame[:19]:
+        checksum ^= byte
+    frame[19] = checksum
+    return bytes(frame)
+
+
 def pair_info_frames(records_valid: bytes) -> list[bytes]:
-    """Split reassembled pair-info valid bytes into 0xAC frames."""
+    """APK-shaped 0xAC multi-reply frames for a reassembled body.
+
+    Derived from the documented header, not from the collector:
+    start frame AC/00 with packet-count byte 2, byte 3 zero,
+    final-length byte 4, command byte 5 = 1, subtype byte 6 = 0
+    (Controller4SubDevicePairInfo4Bind.isSameController) and the
+    first 12 data bytes at [7:19]; continuations AC/index with 17
+    data bytes at [2:19]; terminal AC/FF with the final-length
+    data bytes at [2:2+final_length]; XOR checksum at byte 19.
+    """
+    assert len(records_valid) > 12, "pair-info body needs >= 1 record"
+    chunks = [records_valid[:12]]
+    rest = records_valid[12:]
+    while len(rest) > 17:
+        chunks.append(rest[:17])
+        rest = rest[17:]
+    chunks.append(rest)  # terminal chunk, 1..17 bytes
     frames = []
-    for offset in range(0, len(records_valid), 17):
-        chunk = records_valid[offset:offset + 17]
-        chunk = chunk + bytes(17 - len(chunk))
-        frames.append(apk.build_frame(0xAC, 1, chunk))
+    first = bytearray(20)
+    first[:7] = bytes([0xAC, 0, len(chunks), 0, len(chunks[-1]), 1, 0])
+    first[7:19] = chunks[0]
+    frames.append(_xor_frame(first))
+    for index, chunk in enumerate(chunks[1:-1], start=1):
+        frame = bytearray(20)
+        frame[0], frame[1] = 0xAC, index
+        frame[2:19] = chunk
+        frames.append(_xor_frame(frame))
+    last = bytearray(20)
+    last[0], last[1] = 0xAC, 0xFF
+    last[2:2 + len(chunks[-1])] = chunks[-1]
+    frames.append(_xor_frame(last))
     return frames
 
 
@@ -324,7 +357,7 @@ class GatewayProtocolTests(unittest.TestCase):
         valid = pair_info_valid()
         collector = gw.GatewayPairInfoCollector()
         frames = pair_info_frames(valid)
-        self.assertEqual(len(frames), 4)  # 61 valid bytes -> 4 x 17
+        self.assertEqual(len(frames), 4)  # 61 bytes -> 12+17+17+15
         for frame in frames[:-1]:
             self.assertFalse(collector.feed(frame))
         self.assertTrue(collector.feed(frames[-1]))
@@ -346,14 +379,157 @@ class GatewayProtocolTests(unittest.TestCase):
             collector.feed(_frame(0xAA, 0x03, bytes([1])))  # wrong pro
         with self.assertRaises(gw.GatewayEnumerationError):
             collector.records()  # incomplete
-        # Count byte above the local safety bound.
-        bad = gw.GatewayPairInfoCollector()
+        # A continuation/terminal before any start frame is refused.
+        frames = pair_info_frames(pair_info_valid())
         with self.assertRaises(gw.GatewayEnumerationError):
-            bad.feed(apk.build_frame(0xAC, 1, bytes([65]) + bytes(16)))
-        # Empty gateway: count 0 completes with no records.
-        empty = gw.GatewayPairInfoCollector()
-        self.assertTrue(empty.feed(apk.build_frame(0xAC, 1, bytes(17))))
-        self.assertEqual(empty.records(), [])
+            gw.GatewayPairInfoCollector().feed(frames[1])
+        with self.assertRaises(gw.GatewayEnumerationError):
+            gw.GatewayPairInfoCollector().feed(frames[-1])
+        # The old circular AC/01 sliced-chunk envelope is not the
+        # APK framing and must not be accepted as a start frame.
+        with self.assertRaises(gw.GatewayEnumerationError):
+            gw.GatewayPairInfoCollector().feed(
+                apk.build_frame(0xAC, 1, pair_info_valid()[:17]))
+        # Record count above the local safety bound.
+        huge = bytes([65]) + bytes(20 * 65)
+        with self.assertRaises(gw.GatewayEnumerationError):
+            gw.GatewayPairInfoCollector().feed(pair_info_frames(huge)[0])
+
+    def test_pair_info_apk_shaped_literal_fixture(self):
+        # Literal two-frame transfer from the documented header
+        # (review N2 probe): start AC,00,02,00,09,01,00 + 12 data
+        # bytes, terminal AC,FF + 9 data bytes, XOR at byte 19.
+        # Body is count(1) + one 20-byte record = 21 bytes; the
+        # packet-count metadata byte (2) is NOT the record count.
+        record = bytes([3, 13, 0x12, 0x34]) + bytes(range(16))
+        valid = bytes([1]) + record
+        first = bytearray(20)
+        first[:7] = bytes([0xAC, 0, 2, 0, 9, 1, 0])
+        first[7:19] = valid[:12]
+        last = bytearray(20)
+        last[:2] = bytes([0xAC, 0xFF])
+        last[2:11] = valid[12:]
+        collector = gw.GatewayPairInfoCollector()
+        self.assertFalse(collector.feed(_xor_frame(first)))
+        self.assertEqual(collector.expected_bytes, 21)
+        self.assertTrue(collector.feed(_xor_frame(last)))
+        self.assertTrue(collector.complete)
+        records = collector.records()
+        self.assertEqual([(r.sno, r.device_type, r.sku) for r in records],
+                         [(3, 13, "H5058")])
+        # A frame after completion is refused.
+        with self.assertRaises(gw.GatewayEnumerationError):
+            collector.feed(_xor_frame(last))
+
+    def test_pair_info_collector_negative_framing(self):
+        valid = pair_info_valid()  # 3 records, 61 bytes, 4 frames
+        frames = pair_info_frames(valid)
+
+        def mutated(frame, offset, value, *, fix_checksum=True):
+            bad = bytearray(frame)
+            bad[offset] = value
+            return _xor_frame(bad) if fix_checksum else bytes(bad)
+
+        # Bad subtype / command correlation on the start header.
+        for offset, value in ((6, 1), (5, 2)):
+            with self.assertRaises(gw.GatewayEnumerationError):
+                gw.GatewayPairInfoCollector().feed(
+                    mutated(frames[0], offset, value))
+        # Unknown metadata byte 3 is refused, not guessed.
+        with self.assertRaises(gw.GatewayEnumerationError):
+            gw.GatewayPairInfoCollector().feed(mutated(frames[0], 3, 1))
+        # Packet count / final length inconsistent with the body.
+        with self.assertRaises(gw.GatewayEnumerationError):
+            gw.GatewayPairInfoCollector().feed(mutated(frames[0], 2, 3))
+        with self.assertRaises(gw.GatewayEnumerationError):
+            gw.GatewayPairInfoCollector().feed(mutated(frames[0], 4, 14))
+        with self.assertRaises(gw.GatewayEnumerationError):
+            gw.GatewayPairInfoCollector().feed(mutated(frames[0], 4, 0))
+        # Bad checksum on start and on a continuation.
+        with self.assertRaises(gw.GatewayEnumerationError):
+            gw.GatewayPairInfoCollector().feed(
+                mutated(frames[0], 19, frames[0][19] ^ 0xFF,
+                        fix_checksum=False))
+        collector = gw.GatewayPairInfoCollector()
+        collector.feed(frames[0])
+        with self.assertRaises(gw.GatewayEnumerationError):
+            collector.feed(mutated(frames[1], 19, frames[1][19] ^ 0xFF,
+                                   fix_checksum=False))
+        # Out-of-order continuation (index 2 before index 1).
+        collector = gw.GatewayPairInfoCollector()
+        collector.feed(frames[0])
+        with self.assertRaises(gw.GatewayEnumerationError):
+            collector.feed(frames[2])
+        self.assertFalse(collector.complete)
+        with self.assertRaises(gw.GatewayEnumerationError):
+            collector.records()
+        # Duplicate continuation.
+        collector = gw.GatewayPairInfoCollector()
+        collector.feed(frames[0])
+        collector.feed(frames[1])
+        with self.assertRaises(gw.GatewayEnumerationError):
+            collector.feed(frames[1])
+        # Duplicate start frame mid-transfer.
+        collector = gw.GatewayPairInfoCollector()
+        collector.feed(frames[0])
+        with self.assertRaises(gw.GatewayEnumerationError):
+            collector.feed(frames[0])
+        # Terminal arriving early (lost continuations).
+        collector = gw.GatewayPairInfoCollector()
+        collector.feed(frames[0])
+        with self.assertRaises(gw.GatewayEnumerationError):
+            collector.feed(frames[-1])
+        # Truncated terminal: final frame without the 0xFF index.
+        collector = gw.GatewayPairInfoCollector()
+        for frame in frames[:-1]:
+            self.assertFalse(collector.feed(frame))
+        with self.assertRaises(gw.GatewayEnumerationError):
+            collector.feed(mutated(frames[-1], 1, 3))
+        # Nonzero padding after the terminal data.
+        collector = gw.GatewayPairInfoCollector()
+        for frame in frames[:-1]:
+            collector.feed(frame)
+        with self.assertRaises(gw.GatewayEnumerationError):
+            collector.feed(mutated(frames[-1], 18, 0x55))
+
+    def test_type12_moisture_unknown_never_dry(self):
+        # H5058 type 12: contact bits are type-13 only and no traced
+        # mapping turns raw leak_status into wet/dry (review N4).
+        for status in (0, 1, 2, 7, 0xFF):
+            reading = apk.parse_h5058_valid_bytes(
+                bytes([3, 12, 0x80 | 50, status, 2, 0xFF,
+                       0, 0, 0, 0, 0, 0, 200]),
+                common=False)
+            self.assertIsNone(reading.up_leak)
+            self.assertIsNone(reading.mid_leak)
+            self.assertIsNone(reading.down_leak)
+            self.assertIsNone(reading.is_low_battery)
+            self.assertEqual(reading.leak_status, status)  # raw kept
+            self.assertIsNone(
+                gw.gateway_leak_value(reading, ("leak_detected",)))
+            suffixes = {d.unique_suffix
+                        for d in gw.gateway_leak_descriptors(reading)}
+            self.assertNotIn("leak_3_leak", suffixes)       # no moisture
+            self.assertNotIn("leak_3_low_battery", suffixes)
+            self.assertIn("leak_3_leak_status", suffixes)   # raw diag
+            self.assertIn("leak_3_battery", suffixes)
+        # Report-add layout, type 12: same unknown semantics.
+        report = apk.parse_h5058_report_add_valid_bytes(bytes(
+            [1, 2, 3, 4, 5, 6, 7, 8, 3, 12, 0x80 | 50, 7, 2, 0xFF,
+             0x10, 0x20, 190]))
+        self.assertIsNone(gw.gateway_leak_value(report, ("leak_detected",)))
+        # Type 13 keeps traced contact semantics: wet and dry.
+        wet = apk.parse_h5058_valid_bytes(
+            bytes([3, 13, 0x80 | 50, 7, 2, 0x02, 0, 0, 0, 0, 0, 0, 200]),
+            common=False)
+        self.assertTrue(gw.gateway_leak_value(wet, ("leak_detected",)))
+        dry = apk.parse_h5058_valid_bytes(
+            bytes([3, 13, 0x80 | 50, 0, 2, 0x00, 0, 0, 0, 0, 0, 0, 200]),
+            common=False)
+        self.assertFalse(gw.gateway_leak_value(dry, ("leak_detected",)))
+        self.assertIn("leak_3_leak",
+                      {d.unique_suffix
+                       for d in gw.gateway_leak_descriptors(dry)})
 
     def test_dispatch_h5107_and_pool(self):
         result = gw.dispatch_gateway_info_reply(
@@ -769,6 +945,210 @@ class GatewayCoordinatorTests(unittest.TestCase):
         finally:
             gw_coord.GATEWAY_REPLY_TIMEOUT = 10.0
 
+    def _mutable_gateway(self, state):
+        """Fake gateway whose enumeration/info replies *state* drives."""
+        def script(frame):
+            if frame[:2] == bytes([0xAA, 0x03]):
+                return [_frame(0xAA, 0x03, bytes([state["count"]]))]
+            if frame[:2] == bytes([0xAC, 0x01]):
+                return pair_info_frames(state["pair_valid"])
+            if frame[:2] == bytes([0xAA, 0x04]):
+                reply = state["info"].get(frame[2])
+                return [reply] if reply is not None else []
+            if frame[:2] == bytes([0xAA, 0x08]):
+                if state.get("fail_warnings"):
+                    return []
+                return _h5043_script(frame)
+            return []
+        client = _FakeBleakClient(script)
+        self._install_client(client)
+        return client
+
+    @staticmethod
+    def _pair_valid(records):
+        valid = bytes([len(records)])
+        for sno, dtype, ident in records:
+            valid += bytes([sno, dtype, 0x11, 0x22]) + ident
+        return valid
+
+    def test_failed_read_after_success_invalidates_only_that_leaf(self):
+        state = {
+            "count": 4,
+            "pair_valid": self._pair_valid([
+                (1, 241, bytes(range(16))), (2, 1, bytes(range(16))),
+                (3, 13, bytes(range(16))), (5, 5, bytes(range(16))),
+            ]),
+            "info": {
+                1: _frame(0xAA, 0x04, h5107_status_valid()),
+                2: _frame(0xAA, 0x04, h5109_pool_valid()),
+                3: apk.build_frame(0xAA, 0x04, h5058_short_valid()),
+                5: _frame(0xAA, 0x04, bytes(
+                    [5, 5, 7, 0, 0, 88, 0, 0, 200] + [0] * 8)),
+            },
+        }
+        self._mutable_gateway(state)
+        coord = self._coordinator("H5043")
+        data = _run(coord._async_update_data())
+        self.assertIn(3, data.leaks)
+        self.assertTrue(coord.leak_reading(3).up_leak)
+        # Next poll: gateway + enumeration + other leaves succeed,
+        # sno 3 times out.  Its stale wet reading must become
+        # unknown, not keep publishing; unrelated leaves remain.
+        state["info"][3] = None
+        gw_coord.GATEWAY_REPLY_TIMEOUT = 0.05
+        try:
+            data = _run(coord._async_update_data())
+        finally:
+            gw_coord.GATEWAY_REPLY_TIMEOUT = 10.0
+        self.assertIn(3, data.unreadable_snos)
+        self.assertNotIn(3, data.leaks)
+        self.assertIsNone(coord.leak_reading(3))
+        self.assertNotIn(3, coord.leak_snos())
+        self.assertIsNotNone(coord.family_state("H5107"))
+        self.assertIsNotNone(coord.family_state("H5109"))
+        self.assertIn(5, data.uninterpreted_snos)
+        # Recovery: a later success for the same leaf republishes.
+        state["info"][3] = apk.build_frame(0xAA, 0x04, h5058_short_valid())
+        data = _run(coord._async_update_data())
+        self.assertIn(3, data.leaks)
+        self.assertNotIn(3, data.unreadable_snos)
+
+    def test_failed_family_leaf_and_warning_do_not_go_stale(self):
+        state = {
+            "count": 2,
+            "pair_valid": self._pair_valid([
+                (1, 241, bytes(range(16))), (2, 1, bytes(range(16))),
+            ]),
+            "info": {
+                1: _frame(0xAA, 0x04, h5107_status_valid()),
+                2: _frame(0xAA, 0x04, h5109_pool_valid()),
+            },
+        }
+        self._mutable_gateway(state)
+        coord = self._coordinator("H5043")
+        _run(coord._async_update_data())
+        tracker = coord._trackers["H5107"]
+        self.assertIn((1, "temperature"), tracker.state.warnings)
+        self.assertIn(1, tracker._status_seen)
+        # Warning reads fail but info succeeds: ranges become
+        # unknown, the fresh status reading stays.
+        state["fail_warnings"] = True
+        gw_coord.GATEWAY_REPLY_TIMEOUT = 0.05
+        try:
+            _run(coord._async_update_data())
+        finally:
+            gw_coord.GATEWAY_REPLY_TIMEOUT = 10.0
+        state_h5107 = coord.family_state("H5107")
+        self.assertIsNotNone(state_h5107)
+        self.assertEqual(state_h5107.warnings, {})
+        self.assertEqual(state_h5107.sub_sensors[1].temperature_c, 22.5)
+        # Now the H5107 info read itself fails while the gateway
+        # poll otherwise succeeds: no stale climate, and the old
+        # freshness timestamp is not refreshed/retained.
+        state["fail_warnings"] = False
+        state["info"][1] = None
+        gw_coord.GATEWAY_REPLY_TIMEOUT = 0.05
+        try:
+            data = _run(coord._async_update_data())
+        finally:
+            gw_coord.GATEWAY_REPLY_TIMEOUT = 10.0
+        self.assertIn(1, data.unreadable_snos)
+        self.assertIsNone(coord.family_state("H5107"))
+        self.assertNotIn("H5107", data.family_states)
+        self.assertNotIn(1, coord._trackers.get("H5107", tracker).snos
+                         if "H5107" in coord._trackers else set())
+        self.assertIsNotNone(coord.family_state("H5109"))  # unrelated
+        # The failed leaf's freshness entry is gone, not refreshed
+        # by the gateway-level success of this poll.
+        if "H5107" in coord._trackers:
+            self.assertNotIn(1, coord._trackers["H5107"]._status_seen)
+
+    def test_removed_leaf_is_pruned_everywhere(self):
+        state = {
+            "count": 3,
+            "pair_valid": self._pair_valid([
+                (1, 241, bytes(range(16))), (2, 1, bytes(range(16))),
+                (3, 13, bytes(range(16))),
+            ]),
+            "info": {
+                1: _frame(0xAA, 0x04, h5107_status_valid()),
+                2: _frame(0xAA, 0x04, h5109_pool_valid()),
+                3: apk.build_frame(0xAA, 0x04, h5058_short_valid()),
+            },
+        }
+        client = self._mutable_gateway(state)
+        coord = self._coordinator("H5043")
+        _run(coord._async_update_data())
+        self.assertIsNotNone(coord.leak_reading(3))
+        # Leaf unbound in the app: count drops, enumeration omits it.
+        state["count"] = 2
+        state["pair_valid"] = self._pair_valid([
+            (1, 241, bytes(range(16))), (2, 1, bytes(range(16))),
+        ])
+        data = _run(coord._async_update_data())
+        self.assertNotIn(3, data.leaks)
+        self.assertNotIn(3, data.unreadable_snos)
+        self.assertNotIn(3, data.uninterpreted_snos)
+        self.assertIsNone(coord.leak_reading(3))
+        self.assertNotIn(3, coord._leaks)
+        self.assertNotIn(3, coord._leaf_identities)
+        # An unsolicited report for the removed sno cannot resurrect it.
+        client.deliver(apk.build_frame(0xEE, 0x34, h5058_short_valid()))
+        self.assertIsNone(coord.leak_reading(3))
+        self.assertNotIn(3, coord._snapshot().leaks)
+
+    def test_same_count_replacement_and_sno_reuse(self):
+        state = {
+            "count": 2,
+            "pair_valid": self._pair_valid([
+                (2, 1, bytes(range(16))), (3, 13, bytes(range(16))),
+            ]),
+            "info": {
+                2: _frame(0xAA, 0x04, h5109_pool_valid()),
+                3: apk.build_frame(0xAA, 0x04, h5058_short_valid()),
+            },
+        }
+        self._mutable_gateway(state)
+        coord = self._coordinator("H5043")
+        _run(coord._async_update_data())
+        self.assertEqual(coord.leak_reading(3).battery_percent, 90)
+        self.assertIsNotNone(coord.family_state("H5109"))
+        # Same count, sno 3 is now a different physical leaf
+        # (identifier changed) and its first read fails: the old
+        # leaf's value/identity must not publish.
+        state["pair_valid"] = self._pair_valid([
+            (2, 1, bytes(range(16))), (3, 13, bytes(range(16, 32))),
+        ])
+        state["info"][3] = None
+        gw_coord.GATEWAY_REPLY_TIMEOUT = 0.05
+        try:
+            data = _run(coord._async_update_data())
+        finally:
+            gw_coord.GATEWAY_REPLY_TIMEOUT = 10.0
+        self.assertIn(3, data.unreadable_snos)
+        self.assertNotIn(3, data.leaks)
+        self.assertIsNone(coord.leak_reading(3))
+        # Replacement leaf then reads successfully with its own value.
+        new_valid = bytes([3, 13, 0x80 | 41, 0, 2, 0x00,
+                           0, 0, 0, 0, 0, 0, 216])
+        state["info"][3] = apk.build_frame(0xAA, 0x04, new_valid)
+        data = _run(coord._async_update_data())
+        self.assertEqual(data.leaks[3].battery_percent, 41)
+        # SNO reuse across models: sno 2 pool leaf replaced by a
+        # leak leaf at the same sno (same count).  Pool state for
+        # sno 2 must be pruned, not published beside the new leaf.
+        state["pair_valid"] = self._pair_valid([
+            (2, 13, bytes(range(16, 32))), (3, 13, bytes(range(16, 32))),
+        ])
+        leak2 = bytes([2, 13, 0x80 | 77, 1, 2, 0x01,
+                       0, 0, 0, 0, 0, 0, 216])
+        state["info"][2] = apk.build_frame(0xAA, 0x04, leak2)
+        data = _run(coord._async_update_data())
+        self.assertIsNone(coord.family_state("H5109"))
+        self.assertNotIn("H5109", data.family_states)
+        self.assertEqual(data.leaks[2].battery_percent, 77)
+        self.assertTrue(data.leaks[2].up_leak)
+
     def test_disconnect_invalidates_session(self):
         client = _FakeBleakClient(_h5043_script)
         self._install_client(client)
@@ -832,6 +1212,56 @@ class GatewayEntityTests(unittest.TestCase):
             dry_valid = bytes([3, 13, 0x80 | 88, 0, 2, 0x00, 0, 0, 0, 0, 0, 0, 216])
             client.deliver(apk.build_frame(0xEE, 0x34, dry_valid))
             self.assertFalse(bin_by_id["aabbccddee01_leak_3_leak"].is_on)
+        finally:
+            gw_coord.async_establish_ble_connection = _orig_establish
+
+
+    def test_entities_unavailable_after_failed_read(self):
+        state = {"fail_leak": False}
+
+        def script(frame):
+            if state["fail_leak"] and frame[:2] == bytes([0xAA, 0x04]) \
+                    and frame[2] == 3:
+                return []
+            return _h5043_script(frame)
+
+        client = _FakeBleakClient(script)
+        gw_coord.async_establish_ble_connection = _fake_establish(client)
+        try:
+            coord = gw_coord.GoveeGatewayCoordinator(
+                object(), GATEWAY_ADDRESS, "H5043")
+            _run(coord.async_config_entry_first_refresh())
+            entry = _FakeEntry(coord)
+            sensors: list = []
+            binaries: list = []
+            _run(sensor_mod.async_setup_entry(
+                object(), entry, lambda entities: sensors.extend(entities)))
+            _run(binary_mod.async_setup_entry(
+                object(), entry, lambda entities: binaries.extend(entities)))
+            leak_bin = {e._attr_unique_id: e for e in binaries}[
+                "aabbccddee01_leak_3_leak"]
+            battery = {e._attr_unique_id: e for e in sensors}[
+                "aabbccddee01_leak_3_battery"]
+            temp = {e._attr_unique_id: e for e in sensors}[
+                "aabbccddee01_h5107_sub_1_temperature"]
+            self.assertTrue(leak_bin.is_on)
+            self.assertTrue(leak_bin.available)
+            self.assertEqual(battery.native_value, 90)
+            # Sno 3 read fails on the next poll: entity surface is
+            # unknown/unavailable, never stale wet/90; the unrelated
+            # H5107 entity keeps its fresh value.
+            state["fail_leak"] = True
+            gw_coord.GATEWAY_REPLY_TIMEOUT = 0.05
+            try:
+                coord.data = _run(coord._async_update_data())
+            finally:
+                gw_coord.GATEWAY_REPLY_TIMEOUT = 10.0
+            self.assertIsNone(leak_bin.is_on)
+            self.assertFalse(leak_bin.available)
+            self.assertIsNone(battery.native_value)
+            self.assertFalse(battery.available)
+            self.assertEqual(temp.native_value, 22.5)
+            self.assertTrue(temp.available)
         finally:
             gw_coord.async_establish_ble_connection = _orig_establish
 

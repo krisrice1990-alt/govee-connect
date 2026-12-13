@@ -358,10 +358,10 @@ class AdapterBuildTests(unittest.TestCase):
             adapter.build_brightness(100, "H6138", profile=self.profile).hex(),
             BRIGHT_100,
         )
-        self.assertEqual(
-            adapter.build_brightness(150, "H6138", profile=self.profile).hex(),
-            BRIGHT_100,
-        )
+        # N5: out-of-range percent is refused, not clamped into the
+        # unqualified raw register.
+        with self.assertRaises(ValueError):
+            adapter.build_brightness(150, "H6138", profile=self.profile)
         # The repo H6181 SKU (H600A percent grammar) builds the same
         # brightness bytes for a different reason; the grammars differ.
         h6181_profile = const.MODEL_PROFILES["H6181"]
@@ -582,12 +582,15 @@ class AdapterParseTests(unittest.TestCase):
         self.assertEqual(ct.mode, "static_colour")
         self.assertEqual(ct.kelvin, 4000)
         self.assertEqual(ct.companion_rgb, (255, 213, 161))
+        # N5: the 0x02 colour-effect branch is gated (no revision
+        # boundary vs 0x0D static); it no longer parses as authorised.
         effect = adapter.parse_command_result(
             _frame(EFFECT_RED), "H6138", profile=self.profile
-        ).parsed
-        self.assertEqual(effect.mode, "colour_effect")
-        self.assertEqual(effect.rgb, (255, 0, 0))
-        self.assertEqual(effect.temperature_flag, 1)
+        )
+        self.assertIsNone(effect.parsed)
+        self.assertEqual(
+            effect.rejection, protocol_core.ProtocolParseRejection.SEMANTIC_REJECTED
+        )
         scene = adapter.parse_command_result(
             _frame(SCENE_42), "H6138", profile=self.profile
         ).parsed
@@ -643,7 +646,6 @@ class AdapterParseTests(unittest.TestCase):
             BRIGHT_50,
             RGB_RED,
             CT_4000,
-            SCENE_42,
             DIY_7,
             MUSIC_DYN,
             MUSIC_BLOOM,
@@ -653,7 +655,8 @@ class AdapterParseTests(unittest.TestCase):
             Q_HW,
         ):
             adapter.require_profile_packet(_frame(hex_text), self.profile)
-        for hex_text in (MUSIC_BAD_MODE, CT_1500, ACK_A341, Q_TIMER):
+        # SCENE_42: only selector-catalogue codes are authorised.
+        for hex_text in (MUSIC_BAD_MODE, CT_1500, ACK_A341, Q_TIMER, SCENE_42, EFFECT_RED):
             with self.assertRaises(ValueError, msg=hex_text):
                 adapter.require_profile_packet(_frame(hex_text), self.profile)
         bad = bytearray(_frame(POWER_ON))

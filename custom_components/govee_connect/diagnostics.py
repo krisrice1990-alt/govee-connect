@@ -219,6 +219,7 @@ async def async_get_config_entry_diagnostics(
         "prefix_effect_names": coordinator.prefix_effect_names,
         "always_include_custom_effects": coordinator.always_include_custom_effects,
         "support_quality": coordinator.profile.support_quality.value,
+        "support_qualification": coordinator.profile.support_qualification,
         "state_readable": coordinator.profile.state_readable,
         "read_domains": sorted(domain.value for domain in coordinator.profile.read_domains),
         "setup_required_read_domains": sorted(

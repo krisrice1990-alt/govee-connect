@@ -705,6 +705,11 @@ class GatewaySubTracker:
     def readings(self) -> dict[int, GatewaySubClimate]:
         return dict(self._by_sno)
 
+    def remove(self, sno: int) -> None:
+        """Drop one sub-sensor immediately (failed/removed leaf)."""
+        self._by_sno.pop(sno, None)
+        self._seen.pop(sno, None)
+
 
 # ---------------------------------------------------------------------------
 # Coordinator state + entity descriptors for H5107/H5109/H5310/H5127
@@ -792,6 +797,35 @@ class FamilySensorTracker:
             if now - seen > SUB_SENSOR_FRESHNESS_SECONDS:
                 self._status_seen.pop(sno, None)
                 self._status.pop(sno, None)
+
+    @property
+    def snos(self) -> set[int]:
+        """Every sno with retained state in this tracker."""
+        out = set(self._sub_tracker.readings)
+        out |= set(self._status) | set(self._pool)
+        out |= {sno for sno, _kind in self._warnings}
+        return out
+
+    def remove_sno(self, sno: int) -> None:
+        """Invalidate every retained reading for one sno.
+
+        Used when a gateway leaf's read fails, the leaf is removed
+        from the enumeration, or its sno is reassigned to a
+        different device: the old value must become unknown, never
+        keep publishing as current.  Other snos are untouched and
+        no freshness timestamp is refreshed.
+        """
+        self._sub_tracker.remove(sno)
+        self._status.pop(sno, None)
+        self._status_seen.pop(sno, None)
+        self._pool.pop(sno, None)
+        self._pool_seen.pop(sno, None)
+        for key in [k for k in self._warnings if k[0] == sno]:
+            del self._warnings[key]
+
+    def remove_warning(self, sno: int, kind: str) -> None:
+        """Drop one warning range (its read failed; do not go stale)."""
+        self._warnings.pop((sno, kind), None)
 
     def _expire_pool(self, now: float) -> None:
         for sno, seen in list(self._pool_seen.items()):

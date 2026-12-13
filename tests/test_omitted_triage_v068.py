@@ -19,7 +19,7 @@ Outcome
   protocol/live-support/hardware proof"), ``lan_dependency_features``
   null in the coverage-details JSON, no caller/serializer/session
   anywhere in this tree; (2) the supplied teh-hippo snapshot
-  (``inputs/hippo-7a9b07a`` const.py and README) -- 0 of 82 appear;
+  (const.py and README at 7a9b07a) -- 0 of 82 appear;
   (3) community code in this tree -- no mention outside the APK
   inventory, the coverage rows and Batch 4's report/tests;
   (4) the govee-local-api LAN dependency table at the pinned commit
@@ -45,6 +45,19 @@ full 290-row read is documented in worker-d-REPORT.md, and these
 tests lock the record and the static evidence rather than
 re-transcribing all 290 rows.  No hardware claim is made anywhere in
 this file.
+
+Hermetic evidence (review finding N1, 2026-12-13): the
+coverage-details and teh-hippo checks below read tracked, pinned
+fixtures under ``tests/fixtures/`` instead of the private, untracked
+``inputs/`` files they originally opened (which made them error in a
+clean checkout and then be skipped).  The fixtures are compact,
+independently derived extracts of the pinned sources -- every SKU's
+``lan_dependency_features`` from the v0.6.8 coverage-details JSON,
+and the SKU-token sets actually present in the teh-hippo snapshot
+files -- with provenance (source SHA-256, extraction method/date)
+recorded in each fixture and in ``tests/fixtures/README.md``;
+``tests/fixtures/regenerate_fixtures.py`` re-derives/verifies them.
+They are not derived from the production constants under test.
 
 Run: python3 -m unittest tests.test_omitted_triage_v068 -v
 """
@@ -336,40 +349,83 @@ class WorkerDStaticEvidenceTests(unittest.TestCase):
                 self.assertIn(sku, rows, sku)
                 self.assertEqual(rows[sku]["meaning"], ASSET_ONLY_MEANING, sku)
 
-    @unittest.skipUnless(
-        (ROOT / "inputs" / "Govee-v0.6.8-Device-Coverage-Details.json").exists(),
-        "inputs/ coverage-details evidence is not shipped in the repo "
-        "(checked locally where inputs/ is present)",
-    )
     def test_coverage_details_records_no_lan_dependency_for_all_82(self):
-        with open(ROOT / "inputs" / "Govee-v0.6.8-Device-Coverage-Details.json") as handle:
-            details = json.load(handle)
+        # Tracked fixture extracted from the pinned v0.6.8
+        # coverage-details JSON (see tests/fixtures/README.md); it
+        # carries lan_dependency_features for all 665 source SKUs,
+        # not just the 82 asserted on here.
+        fixture_path = (
+            ROOT / "tests" / "fixtures"
+            / "coverage_details_v068_lan_dependency.json"
+        )
+        with open(fixture_path) as handle:
+            fixture = json.load(handle)
+        provenance = fixture["_provenance"]
+        self.assertEqual(
+            provenance["source_file"],
+            "Govee-v0.6.8-Device-Coverage-Details.json",
+        )
+        self.assertEqual(
+            provenance["source_sha256"],
+            "31821be0d44e63a292979e2fcad60262d8924a76017349a37cff94734adf9cef",
+        )
+        self.assertEqual(provenance["pinned_coverage_version"], "v0.6.8")
+        details = fixture["lan_dependency_features_by_sku"]
+        # The extract is the whole source field, not an all-null stub
+        # tailored to this assertion: 665 SKUs, 268 with a recorded
+        # LAN dependency (positive control: H1250 = 0x17).
+        self.assertEqual(len(details), 665)
+        self.assertEqual(
+            sum(1 for value in details.values() if value is not None), 268
+        )
+        self.assertEqual(details["H1250"], 0x17)
         for sku in sorted(EXPECTED_BLOCKED_82):
             with self.subTest(sku=sku):
                 self.assertIn(sku, details, sku)
-                self.assertIsNone(details[sku].get("lan_dependency_features"), sku)
+                self.assertIsNone(details[sku], sku)
 
-    @unittest.skipUnless(
-        (
-            ROOT / "inputs" / "hippo-7a9b07a" / "custom_components"
-            / "ha_govee_led_ble" / "const.py"
-        ).exists()
-        and (ROOT / "inputs" / "hippo-7a9b07a" / "README.md").exists(),
-        "inputs/ teh-hippo snapshot evidence is not shipped in the repo "
-        "(checked locally where inputs/ is present)",
-    )
     def test_no_blocked_sku_appears_in_the_hippo_snapshot(self):
-        hippo_const = (
-            ROOT / "inputs" / "hippo-7a9b07a" / "custom_components"
-            / "ha_govee_led_ble" / "const.py"
-        ).read_text(errors="ignore")
-        hippo_readme = (
-            ROOT / "inputs" / "hippo-7a9b07a" / "README.md"
-        ).read_text(errors="ignore")
-        for sku in sorted(EXPECTED_BLOCKED_82):
-            with self.subTest(sku=sku):
-                self.assertNotIn(sku, hippo_const, sku)
-                self.assertNotIn(sku, hippo_readme, sku)
+        # Tracked evidence manifest for the pinned teh-hippo snapshot
+        # (see tests/fixtures/README.md): per source file, its SHA-256
+        # and the SKU-shaped tokens actually present.  Tokens are all
+        # possibly-overlapping [BHR][0-9][0-9A-Z]{3} substrings -- the
+        # shape of every blocked SKU -- so token-set non-membership is
+        # equivalent to the original substring assertion.
+        fixture_path = (
+            ROOT / "tests" / "fixtures" / "hippo_7a9b07a_sku_tokens.json"
+        )
+        with open(fixture_path) as handle:
+            fixture = json.load(handle)
+        provenance = fixture["_provenance"]
+        self.assertEqual(provenance["source_repo"], "teh-hippo/ha-govee-led-ble")
+        self.assertEqual(provenance["source_commit"], "7a9b07a")
+        files = {entry["path"]: entry for entry in fixture["files"]}
+        self.assertEqual(
+            set(files),
+            {
+                "custom_components/ha_govee_led_ble/const.py",
+                "README.md",
+            },
+        )
+        self.assertEqual(
+            files["custom_components/ha_govee_led_ble/const.py"]["sha256"],
+            "389d49d87511079e2deb77cc81858fbac4c3c894f696562d48174b1c85693ec5",
+        )
+        self.assertEqual(
+            files["README.md"]["sha256"],
+            "e4f7de038fd1817e13504bb2bfc5d6d1910edc78ac48cccacf8b03b92c17e000",
+        )
+        for path, entry in sorted(files.items()):
+            tokens = entry["sku_tokens"]
+            # Non-empty, sorted, de-duplicated extract with a positive
+            # control (H6076 is in both snapshot files), so an empty
+            # or manufactured token set cannot pass vacuously.
+            self.assertEqual(len(tokens), 48, path)
+            self.assertEqual(tokens, sorted(set(tokens)), path)
+            self.assertIn("H6076", tokens, path)
+            for sku in sorted(EXPECTED_BLOCKED_82):
+                with self.subTest(path=path, sku=sku):
+                    self.assertNotIn(sku, tokens, f"{sku} in {path}")
 
 
 if __name__ == "__main__":

@@ -205,6 +205,13 @@ TEH_HIPPO_RICHER_NOT_PORTED = [
     "H6182", "H618A", "H619A", "H61E5", "H7029", "H705A", "H70C2", "H8604",
 ]
 
+# N5 qualification: these four explicit profiles run on teh-hippo's
+# SPECULATIVE H6181-family .ksy grammar.  They are counted inside
+# evidenced-wired/explicit as EXPERIMENTAL wiring only -- never as
+# APK-proven or hardware-verified.  Mirrors
+# const.SPECULATIVE_H6181_FAMILY_SKUS.
+SPECULATIVE_H6181_FAMILY = ["H6138", "H6139", "H6159", "H6182"]
+
 LIGHT_EVIDENCE = ("APK serializers 7.5.30 + 7.7.10 catalogue resources; "
                   "7.6.21 anchors cited (sensor rows direct-checked) — docs/EVIDENCE-LEDGER.md")
 SENSOR_EVIDENCE = ("7.6.21 direct-checked advertisement parsers "
@@ -417,6 +424,14 @@ def build(staging: pathlib.Path):
         "source_derived": {"models": ["H5161", "H617F", "H618C"],
             "derivation": "sibling-inherited profiles without exact-SKU serializer trace; "
                           "counted inside evidenced-wired-live, flagged per row"},
+        "speculative_h6181_family": {"value": len(SPECULATIVE_H6181_FAMILY),
+            "models": SPECULATIVE_H6181_FAMILY,
+            "derivation": "explicit EXPERIMENTAL profiles on teh-hippo speculative "
+                          "H6181-family .ksy grammar (const.SPECULATIVE_H6181_FAMILY_SKUS); "
+                          "counted inside evidenced-wired/explicit as wiring only, "
+                          "not exact-SKU APK proof and not hardware-verified; "
+                          "A3 companion uploads unwired, raw brightness range "
+                          "unqualified, selector-only scenes/music"},
         "teh_hippo_richer_not_ported": {"value": len(TEH_HIPPO_RICHER_NOT_PORTED),
             "models": TEH_HIPPO_RICHER_NOT_PORTED,
             "derivation": "cannot-do handoff item 1; richer features not claimed, current "
@@ -447,10 +462,23 @@ def build(staging: pathlib.Path):
             blocker = "source-derived sibling profile, no exact-SKU serializer trace; hardware-unproven"
         elif q == "experimental":
             blocker = "experimental profile; hardware-unproven"
-        if sku in TEH_HIPPO_RICHER_NOT_PORTED:
+        if sku in SPECULATIVE_H6181_FAMILY:
+            blocker = ("experimental speculative H6181-family grammar (.ksy, "
+                       "not exact-SKU APK proof); hardware-unproven; A3 "
+                       "companion uploads unwired; raw brightness range "
+                       "unqualified; selector-only scenes/music")
+        elif sku == "H7029":
+            blocker += ("; configured counts 8/16/23/24 from speculative "
+                        "shared H7020 grammar, per-profile only")
+        elif sku in TEH_HIPPO_RICHER_NOT_PORTED:
             blocker += "; richer teh-hippo profile not ported"
+        evidence = (
+            "teh-hippo speculative H6181-family .ksy grammar; "
+            "not exact-SKU APK serializer proof"
+            if sku in SPECULATIVE_H6181_FAMILY else LIGHT_EVIDENCE
+        )
         rows.append((sku, f"{light_capabilities(kw)} [{q}]",
-                     LIGHT_EVIDENCE + (f"; grammar {kw['command_grammar']}" if kw.get("command_grammar") else ""),
+                     evidence + (f"; grammar {kw['command_grammar']}" if kw.get("command_grammar") else ""),
                      "BLE", "const.py MODEL_PROFILES + coordinator/light entities",
                      "tests/test_lights_gaps.py, test_light_family_protocol.py, test_packaging.py",
                      blocker))
@@ -613,13 +641,14 @@ def build(staging: pathlib.Path):
         ("H6022", "LAN matrix scenes + music presets", "dvdavd captures/builders, gated H6022 only",
          "LAN ptReal", "lan_h6022_protocol.py + lan_coordinator.py",
          "tests/test_sensor_lan_protocol.py", "per-model/firmware acceptance hardware-unproven; other models' LAN music not exposed"),
-        ("396 catalogue lights", "scene/music/segment/CT/status",
+        (f"{len(catalogue)} catalogue lights", "scene/music/segment/CT/status",
          "catalogue equivalence does not establish shared semantics",
          "none local (feature)", "const.py command_operations restriction",
          "tests/test_light_family_protocol.py", "per-family serializer evidence + fixtures"),
-        ("24 teh-hippo models", "richer profiles (scene/music/effect/status)",
-         "upstream teh-hippo profiles need grammars/catalogues/fields this tree lacks",
-         "none local (feature)", "current basic/explicit rows kept",
+        ("teh-hippo richer profiles", "full parity (scene/music/effect/status)",
+         "upstream teh-hippo profiles need grammars/catalogues/fields this tree lacks; "
+         "H1771/H1AB2/H705A/H607C remain catalogue-basic, H6181-family A3 uploads unwired",
+         "none local (feature)", "current basic/explicit/experimental rows kept",
          "tests/test_light_family_protocol.py", "upstream-core parity batch + per-model hardware reports"),
         ("LAN lights (registry)", "whole-light + ptReal segments/scenes where listed",
          "official LAN UDP JSON; CmdPtReal Base64 frames (7.6.21 cited); external govee-local-api registry (not in tree)",
@@ -688,8 +717,10 @@ def render(counts, sections) -> str:
         "  not steady-state local support. Pure grammars (leak/gateway/H5901/H5127/H5129/",
         "  H5089 wake-sleep/H6138) do not by themselves create a live path.",
         "- Evidenced-wired includes flagged weaker rows: 3 source-derived (H5161/H617F/",
-        "  H618C), experimental light profiles, 54 appliance family-inherited models,",
-        "  and H5129 unverified diagnostic climate. It is a wiring count, not a works count.",
+        "  H618C), experimental light profiles (incl. the 4 speculative H6181-family",
+        "  rows H6138/H6139/H6159/H6182, counted as wiring only), 54 appliance",
+        "  family-inherited models, and H5129 unverified diagnostic climate.",
+        "  It is a wiring count, not a works count.",
         "- LAN (external govee-local-api registry), cloud (capability-based) and Matter",
         "  (route to HA, 0 implemented) have no in-tree SKU list and are never added to",
         "  SKU totals (double-counting).",

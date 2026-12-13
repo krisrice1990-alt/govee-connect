@@ -27,10 +27,18 @@ was ever written).  No session/auth step is attempted: none is
 evidenced for these controllers, and a gateway that needed one would
 fail its reads and report not-ready instead of silently succeeding.
 
-A failed poll never invents data: a sub-device whose read fails or
-does not validate is omitted from the published state until a later
-poll succeeds, and a failed enumeration raises ``UpdateFailed`` so
-the entry reports not-ready instead of showing a partial list.
+A failed poll never invents data and never republishes stale data
+(review N3): a sub-device whose read fails or does not validate has
+its prior reading invalidated (unknown/unavailable, not stale dry)
+until a later poll succeeds for that same leaf; a leaf removed from
+the enumeration, or an sno reassigned to a different device
+identity, is pruned from every state dict/tracker before reads run;
+unrelated successful leaves keep publishing, and a gateway-only
+success never refreshes a leaf's freshness timestamps.  Enumeration
+runs on every poll (the count alone cannot detect a same-count
+replacement), and a failed count/enumeration invalidates all leaf
+state and raises ``UpdateFailed`` so the entry reports not-ready
+instead of showing a partial or stale list.
 
 Hardware-unproven: the production path is wired from APK-traced
 frames, but no real gateway has verified discovery, enumeration,
@@ -144,6 +152,10 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         self._enumerated = False
         self._uninterpreted: dict[int, str] = {}
         self._unreadable: set[int] = set()
+        # sno -> (device_type, identifier) from the last enumeration;
+        # a changed identity at the same sno is a different physical
+        # leaf and must not inherit the old leaf's reading.
+        self._leaf_identities: dict[int, tuple[int, str]] = {}
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -162,13 +174,126 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
 
     def family_state(self, leaf_model: str) -> FamilySensorState | None:
         tracker = self._trackers.get(leaf_model.strip().upper())
-        return tracker.state if tracker is not None else None
+        if tracker is None:
+            return None
+        return self._filtered_family_state(tracker.state)
 
     def leak_reading(self, sno: int) -> LeakSubReading | None:
+        # Unknown/unavailable for a failed, removed or reassigned
+        # leaf: never the stale prior reading.
+        if sno in self._unreadable or sno not in self._current_snos():
+            return None
         return self._leaks.get(sno)
 
     def leak_snos(self) -> tuple[int, ...]:
-        return tuple(sorted(self._leaks))
+        return tuple(
+            sno for sno in sorted(self._leaks)
+            if self.leak_reading(sno) is not None
+        )
+
+    def is_unreadable(self, sno: int) -> bool:
+        """Whether this sno's last read failed (value is unknown)."""
+        return sno in self._unreadable
+
+    # -- per-leaf freshness / identity (review N3) ---------------------
+
+    def _ensure_state(self) -> None:
+        """Initialise state dicts if absent (defensive; __init__ sets them)."""
+        for name, factory in (
+            ("_trackers", dict), ("_leaks", dict),
+            ("_sub_devices", list), ("_uninterpreted", dict),
+            ("_unreadable", set), ("_leaf_identities", dict),
+        ):
+            if not hasattr(self, name):
+                setattr(self, name, factory())
+
+    def _current_snos(self) -> set[int]:
+        return {record.sno for record in self._sub_devices}
+
+    def _invalidate_sno(self, sno: int) -> None:
+        """Drop every published reading for one sno (unknown now)."""
+        self._ensure_state()
+        self._leaks.pop(sno, None)
+        self._uninterpreted.pop(sno, None)
+        for tracker in self._trackers.values():
+            tracker.remove_sno(sno)
+
+    def _invalidate_all(self) -> None:
+        """Gateway-level failure: every leaf becomes unknown."""
+        self._ensure_state()
+        for sno in list(self._current_snos() | set(self._leaks)
+                        | set(self._uninterpreted)):
+            self._invalidate_sno(sno)
+            self._unreadable.add(sno)
+        for tracker in self._trackers.values():
+            for sno in list(tracker.snos):
+                tracker.remove_sno(sno)
+                self._unreadable.add(sno)
+
+    def _prune_to_enumeration(self) -> None:
+        """Reconcile retained state with the current enumeration.
+
+        Removed snos are pruned from leaks/trackers/unreadable/
+        uninterpreted; an sno whose device identity (type +
+        identifier) changed is a replacement leaf, so its old
+        reading is invalidated before it is read again.  Leaves
+        that are unchanged keep their state and timestamps.
+        """
+        self._ensure_state()
+        current = {
+            record.sno: (record.device_type, record.identifier)
+            for record in self._sub_devices
+        }
+        known = (
+            set(self._leaf_identities) | set(self._leaks)
+            | set(self._uninterpreted) | set(self._unreadable)
+        )
+        for tracker in self._trackers.values():
+            known |= tracker.snos
+        for sno in known - set(current):
+            self._invalidate_sno(sno)
+            self._unreadable.discard(sno)
+            self._leaf_identities.pop(sno, None)
+        for sno, identity in current.items():
+            previous = self._leaf_identities.get(sno)
+            if previous is not None and previous != identity:
+                self._invalidate_sno(sno)
+                self._unreadable.discard(sno)
+            self._leaf_identities[sno] = identity
+        # Drop trackers left with no leaf state at all.
+        for model in [m for m, tr in self._trackers.items() if not tr.snos]:
+            del self._trackers[model]
+
+    def _filtered_family_state(
+        self, state: FamilySensorState | None
+    ) -> FamilySensorState | None:
+        """Family state limited to current, readable snos.
+
+        Defence in depth behind the pruning above: even if a tracker
+        somehow retained a removed/unreadable sno, it is not
+        published.  Returns None when nothing publishable remains.
+        """
+        if state is None:
+            return None
+        allowed = self._current_snos() - self._unreadable
+        filtered = FamilySensorState(
+            model=state.model,
+            sub_sensors={s: v for s, v in state.sub_sensors.items()
+                         if s in allowed},
+            h5107_status={s: v for s, v in state.h5107_status.items()
+                          if s in allowed},
+            warnings={k: v for k, v in state.warnings.items()
+                      if k[0] in allowed},
+            pool={s: v for s, v in state.pool.items() if s in allowed},
+            occupied=state.occupied,
+            motion=state.motion,
+            presence_status=state.presence_status,
+            ble_software_version=state.ble_software_version,
+        )
+        if not (filtered.sub_sensors or filtered.h5107_status
+                or filtered.warnings or filtered.pool):
+            return None
+        return filtered
 
     # -- session ---------------------------------------------------------
 
@@ -190,6 +315,8 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         self._pair_info_waiter = None
         self._pair_info = None
         self._awaited_header = None
+        # Session is gone: leaf readings are unknown, not stale.
+        self._invalidate_all()
         _LOGGER.debug("Gateway %s disconnected unexpectedly", self.address)
 
     async def _ensure_connected(self) -> None:
@@ -285,8 +412,21 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             return
         if reading is None:
             return
+        # Only a currently enumerated leaf of the same device type
+        # may publish: a report for a removed/reassigned sno must
+        # not resurrect stale identity or state.
+        record = next(
+            (r for r in self._sub_devices if r.sno == reading.sno), None
+        )
+        if record is None or record.device_type != reading.device_type:
+            _LOGGER.debug(
+                "Gateway rx %s: leak report for unenumerated/mismatched "
+                "sno=%s type=%s dropped",
+                self.address, reading.sno, reading.device_type)
+            return
         self._leaks[reading.sno] = reading
         self._unreadable.discard(reading.sno)
+        self._uninterpreted.pop(reading.sno, None)
         _LOGGER.debug(
             "Gateway rx %s: unsolicited leak report sno=%s sku=%s",
             self.address, reading.sno, reading.sku)
@@ -407,12 +547,14 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
                 _LOGGER.debug(
                     "Gateway %s: warning read sno=%s %s failed: %s",
                     self.address, record.sno, kind, err)
+                tracker.remove_warning(record.sno, kind)
                 continue
             valid = extract_gateway_reply_valid_bytes(reply, command=0x08)
             if valid is None:
                 _LOGGER.debug(
                     "Gateway %s: warning reply sno=%s %s failed validation",
                     self.address, record.sno, kind)
+                tracker.remove_warning(record.sno, kind)
                 continue
             tracker.update_warning_range(bytes(valid[:7]), now=time.monotonic())
 
@@ -425,31 +567,49 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             )
             tracker.update_h5107_status_frame(valid, now=now)
             self._unreadable.discard(result.sno)
+            self._uninterpreted.pop(result.sno, None)
         elif result.kind == "pool" and result.pool is not None:
             tracker = self._trackers.setdefault(
                 result.pool.model, gateway_family_tracker(result.pool.model)
             )
             tracker.update_pool_frame(valid, now=now)
             self._unreadable.discard(result.sno)
+            self._uninterpreted.pop(result.sno, None)
         elif result.kind == "leak" and result.leak is not None:
             self._leaks[result.sno] = result.leak
             self._unreadable.discard(result.sno)
+            self._uninterpreted.pop(result.sno, None)
         elif result.kind == "uninterpreted":
+            # Readable but untraced: any prior interpreted reading
+            # for this sno is no longer publishable.
+            self._invalidate_sno(result.sno)
+            self._unreadable.discard(result.sno)
             self._uninterpreted[result.sno] = (
                 result.uninterpreted_reason or "reply layout untraced"
             )
 
     def _snapshot(self) -> GatewayCoordinatorData:
+        self._ensure_state()
+        current = self._current_snos()
         return GatewayCoordinatorData(
             sub_devices=tuple(self._sub_devices),
             family_states={
                 model: state
                 for model, tracker in self._trackers.items()
-                if (state := tracker.state) is not None
+                if (state := self._filtered_family_state(tracker.state))
+                is not None
             },
-            leaks=dict(self._leaks),
-            uninterpreted_snos=tuple(sorted(self._uninterpreted)),
-            unreadable_snos=tuple(sorted(self._unreadable)),
+            leaks={
+                sno: reading
+                for sno, reading in self._leaks.items()
+                if sno in current and sno not in self._unreadable
+            },
+            uninterpreted_snos=tuple(sorted(
+                sno for sno in self._uninterpreted if sno in current
+            )),
+            unreadable_snos=tuple(sorted(
+                sno for sno in self._unreadable if sno in current
+            )),
         )
 
     # -- refresh -----------------------------------------------------------
@@ -459,27 +619,35 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             try:
                 await self._ensure_connected()
             except (BleakError, GatewaySessionError) as err:
+                self._invalidate_all()
                 raise UpdateFailed(f"Govee {self.model}: {err}") from err
             try:
-                # Re-check the count every poll: a sub-device bound in
-                # the app since the last poll changes the list.
                 valid = await self._request_valid_bytes(
                     gateway_subdevice_num_request(), command=0x03
                 )
                 count = parse_gateway_sub_device_num(valid)
             except (GatewaySessionError, BleakError, ValueError) as err:
+                # Gateway itself did not answer: every leaf is
+                # unknown, never stale-published as current.
+                self._invalidate_all()
                 raise UpdateFailed(
                     f"Govee {self.model}: sub-device count read failed: {err}"
                 ) from err
             try:
-                if not self._enumerated or count != len(self._sub_devices):
-                    self._sub_devices = await self._enumerate(count)
-                    self._enumerated = True
+                # Enumerate on every poll, not only when the count
+                # changes: a same-count replacement (leaf swapped in
+                # the app) is otherwise undetectable and the old
+                # leaf's reading would keep publishing under its sno.
+                self._sub_devices = await self._enumerate(count)
+                self._enumerated = True
+                self._prune_to_enumeration()
                 await self._read_all_sub_devices()
             except GatewaySessionError as err:
+                self._invalidate_all()
                 raise UpdateFailed(f"Govee {self.model}: {err}") from err
             except BleakError as err:
                 self._enumerated = False
+                self._invalidate_all()
                 raise UpdateFailed(
                     f"Govee {self.model}: Bluetooth error: {err}"
                 ) from err
@@ -488,10 +656,14 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
     async def _read_all_sub_devices(self) -> None:
         """Info (+warning) reads for every enumerated sub-device.
 
-        A failed read omits that sno from the published state; other
-        snos still publish.  Uninterpreted replies (H5901, unknown
+        A failed read invalidates that sno's prior reading (unknown/
+        unavailable until a later success for the same leaf); other
+        snos still publish and their timestamps are not refreshed by
+        this poll's gateway-level success.  Removed/reassigned leaves
+        are pruned first.  Uninterpreted replies (H5901, unknown
         types) are recorded, never parsed into a reading.
         """
+        self._prune_to_enumeration()
         for record in self._sub_devices:
             try:
                 result, valid = await self._read_info(record)
@@ -499,6 +671,7 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
                 _LOGGER.debug(
                     "Gateway %s: info read sno=%s failed: %s",
                     self.address, record.sno, err)
+                self._invalidate_sno(record.sno)
                 self._unreadable.add(record.sno)
                 continue
             self._merge_info(result, valid)

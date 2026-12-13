@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from govee_local_api.message import GoveeMessage
     from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 
-from .const import DOMAIN
+from .const import BATCH4_LAN_ROUTED_SKUS, DOMAIN
 from .routing import (
     CommandOutcome,
     DeviceIdentity,
@@ -40,7 +40,7 @@ from .lan_controller_compat import send_raw_message
 from .lan_coordinator_base import GoveeCoordinator
 from .lan_govee_helper import GoveeHelper
 from .lan_protocol import GoveeBLE
-from .lan_capabilities import get_lan_capability_profile
+from .lan_capabilities import resolve_lan_capabilities
 from .lan_h6022_protocol import (
     H6022_MUSIC_MODES,
     build_h6022_matrix_packets,
@@ -259,24 +259,24 @@ class GoveeLANCoordinator(GoveeCoordinator):
         self._bound_at: datetime | None = None
         self._unsub_liveness: CALLBACK_TYPE | None = None
         self._issue_key = f"lan_not_responding_{sku}_{ip.replace('.', '_')}"
-        # govee-local-api's per-SKU table, available before the device is
-        # bound - segment entities are created at setup, not on discovery.
-        capabilities = GOVEE_LIGHT_CAPABILITIES.get(sku)
-        self.is_known_model = capabilities is not None
+        # Per-SKU LAN capabilities, available before the device is
+        # bound - segment entities are created at setup, not on
+        # discovery.  The installed govee-local-api table wins; the
+        # recorded develop table (BATCH4_LAN_ROUTED_SKUS) only fills
+        # exact SKUs the installed version does not row yet, with
+        # provenance kept on the profile.  Unknown SKUs stay
+        # on/off-only: do not expose RGB/CT/scenes just because the
+        # transport discovered a device.
+        self._lan_capabilities = resolve_lan_capabilities(
+            sku, GOVEE_LIGHT_CAPABILITIES.get(sku), BATCH4_LAN_ROUTED_SKUS
+        )
+        self.is_known_model = self._lan_capabilities.is_known_model
+        self.lan_capability_source = self._lan_capabilities.source
         if not self.is_known_model:
             _LOGGER.warning(
                 'Govee LAN model %s is not in the known capability list; '
                 'only on/off is offered. Brightness, colour and scenes are '
                 'not guessed at. Report the exact model number to get it added.', sku)
-        # Unknown SKUs are intentionally on/off-only in govee-local-api. Do
-        # not expose RGB/CT controls just because the transport discovered a
-        # device; the library has no evidence that it accepts those commands.
-        capability_features = int(capabilities.features) if capabilities else 0
-        capability_segments = capabilities.segments_count if capabilities else 0
-        capability_range = tuple(capabilities.temperature_range) if capabilities else (2000, 9000)
-        self._lan_capabilities = get_lan_capability_profile(
-            capability_features, capability_segments, capability_range
-        )
         self._segment_count = self._lan_capabilities.segment_count
         self.segment_colors = [None] * self._segment_count
         # LAN currently has no native per-segment brightness command, but
@@ -521,10 +521,12 @@ class GoveeLANCoordinator(GoveeCoordinator):
     def effect_list(self) -> list[str] | None:
         # H6022 LAN music presets (dvdavd BLE captures) ride the effect
         # list; no other LAN model is evidenced to accept LAN music.
-        base = list(self._effect_list or [])
+        # Scene effects are only offered when the capability record
+        # declares scenes; unknown/on-off-only SKUs get none.
+        base = list(self._effect_list or []) if self._lan_capabilities.supports_scenes else []
         if (self.sku or "").upper() == "H6022":
             return base + [m for m in H6022_MUSIC_MODES if m not in base]
-        return self._effect_list
+        return base or None
 
     @property
     def supports_music_modes(self) -> bool:
@@ -683,6 +685,12 @@ class GoveeLANCoordinator(GoveeCoordinator):
             self._expect(True, on=True)
             self.segment_colors = [None] * self._segment_count
             return
+        if not self._lan_capabilities.supports_scenes:
+            raise RouteCommandError(
+                CommandOutcome.DEFINITELY_NOT_SENT,
+                f"Effect {effect!r} cannot be applied: LAN scenes are "
+                "not declared for this model; nothing was sent",
+            )
         if not self._scenes_data or not self._effect_map:
             # Zero writes happened; that is a failure the caller
             # must see, not a successful send (T5).

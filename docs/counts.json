@@ -133,6 +133,16 @@
     ],
     "derivation": "sibling-inherited profiles without exact-SKU serializer trace; counted inside evidenced-wired-live, flagged per row"
   },
+  "speculative_h6181_family": {
+    "value": 4,
+    "models": [
+      "H6138",
+      "H6139",
+      "H6159",
+      "H6182"
+    ],
+    "derivation": "explicit EXPERIMENTAL profiles on teh-hippo speculative H6181-family .ksy grammar (const.SPECULATIVE_H6181_FAMILY_SKUS); counted inside evidenced-wired/explicit as wiring only, not exact-SKU APK proof and not hardware-verified; A3 companion uploads unwired, raw brightness range unqualified, selector-only scenes/music"
+  },
   "teh_hippo_richer_not_ported": {
     "value": 24,
     "models": [
@@ -180,8 +190,8 @@
     "derivation": "sensor_family_protocol.SOURCE_ONLY_BOUNDARIES (SKU+feature rows, incl. feature-only gaps on otherwise-live SKUs)"
   },
   "tests": {
-    "test_files": 53,
-    "test_methods": 982,
+    "test_files": 54,
+    "test_methods": 1000,
     "derivation": "staging tests/test_*.py, `(async )?def test` count at generation time (drifts as tests are added); offline, not hardware proof"
   },
   "arithmetic_check": "179 evidenced-wired + 378 catalogue-basic + 19 no-live-local = 576 known SKUs; + 1 alias token = 577 tokens"

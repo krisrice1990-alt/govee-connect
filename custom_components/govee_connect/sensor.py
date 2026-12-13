@@ -648,6 +648,11 @@ class GoveeGatewayFamilySensor(GoveePassiveSensorEntity, SensorEntity):
             self._attr_state_class = SensorStateClass.MEASUREMENT
 
     @property
+    def available(self) -> bool:
+        # A failed/removed/reassigned leaf is unavailable, not stale.
+        return super().available and self.native_value is not None
+
+    @property
     def native_value(self):
         return family_state_value(
             self.coordinator.family_state(self.leaf_model),
@@ -682,7 +687,17 @@ class GoveeGatewayLeakSensor(GoveePassiveSensorEntity, SensorEntity):
             self._attr_state_class = SensorStateClass.MEASUREMENT
 
     @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and not self.coordinator.is_unreadable(self._sno)
+            and self.coordinator.leak_reading(self._sno) is not None
+        )
+
+    @property
     def native_value(self):
+        if self.coordinator.is_unreadable(self._sno):
+            return None
         return gateway_leak_value(
             self.coordinator.leak_reading(self._sno),
             self.descriptor.value_key,

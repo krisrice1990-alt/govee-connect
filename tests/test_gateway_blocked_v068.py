@@ -136,11 +136,17 @@ class UnprovenAspectTests(unittest.TestCase):
     def test_ac_framing_records_both_traced_requests(self):
         aspect = blocked.GATEWAY_UNPROVEN_ASPECTS["ac_continuation_framing"]
         self.assertIn("Controller4SubDevicePairInfo4Bind", aspect.evidenced)
+        # The assembler is implemented from the APK start-header
+        # predicate + structured multi-reply shape, but stays
+        # capture-unproven on hardware (review N2).
+        self.assertIn("SingleReadMultiReplyComm", aspect.evidenced)
+        self.assertIn("GatewayPairInfoCollector", aspect.evidenced)
         # A second 0xAC request exists in the grammar (Matter subs)
-        # and still does not trace the continuation framing.
+        # and remains production-unimported.
         self.assertIn("Message4ReadMatterSubs", aspect.evidenced)
-        self.assertIn("neither traces", aspect.evidenced)
+        self.assertIn("production-unimported", aspect.evidenced)
         self.assertIn("continuation framing", aspect.missing)
+        self.assertIn("not hardware-validated", aspect.missing)
         self.assertIn("more than one sub-device", aspect.capture_needed)
         # The Matter-subs request builder exists but is not wired
         # into any live path.

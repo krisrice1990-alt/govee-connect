@@ -36,14 +36,22 @@ What is NOT claimed here (see ``GATEWAY_REMAINING_GAPS``):
   pairing/encryption, the read fails and the coordinator reports
   not-ready instead of silently succeeding.  No token/B1/B2 flow is
   attempted: that is plug evidence, not gateway evidence.
-* The 0xAC pair-info reply framing is not APK-traced beyond the
-  reassembled layout the parser consumes.  ``GatewayPairInfoCollector``
-  therefore accepts 0xAC-pro frames in arrival order and stops at the
-  count-derived length (``1 + 20 * count`` from the first chunk's
-  count byte); that termination rule is derived from the traced
-  parser layout, and a capture must still confirm the continuation
-  framing.  A collector that never completes is an enumeration
-  failure, never a partial sub-device list.
+* The 0xAC pair-info reply assembler implements the APK-evidenced
+  multi-reply framing (review N2): the start frame satisfies
+  ``Controller4SubDevicePairInfo4Bind.isSameController`` (pro 0xAC,
+  index 0, command byte 5, subtype byte 6), packet metadata sits at
+  bytes 2-6, initial data starts at offset 7, continuations carry
+  data from offset 2 with increasing indices, and the terminal frame
+  has index 0xFF with the start header's final-length field giving
+  its data length (the structured family ``SingleReadMultiReplyComm``
+  corroborates this shape).  Anything outside that shape — bad
+  checksum, wrong command/subtype, unknown metadata, out-of-order or
+  duplicate index, length/count mismatch, truncated terminal — is
+  rejected, never published as a partial sub-device list.  This is
+  still not hardware proof: no real gateway capture has confirmed
+  the framing, the byte-3 metadata field, or a single-packet
+  transfer, so those stay capture-needed gaps and unknown variants
+  are refused rather than guessed.
 * The binding-flow reads are the only evidenced reads.  Whether
   repeating them as a steady-state poll is safe on a real gateway is
   unproven on hardware; the coordinator polls them and reports a
@@ -189,8 +197,11 @@ GATEWAY_REMAINING_GAPS: dict[str, GatewayRemainingGap] = {
         "(cmd 0x03 count + 0xAC pair info), per-sno info reads "
         "(cmd 0x04) and warning reads (cmd 0x08) for bound H5107 / "
         "H5109 / H5310 / leak sub-devices, with entities.",
-        "Advertised BLE name/identity; confirmation of the 0xAC "
-        "pair-info continuation framing; proof the binding-flow reads "
+        "Advertised BLE name/identity; hardware-capture "
+        "confirmation of the APK-shaped 0xAC pair-info framing "
+        "(incl. the byte-3 metadata field and any single-packet "
+        "form, both refused as unknown until traced); proof the "
+        "binding-flow reads "
         "are safe as a steady-state poll; any session/auth requirement "
         "beyond the plain AbsMustController4Read reads; the leak-report "
         "dispatch family for this gateway (no traced H5042 leak "
@@ -206,12 +217,18 @@ GATEWAY_REMAINING_GAPS: dict[str, GatewayRemainingGap] = {
         "(cmd 0x03 count + 0xAC pair info), per-sno info reads "
         "(cmd 0x04) and warning reads (cmd 0x08) for bound H5107 / "
         "H5310 / H5058 sub-devices, with entities.",
-        "Advertised BLE name/identity; confirmation of the 0xAC "
-        "pair-info continuation framing; proof the binding-flow reads "
+        "Advertised BLE name/identity; hardware-capture "
+        "confirmation of the APK-shaped 0xAC pair-info framing "
+        "(incl. the byte-3 metadata field and any single-packet "
+        "form, both refused as unknown until traced); proof the "
+        "binding-flow reads "
         "are safe as a steady-state poll; any session/auth requirement "
         "beyond the plain AbsMustController4Read reads; H5901 "
-        "reply-layout mapping.",
-        "As H5042, on an H5043 with H5107/H5310/H5058 bound.",
+        "reply-layout mapping; the H5058 type-12 raw leak_status "
+        "wet/dry mapping (moisture is unknown/omitted for type 12 "
+        "until traced; only the raw status diagnostic is shown).",
+        "As H5042, on an H5043 with H5107/H5310/H5058 bound; plus "
+        "a type-12 H5058 dry/wet trip capture labelling leak_status.",
     ),
     "H5044": GatewayRemainingGap(
         "H5044",
@@ -220,8 +237,11 @@ GATEWAY_REMAINING_GAPS: dict[str, GatewayRemainingGap] = {
         "(cmd 0x03 count + 0xAC pair info), per-sno info reads "
         "(cmd 0x04) for bound H5059 / H5830 / H5901 sub-devices, with "
         "leak entities for H5059/H5830.",
-        "Advertised BLE name/identity; confirmation of the 0xAC "
-        "pair-info continuation framing; proof the binding-flow reads "
+        "Advertised BLE name/identity; hardware-capture "
+        "confirmation of the APK-shaped 0xAC pair-info framing "
+        "(incl. the byte-3 metadata field and any single-packet "
+        "form, both refused as unknown until traced); proof the "
+        "binding-flow reads "
         "are safe as a steady-state poll; any session/auth requirement "
         "beyond the plain AbsMustController4Read reads; H5901 "
         "reply-layout mapping and fail-safe valve behaviour proof.",
@@ -260,59 +280,192 @@ def gateway_subdevice_info_request(sno: int) -> bytes:
 
 
 class GatewayPairInfoCollector:
-    """Collect a 0xAC pair-info reply into reassembled valid bytes.
+    """Reassemble a 0xAC pair-info multi-reply into valid bytes.
 
-    Each 20-byte notification with pro 0xAC contributes its 17 valid
-    bytes (frame[2:19]) in arrival order.  The first chunk's byte 0 is
-    the record count, so the transfer is complete once ``1 + 20 *
-    count`` valid bytes have arrived; a count of 0 completes with no
-    records.  Frames with another pro, short frames, or a count above
-    the local safety bound are refused.  The collector never invents
-    a terminator: an incomplete transfer is an enumeration failure.
+    APK-evidenced framing (Govee Home 7.6.21, review N2):
+
+    * Start frame: ``[0xAC, 0x00, packet_count, 0x00, final_length,
+      command, subtype, data...]`` — pro 0xAC and index 0 with the
+      command at byte 5 and subtype at byte 6 is exactly
+      ``Controller4SubDevicePairInfo4Bind.isSameController``; for
+      this controller command is 1 and subtype is 0.  Packet
+      metadata occupies bytes 2-6 and the first 12 data bytes sit
+      at ``frame[7:19]``.
+    * Continuation frames: ``[0xAC, index, data...]`` with index
+      counting up from 1 and 17 data bytes at ``frame[2:19]``.
+    * Terminal frame: ``[0xAC, 0xFF, data...]`` carrying
+      ``final_length`` data bytes at ``frame[2:2+final_length]``
+      (zero padding after them).  It is the ``packet_count``-th
+      frame, so a two-packet transfer is start + terminal.
+    * Every frame is 20 bytes with the XOR of bytes 0..18 at
+      byte 19.
+
+    The reassembled body is ``[count] + count x 20-byte records``
+    and its length must match the header-derived total
+    (``12 + 17 * (packet_count - 2) + final_length``) exactly.
+    Loss, reorder, duplication, a bad checksum, a wrong
+    command/subtype, unknown metadata (nonzero byte 3, a
+    single-packet transfer, an out-of-range final length) or a
+    count/length mismatch raises :class:`GatewayEnumerationError`:
+    a partial or guessed sub-device list is never published.  A
+    real enumeration always has at least one record (21 body
+    bytes), so a genuine transfer needs at least two packets; the
+    coordinator does not request pair info for a zero count.
     """
+
+    _START_DATA = 12        # frame[7:19]
+    _CONTINUATION_DATA = 17  # frame[2:19]
+    _COMMAND = 1
+    _SUBTYPE = 0
 
     def __init__(self) -> None:
         self._chunks = bytearray()
         self._expected: int | None = None
+        self._packet_count: int | None = None
+        self._final_length: int | None = None
+        self._frames_seen = 0
+        self._complete = False
 
-    def feed(self, frame: bytes) -> bool:
-        """Add one notification frame; return True when complete."""
+    @staticmethod
+    def _check_envelope(frame: bytes) -> None:
         if len(frame) != 20 or frame[0] != 0xAC:
             raise GatewayEnumerationError(
                 "pair-info reply frame must be 20 bytes with pro 0xAC"
             )
-        if self._expected is not None and len(self._chunks) >= self._expected:
+        checksum = 0
+        for byte in frame[:19]:
+            checksum ^= byte
+        if checksum != frame[19]:
+            raise GatewayEnumerationError(
+                "pair-info reply frame failed XOR validation"
+            )
+
+    def feed(self, frame: bytes) -> bool:
+        """Add one notification frame; return True when complete."""
+        self._check_envelope(frame)
+        if self._complete:
             raise GatewayEnumerationError(
                 "pair-info reply continued after completion"
             )
-        self._chunks.extend(frame[2:19])
-        if self._expected is None:
-            if not self._chunks:
-                raise GatewayEnumerationError("empty pair-info reply")
-            count = self._chunks[0]
-            if count > _MAX_PAIR_INFO_RECORDS:
+        if self._frames_seen == 0:
+            return self._feed_start(frame)
+        return self._feed_continuation(frame)
+
+    def _feed_start(self, frame: bytes) -> bool:
+        if frame[1] != 0:
+            raise GatewayEnumerationError(
+                "pair-info reply must start at index 0, got "
+                f"index {frame[1]}"
+            )
+        if frame[5] != self._COMMAND or frame[6] != self._SUBTYPE:
+            raise GatewayEnumerationError(
+                "pair-info start header command/subtype "
+                f"{frame[5]}/{frame[6]} does not correlate with the "
+                f"pair-info controller ({self._COMMAND}/{self._SUBTYPE})"
+            )
+        packet_count, unknown, final_length = frame[2], frame[3], frame[4]
+        if unknown != 0:
+            raise GatewayEnumerationError(
+                "pair-info start header carries unknown metadata "
+                f"byte3={unknown}; refusing to guess its meaning"
+            )
+        if packet_count < 2:
+            raise GatewayEnumerationError(
+                f"pair-info packet count {packet_count} is not a "
+                "traced multi-reply transfer (a single-packet form "
+                "is not evidenced)"
+            )
+        if not 1 <= final_length <= self._CONTINUATION_DATA:
+            raise GatewayEnumerationError(
+                f"pair-info final length {final_length} is outside "
+                f"1..{self._CONTINUATION_DATA}"
+            )
+        total = (
+            self._START_DATA
+            + self._CONTINUATION_DATA * (packet_count - 2)
+            + final_length
+        )
+        if total > 1 + 20 * _MAX_PAIR_INFO_RECORDS:
+            raise GatewayEnumerationError(
+                f"pair-info transfer of {total} bytes exceeds the "
+                f"local safety bound for {_MAX_PAIR_INFO_RECORDS} records"
+            )
+        data = frame[7:19]
+        count = data[0]
+        if count > _MAX_PAIR_INFO_RECORDS:
+            raise GatewayEnumerationError(
+                f"pair-info record count {count} exceeds the local "
+                f"safety bound {_MAX_PAIR_INFO_RECORDS}"
+            )
+        if 1 + 20 * count != total:
+            raise GatewayEnumerationError(
+                f"pair-info header implies {total} reassembled bytes "
+                f"but the record count {count} implies "
+                f"{1 + 20 * count}; refusing a mismatched transfer"
+            )
+        self._packet_count = packet_count
+        self._final_length = final_length
+        self._expected = total
+        self._chunks.extend(data)
+        self._frames_seen = 1
+        return False
+
+    def _feed_continuation(self, frame: bytes) -> bool:
+        assert self._packet_count is not None
+        assert self._final_length is not None
+        is_terminal = self._frames_seen == self._packet_count - 1
+        if is_terminal:
+            if frame[1] != 0xFF:
                 raise GatewayEnumerationError(
-                    f"pair-info record count {count} exceeds the local "
-                    f"safety bound {_MAX_PAIR_INFO_RECORDS}"
+                    "pair-info terminal frame must carry index 0xFF, "
+                    f"got index {frame[1]} (lost or reordered frame?)"
                 )
-            self._expected = 1 + 20 * count
-        return len(self._chunks) >= self._expected
+            data = frame[2 : 2 + self._final_length]
+            if any(frame[2 + self._final_length : 19]):
+                raise GatewayEnumerationError(
+                    "pair-info terminal frame has nonzero padding "
+                    "after its final-length data"
+                )
+        else:
+            if frame[1] != self._frames_seen:
+                raise GatewayEnumerationError(
+                    f"pair-info continuation index {frame[1]} is out "
+                    f"of order (expected {self._frames_seen}); lost, "
+                    "reordered or duplicate frame"
+                )
+            data = frame[2:19]
+        self._chunks.extend(data)
+        self._frames_seen += 1
+        if is_terminal:
+            if len(self._chunks) != self._expected:
+                raise GatewayEnumerationError(
+                    "pair-info reassembled length does not match "
+                    "the start header"
+                )
+            self._complete = True
+        return self._complete
 
     @property
     def complete(self) -> bool:
-        return self._expected is not None and len(self._chunks) >= self._expected
+        return self._complete
 
     @property
     def expected_bytes(self) -> int | None:
+        """Header-derived reassembled body length, once started."""
         return self._expected
 
     def records(self) -> list[GatewaySubDeviceRecord]:
         """Parse the reassembled valid bytes; refuses if incomplete."""
-        if not self.complete:
+        if not self._complete or self._expected is None:
             raise GatewayEnumerationError(
                 "pair-info reply is incomplete; no sub-device list"
             )
-        return parse_gateway_pair_info_records(bytes(self._chunks[: self._expected]))
+        records = parse_gateway_pair_info_records(bytes(self._chunks))
+        if len(records) * 20 + 1 != self._expected:
+            raise GatewayEnumerationError(
+                "pair-info records do not fill the reassembled body"
+            )
+        return records
 
 
 @dataclass(frozen=True, slots=True)
@@ -417,6 +570,10 @@ def dispatch_gateway_info_reply(
 # up/mid/down contacts wet (type 13 / H5044 layout).  ``leak_status``
 # is a separate status code exposed as a raw diagnostic sensor, not
 # the binary: its wet/dry coding is not traced beyond the parsers.
+# H5058 type 12 has no traced contact mapping at all (review N4):
+# its contacts are None, so no moisture descriptor is created for
+# it and the value is unknown (None), never a fabricated dry False.
+# The raw ``leak_status`` diagnostic is still exposed.
 # ---------------------------------------------------------------------------
 
 
@@ -453,18 +610,23 @@ def gateway_leak_descriptors(
     if reading is None:
         return ()
     label = f"Leak {reading.sno}"
-    out: list[GatewayLeakDescriptor] = [
-        _leak_binary(f"leak_{reading.sno}_leak", f"{label} Leak",
-                     ("leak_detected",), "moisture"),
+    out: list[GatewayLeakDescriptor] = []
+    if gateway_leak_value(reading, ("leak_detected",)) is not None:
+        out.append(_leak_binary(f"leak_{reading.sno}_leak", f"{label} Leak",
+                                ("leak_detected",), "moisture"))
+    out += [
         _leak_sensor(f"leak_{reading.sno}_battery", f"{label} Battery",
                      ("battery_percent",), "battery", "%", measurement=True),
         _leak_sensor(f"leak_{reading.sno}_signal", f"{label} Signal",
                      ("signal",), diagnostic=True),
         _leak_binary(f"leak_{reading.sno}_online", f"{label} Online",
                      ("online",), "connectivity", diagnostic=True),
-        _leak_binary(f"leak_{reading.sno}_low_battery",
-                     f"{label} Low Battery", ("is_low_battery",),
-                     "battery", diagnostic=True),
+    ]
+    if reading.is_low_battery is not None:
+        out.append(_leak_binary(f"leak_{reading.sno}_low_battery",
+                                f"{label} Low Battery", ("is_low_battery",),
+                                "battery", diagnostic=True))
+    out += [
         _leak_sensor(f"leak_{reading.sno}_leak_status",
                      f"{label} Leak Status (raw)", ("leak_status",),
                      diagnostic=True),
@@ -503,7 +665,14 @@ def gateway_leak_value(
     if reading is None or not value_key:
         return None
     if value_key == ("leak_detected",):
-        return reading.up_leak or reading.mid_leak or reading.down_leak
+        contacts = (reading.up_leak, reading.mid_leak, reading.down_leak)
+        if any(contact is True for contact in contacts):
+            return True
+        if any(contact is None for contact in contacts):
+            # Untraced contact mapping (H5058 type 12): unknown,
+            # never dry-by-default.
+            return None
+        return False
     return getattr(reading, value_key[0], None)
 
 
