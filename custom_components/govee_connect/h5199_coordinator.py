@@ -105,6 +105,7 @@ class H5199Coordinator(DataUpdateCoordinator[H5199State]):
             return
         self._client = None
         self._connect_sequence_done = False
+        self.state.invalidate_temperatures()
         if self._waiter is not None and not self._waiter.done():
             self._waiter.set_exception(
                 BleakError(f"Govee {self.model} disconnected")
@@ -133,8 +134,15 @@ class H5199Coordinator(DataUpdateCoordinator[H5199State]):
                     self._waiter.set_result(frame)
                 return
         # Unsolicited (EE notify / late reply): merge if recognised.
+        # F4: only a heartbeat may publish success / revive
+        # temperature availability.  Settings/version/pair traffic
+        # merges settings freshness only; while the last update
+        # failed it must not flip availability back on with stale
+        # temperatures.
         if self.state.ingest_frame(frame):
-            self.async_set_updated_data(self.state)
+            is_heartbeat = frame[0] == READ_PRO_TYPE and frame[1] == 0x03
+            if is_heartbeat or self.last_update_success:
+                self.async_set_updated_data(self.state)
 
     async def _transact(self, frame: bytes) -> bytes:
         """Send one frame, await its correlated reply."""
@@ -231,8 +239,10 @@ class H5199Coordinator(DataUpdateCoordinator[H5199State]):
                     )
                 return self.state
         except UpdateFailed:
+            self.state.invalidate_temperatures()
             raise
         except Exception as err:
+            self.state.invalidate_temperatures()
             raise UpdateFailed(
                 f"Unable to read Govee {self.model}: {err}"
             ) from err
@@ -267,6 +277,7 @@ class H5199Coordinator(DataUpdateCoordinator[H5199State]):
     async def async_shutdown(self) -> None:
         client, self._client = self._client, None
         self._connect_sequence_done = False
+        self.state.invalidate_temperatures()
         if client is not None:
             with suppress(Exception):
                 await client.stop_notify(NOTIFY_UUID)

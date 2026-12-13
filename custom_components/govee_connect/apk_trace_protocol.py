@@ -407,18 +407,44 @@ def build_h5901_gateway_status_read(sno: int) -> bytes:
     return build_frame(PRO_READ, 4, bytes([sno & 0xFF]))
 
 
-def build_h5901_valve_frame(on: bool, minutes: int = 0, seconds: int = 0) -> bytes:
+def build_h5901_valve_frame(on: bool, duration_minutes: int = 0) -> bytes:
     """Controller4ToggleValve: write command 1.
 
-    On: payload ``[1] + duration_seconds`` as 2-byte little-endian
-    (``H5901Utils.y``).  Off: payload ``[0, 0, 0]``.
+    The wire duration is **device minutes**, not seconds: the APK
+    combines its hours/minutes fields as total minutes
+    (``hours * 60 + minutes`` in ``WaterStatusView`` /
+    ``Controller4ToggleValve``) and ``H5901Utils.y`` writes that
+    total as a 2-byte little-endian value; the APK likewise
+    renders raw values under 60 as MIN and larger ones as
+    hours/minutes.  So a raw value of 1 means one minute and 30
+    means thirty minutes -- writing a seconds count here would
+    run the valve 60x too long.  There is no evidenced
+    sub-minute encoding, so none is guessed: callers with a
+    seconds-facing API must convert deliberately (see
+    ``h5901_valve``) and refuse non-multiples of 60.
+
+    On: payload ``[1] + duration_minutes`` little-endian.
+    Off: payload ``[0, 0, 0]`` (duration must be 0).
     """
+    if (
+        not isinstance(duration_minutes, int)
+        or isinstance(duration_minutes, bool)
+        or not 0 <= duration_minutes <= 0xFFFF
+    ):
+        raise ValueError(
+            "H5901 duration_minutes must be an int in 0..65535 "
+            f"(device minutes), got {duration_minutes!r}"
+        )
     if not on:
+        if duration_minutes != 0:
+            raise ValueError(
+                "H5901 close frame carries no duration; "
+                f"duration_minutes must be 0, got {duration_minutes!r}"
+            )
         return build_frame(PRO_WRITE, 1, bytes([0, 0, 0]))
-    duration = minutes * 60 + seconds
-    if not 0 <= duration <= 0xFFFF:
-        raise ValueError("duration out of 16-bit range")
-    return build_frame(PRO_WRITE, 1, bytes([1]) + duration.to_bytes(2, "little"))
+    return build_frame(
+        PRO_WRITE, 1, bytes([1]) + duration_minutes.to_bytes(2, "little")
+    )
 
 
 # ---------------------------------------------------------------------------

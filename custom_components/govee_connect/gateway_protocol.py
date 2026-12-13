@@ -593,6 +593,8 @@ class H5901GatewayStatus:
     bits (0 long-battery-life, 1 device-switch-remind, 2
     flow-exception-alarm, 3 low-power-remind, 4 smart-water),
     [12] error state raw, [13:15] remaining time little-endian
+    in **device minutes** -- the same total-minutes value the APK
+    writes in the valve frame and renders as MIN / hours+minutes
     (0xFFFF sentinel = unknown), [15] bit0 valve open reported,
     bits1-4 run mode, bit6 gateway-warning enable, bit7
     plan-pause enable, [16] pause duration raw.  Bytes [4]/[5]
@@ -628,6 +630,22 @@ class H5901GatewayStatus:
     @property
     def valve_open_reported(self) -> bool | None:
         return self.valve_state
+
+    @property
+    def remaining_minutes(self) -> int | None:
+        """Reported remaining run time in device minutes.
+
+        ``remaining_raw`` is already minutes (the APK's combined
+        hours*60+minutes value), never seconds.
+        """
+        return self.remaining_raw
+
+    @property
+    def remaining_seconds(self) -> int | None:
+        """Reported remaining run time converted to seconds."""
+        if self.remaining_raw is None:
+            return None
+        return self.remaining_raw * 60
 
 
 def _signed_byte(value: int) -> int:
@@ -716,20 +734,21 @@ def build_h5901_gateway_wrapped_frame(sno: int, origin_frame: bytes) -> bytes:
 
 
 def build_h5901_gateway_valve_frame(
-    sno: int, on: bool, minutes: int = 0, seconds: int = 0
+    sno: int, on: bool, duration_minutes: int = 0
 ) -> bytes:
     """Traced valve toggle (Controller4ToggleValve) SNO-wrapped.
 
     ``H5901Model`` wraps exactly this controller in
-    Convert2GWController.  Duration encoding is the traced
-    ``minutes * 60 + seconds`` little-endian value; no
-    seconds-versus-minutes meaning is inferred beyond the
-    builder arithmetic.  Pure builder -- see the guarded path.
+    Convert2GWController.  The wire duration is **device
+    minutes** (the APK's combined hours*60+minutes total,
+    written little-endian by ``H5901Utils.y``), never seconds:
+    raw 1 = one minute, raw 30 = thirty minutes.  Pure builder
+    -- see the guarded path.
     """
     from .apk_trace_protocol import build_h5901_valve_frame
 
     return build_h5901_gateway_wrapped_frame(
-        sno, build_h5901_valve_frame(on, minutes=minutes, seconds=seconds)
+        sno, build_h5901_valve_frame(on, duration_minutes=duration_minutes)
     )
 
 
@@ -848,9 +867,12 @@ def h5901_descriptors(
             ),
         ]
         if status.remaining_raw is not None:
+            # Remaining time is device minutes (same unit as the
+            # valve wire duration), not seconds and not unitless.
             out.append(H5901Descriptor(
                 "sensor", f"h5901_{sno}_remaining",
-                f"{label} Remaining (raw)", "remaining_raw",
+                f"{label} Remaining", "remaining_minutes",
+                device_class="duration", unit="min", measurement=True,
             ))
         for key, name in (
             ("long_battery_life", "Long Battery Life"),

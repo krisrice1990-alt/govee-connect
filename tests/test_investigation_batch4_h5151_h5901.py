@@ -350,9 +350,9 @@ class H5901ProtocolTests(unittest.TestCase):
             gw.parse_h5901_gateway_status(h5901_valid() + b"\x00")
 
     def test_wrapper_exact_frame(self):
-        origin = apk.build_h5901_valve_frame(True, minutes=1, seconds=30)
+        origin = apk.build_h5901_valve_frame(True, duration_minutes=90)
         wrapped = gw.build_h5901_gateway_wrapped_frame(7, origin)
-        # 33 70 [sno] [origin cmd 01] [01] [duration 90 LE] pad XOR
+        # 33 70 [sno] [origin cmd 01] [01] [90 device-minutes LE] pad XOR
         self.assertEqual(wrapped[:8], bytes.fromhex("33700701015a0000"))
         self.assertEqual(wrapped[3:19], origin[1:17])
         checksum = 0
@@ -641,7 +641,9 @@ class CoordinatorTests(unittest.TestCase):
         self.assertTrue(result.valve_state)
         sent = [f for f in client.writes if f[0] == 0x33]
         self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][:8], bytes.fromhex("33700701013c0000"))
+        # 60 s facing = raw 1 device minute, never raw 60.
+        self.assertEqual(sent[0][:8], bytes.fromhex("3370070101010000"))
+        self.assertEqual(result.duration_minutes, 1)
         self.assertTrue(coord.h5901_status(7).valve_state)
         result = _run(coord.async_h5901_valve(
             7, on=False, opted_in=True

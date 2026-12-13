@@ -270,11 +270,12 @@ class OmittedRegistryTests(unittest.TestCase):
             self.assertFalse(profile.supports_rgb)
 
     def test_pact_restriction_and_kelvin_overrides(self):
-        # Known pact outside the exact row: restricted, not full.
+        # F3: pact outside the exact row (B7080 evidences (2,1)
+        # only) is no-write restricted -- no generic
+        # power/brightness fallback.
         restricted = const.device_profile("B7080", 1, 1)
         self.assertFalse(restricted.supports_rgb)
-        self.assertEqual(restricted.command_operations,
-                         frozenset({"power", "brightness"}))
+        self.assertEqual(restricted.command_operations, frozenset())
         # By-pact Kelvin overrides.
         self.assertEqual(
             const.device_profile("R617G", 1, 2).max_color_temp_kelvin,
@@ -285,8 +286,11 @@ class OmittedRegistryTests(unittest.TestCase):
         self.assertEqual(
             const.device_profile("R707B", 3, 1).min_color_temp_kelvin,
             1000)
-        # Unknown pact keeps the experimental manual profile.
-        self.assertTrue(const.device_profile("B7080", None, None).supports_rgb)
+        # F3: unknown pact is restricted too, never the full row.
+        unknown = const.device_profile("B7080", None, None)
+        self.assertFalse(unknown.supports_rgb)
+        self.assertEqual(unknown.command_operations, frozenset())
+        self.assertTrue(const.device_profile("B7080", 2, 1).supports_rgb)
 
     def test_r1401_firmware_kelvin_override(self):
         base = const.device_profile("R1401", 1, 1, firmware="1.00.14")

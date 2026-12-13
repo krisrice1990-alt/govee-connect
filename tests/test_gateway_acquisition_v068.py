@@ -826,7 +826,8 @@ class GatewayCoordinatorTests(unittest.TestCase):
         with self.assertRaises(gw_coord.GatewaySessionError):
             _run(coord._write(apk.build_leak_volume_frame(3, 2)))
         with self.assertRaises(gw_coord.GatewaySessionError):
-            _run(coord._write(apk.build_h5901_valve_frame(True, minutes=1)))
+            _run(coord._write(apk.build_h5901_valve_frame(
+                True, duration_minutes=1)))
 
     def test_unsolicited_leak_report_merges_immediately(self):
         client = _FakeBleakClient(_h5043_script)

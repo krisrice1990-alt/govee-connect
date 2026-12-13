@@ -56,8 +56,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2000-9000; segment RGB (4); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods45 h7080, pacts 2,1); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue)
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact B7080 row serves positively advertised pact (2,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, supports_segment_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -68,8 +68,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2000-9000; segment RGB (8); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods55 h7080, pacts 2,1); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue)
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact B7081 row serves positively advertised pact (2,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, supports_segment_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -80,8 +80,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2000-9000; segment RGB (6); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods56 h7080, pacts 2,1); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue)
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact B7082 row serves positively advertised pact (2,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, supports_segment_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -272,8 +272,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods408 bulblightv3, pacts 1,1/1,2); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue)
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact H14B1 row serves positively advertised pact (1,1)/(1,2) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -368,7 +368,7 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, diy, effect_upload, music, power, scene, static; RGB; Kelvin 1000-10000; segment RGB (4); segment brightness; segment Kelvin; scenes (profile qualified); qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; batch 3 (uncle investigation 2026-12-13) wires the APK-traced A3 effect upload caller per SKU (richer_light_upload_protocol; H1771/H1AB2 command 0x58, H705A Share0x00 command 0x04 with explicit configured-version branch, H607C graffiti command 0x03) and H1771/H1AB2 evidenced music selectors only -- music companion upload, param-scene companion bodies, DreamView and installation writes remain refused, and no route here is hardware-verified
+- BLE/local code present: profile-declared light commands: brightness, diy, effect_upload, music, power, scene, static; RGB; Kelvin 1000-10000; segment RGB (4); segment brightness; segment Kelvin; scenes (profile qualified); qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; batch 3 (uncle investigation 2026-12-13) wires the APK-traced A3 effect upload caller per SKU (richer_light_upload_protocol; H1771/H1AB2 command 0x58, H705A Share0x00 explicit configured-version branch (modern A3 command 0x04, V0Old legacy A1 command 0x02), H607C graffiti command 0x03) and H1771/H1AB2 evidenced music selectors only -- music companion upload, param-scene companion bodies, DreamView and installation writes remain refused, and no route here is hardware-verified
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
@@ -488,7 +488,7 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, diy, effect_upload, music, power, scene, static; RGB; Kelvin 1000-10000; segment RGB (10); segment brightness; segment Kelvin; scenes (profile qualified); settings: gradual; power-on behavior; qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; batch 3 (uncle investigation 2026-12-13) wires the APK-traced A3 effect upload caller per SKU (richer_light_upload_protocol; H1771/H1AB2 command 0x58, H705A Share0x00 command 0x04 with explicit configured-version branch, H607C graffiti command 0x03) and H1771/H1AB2 evidenced music selectors only -- music companion upload, param-scene companion bodies, DreamView and installation writes remain refused, and no route here is hardware-verified
+- BLE/local code present: profile-declared light commands: brightness, diy, effect_upload, music, power, scene, static; RGB; Kelvin 1000-10000; segment RGB (10); segment brightness; segment Kelvin; scenes (profile qualified); settings: gradual; power-on behavior; qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; batch 3 (uncle investigation 2026-12-13) wires the APK-traced A3 effect upload caller per SKU (richer_light_upload_protocol; H1771/H1AB2 command 0x58, H705A Share0x00 explicit configured-version branch (modern A3 command 0x04, V0Old legacy A1 command 0x02), H607C graffiti command 0x03) and H1771/H1AB2 evidenced music selectors only -- music companion upload, param-scene companion bodies, DreamView and installation writes remain refused, and no route here is hardware-verified
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
@@ -572,8 +572,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods411 h7020, pacts 1,1); hardware-unproven; no status/scenes/music claimed; power/brightness only; RGB/CT/segment static form for goods411 not in wire map
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact H3010 row serves positively advertised pact (1,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -584,8 +584,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods411 h7020, pacts 1,1); hardware-unproven; no status/scenes/music claimed; power/brightness only; RGB/CT/segment static form for goods411 not in wire map
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact H3011 row serves positively advertised pact (1,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -596,8 +596,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods411 h7020, pacts 1,1); hardware-unproven; no status/scenes/music claimed; power/brightness only; RGB/CT/segment static form for goods411 not in wire map
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact H3012 row serves positively advertised pact (1,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -608,8 +608,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods411 h7020, pacts 1,1); hardware-unproven; no status/scenes/music claimed; power/brightness only; RGB/CT/segment static form for goods411 not in wire map
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact H3013 row serves positively advertised pact (1,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -740,8 +740,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 1000-10000; segment RGB (4); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods383 h3700, pacts 1,1); hardware-unproven; no status/scenes/music claimed
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact H3700 row serves positively advertised pact (1,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, supports_segment_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -2516,7 +2516,7 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, diy, effect_upload, power, scene, static; RGB; Kelvin 2200-6500; segment RGB (13); segment brightness; scenes (profile qualified); settings: gradual; power-on behavior; qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; batch 3 (uncle investigation 2026-12-13) wires the APK-traced A3 effect upload caller per SKU (richer_light_upload_protocol; H1771/H1AB2 command 0x58, H705A Share0x00 command 0x04 with explicit configured-version branch, H607C graffiti command 0x03) and H1771/H1AB2 evidenced music selectors only -- music companion upload, param-scene companion bodies, DreamView and installation writes remain refused, and no route here is hardware-verified
+- BLE/local code present: profile-declared light commands: brightness, diy, effect_upload, power, scene, static; RGB; Kelvin 2200-6500; segment RGB (13); segment brightness; scenes (profile qualified); settings: gradual; power-on behavior; qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; batch 3 (uncle investigation 2026-12-13) wires the APK-traced A3 effect upload caller per SKU (richer_light_upload_protocol; H1771/H1AB2 command 0x58, H705A Share0x00 explicit configured-version branch (modern A3 command 0x04, V0Old legacy A1 command 0x02), H607C graffiti command 0x03) and H1771/H1AB2 evidenced music selectors only -- music companion upload, param-scene companion bodies, DreamView and installation writes remain refused, and no route here is hardware-verified
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: Declared by dependency (carried-forward bits/segment count): power/status (controller), RGB, Kelvin, brightness, segments, scenes; segment count=13; CONDITIONAL on firmware LAN API
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
@@ -3896,8 +3896,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (15); segment brightness; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods351 rgbiclight, pacts 1,1/1,2); hardware-unproven; no status/scenes/music claimed
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact H617G row serves positively advertised pact (1,1)/(1,2) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -5600,7 +5600,7 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, diy, effect_upload, power, scene, static; RGB; Kelvin 2000-9000; segment RGB (9); segment brightness; segment Kelvin; scenes (profile qualified); settings: gradual; qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; batch 3 (uncle investigation 2026-12-13) wires the APK-traced A3 effect upload caller per SKU (richer_light_upload_protocol; H1771/H1AB2 command 0x58, H705A Share0x00 command 0x04 with explicit configured-version branch, H607C graffiti command 0x03) and H1771/H1AB2 evidenced music selectors only -- music companion upload, param-scene companion bodies, DreamView and installation writes remain refused, and no route here is hardware-verified
+- BLE/local code present: profile-declared light commands: brightness, diy, effect_upload, power, scene, static; RGB; Kelvin 2000-9000; segment RGB (9); segment brightness; segment Kelvin; scenes (profile qualified); settings: gradual; qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; batch 3 (uncle investigation 2026-12-13) wires the APK-traced A3 effect upload caller per SKU (richer_light_upload_protocol; H1771/H1AB2 command 0x58, H705A Share0x00 explicit configured-version branch (modern A3 command 0x04, V0Old legacy A1 command 0x02), H607C graffiti command 0x03) and H1771/H1AB2 evidenced music selectors only -- music companion upload, param-scene companion bodies, DreamView and installation writes remain refused, and no route here is hardware-verified
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: Declared by dependency (carried-forward bits/segment count): power/status (controller), RGB, Kelvin, brightness, scenes; segment count=0; CONDITIONAL on firmware LAN API
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
@@ -7724,8 +7724,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods348 bulblightv3, pacts 1,1/3,1/3,2); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue)
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R1401 row serves positively advertised pact (1,1)/(3,1)/(3,2) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7736,8 +7736,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 1000-10000; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods342 bulblightv3, pacts 1,1/3,1); hardware-unproven; no status/scenes/music claimed
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R14A1 row serves positively advertised pact (1,1)/(3,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7748,8 +7748,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods408 bulblightv3, pacts 1,1/1,2); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue); row model H14B1
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R14B1 row serves positively advertised pact (1,1)/(1,2) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7760,8 +7760,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods342 bulblightv3, pacts 1,1/3,1); hardware-unproven; no status/scenes/music claimed
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R14C0 row serves positively advertised pact (1,1)/(3,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7772,8 +7772,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods342 bulblightv3, pacts 1,1/3,1); hardware-unproven; no status/scenes/music claimed
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R14C1 row serves positively advertised pact (1,1)/(3,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7784,8 +7784,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2000-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods342 bulblightv3, pacts 1,1/3,1); hardware-unproven; no status/scenes/music claimed
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R14C2 row serves positively advertised pact (1,1)/(3,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7796,8 +7796,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods111 bulblightv3, pacts 1,1/2,1); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue)
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R1501 row serves positively advertised pact (1,1)/(2,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7832,8 +7832,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (8); segment brightness; qualification: experimental: govee-ble-local 1.10.0 generated route (modelled, not app-traced, goods365 h1741, pacts 1,1/1,2); hardware-unproven; no status/scenes/music claimed; modelled, not app-traced
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R1741 row serves positively advertised pact (1,1)/(1,2) only (modelled, not app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7856,8 +7856,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (14); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods327 pact_h6099, pacts 1,1/2,1); hardware-unproven; no status/scenes/music claimed; gradual not wired; segment brightness groups [[0,1,2],[3,4,5,6],[7,8,9],[10,11,12,13]] preserved here, group size 4 is read-grouping approximation only; row model H66A0
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R2A80 row serves positively advertised pact (1,1)/(2,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, supports_segment_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7868,8 +7868,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (14); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods327 pact_h6099, pacts 1,1/2,1); hardware-unproven; no status/scenes/music claimed; gradual not wired; uneven segment brightness groups as R2A80; row model H66A0
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R2A81 row serves positively advertised pact (1,1)/(2,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, supports_segment_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7928,8 +7928,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (15); segment brightness; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods351 rgbiclight, pacts 1,1/1,2); hardware-unproven; no status/scenes/music claimed
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R617G row serves positively advertised pact (1,1)/(1,2) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7940,8 +7940,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (15); segment brightness; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods352 rgbiclight, pacts 1,1/1,2); hardware-unproven; no status/scenes/music claimed; row model H618G
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R618D row serves positively advertised pact (1,1)/(1,2) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7952,8 +7952,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods381 h6840, pacts 1,1); hardware-unproven; no status/scenes/music claimed; RGB/power/brightness wired; colour temperature not enabled (0d_nocct parse, no CT serializer)
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R6842 row serves positively advertised pact (1,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -7964,8 +7964,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-9000; segment RGB (10); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods362 h6609, pacts 1,1); hardware-unproven; no status/scenes/music claimed
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R6861 row serves positively advertised pact (1,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, supports_segment_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -8000,8 +8000,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (9); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods326 h707a, pacts 1,1/2,1/3,1); hardware-unproven; no status/scenes/music claimed
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R707B row serves positively advertised pact (1,1)/(2,1)/(3,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, supports_segment_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
@@ -8012,8 +8012,8 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (12); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods326 h707a, pacts 1,1/2,1/3,1); hardware-unproven; no status/scenes/music claimed
-- Revision gate: No additional revision gate identified in profile metadata
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R707C row serves positively advertised pact (1,1)/(2,1)/(3,1) only (app-traced); unknown, partial or unsupported pact is not served by this row and no generic power/brightness fallback is evidenced; hardware-unproven
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, effect_workflows, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, supports_segment_color_temperature, scene_codes, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
 - Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies

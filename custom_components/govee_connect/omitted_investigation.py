@@ -27,11 +27,13 @@ code; no proprietary decompile is copied.  Nothing here is
 hardware-proven.
 
 Per-row pact/firmware/model overrides are preserved in this
-registry and applied in ``const.device_profile``: a known pact
-outside the row's pact list restricts the profile to
-power/brightness, by-pact Kelvin ranges replace the base range,
-and R1401's firmware Kelvin override applies at soft >=
-1.00.15.  Scene-capable rows get no scenes (no per-SKU scene
+registry and applied in ``const.device_profile``: the full row
+is served only at a positively advertised pact in the row's
+pact list; unknown, partial or unsupported pact identities get
+a no-write restricted profile (F3 -- no generic
+power/brightness sibling fallback is evidenced), by-pact
+Kelvin ranges replace the base range, and R1401's firmware
+Kelvin override applies at soft >= 1.00.15.  Scene-capable rows get no scenes (no per-SKU scene
 catalogue in this tree), status/music/effect/gradual routes
 are not claimed, and R/B-prefix advertised names are unproven
 (manual setup; name resolution only gates on known models).

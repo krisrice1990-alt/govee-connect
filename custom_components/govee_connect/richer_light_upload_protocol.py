@@ -30,11 +30,14 @@ Recovered callers implemented:
   V0Old by configured version: version 1 prepends 0xFE and uses a
   120 ms delay, otherwise V0.  Goods 125 is not in that version map
   in evidence, so the caller must state the configured version
-  explicitly -- unknown version is refused, never guessed.  The
-  V0/V0Old classes themselves are not in the packet; packetization
-  uses the A3 multi-frame form evidenced by
-  ``MultipleControllerCommV1.makeSendBytesV1`` (and already used by
-  this repo's type-04 uploads) with command = protocol code 0x04.
+  explicitly -- unknown version is refused, never guessed.
+  Packetization is now traced in readable APK 7.6.21 classes10
+  (review F5): V0Old -> ``MultipleDiyController`` (command 0x02)
+  -> ``MultipleBleBytes.getMultipleWriteBytes`` ->
+  ``MultipleControllerComm.makeWriteMultipleBytes``, i.e. the
+  legacy A1 (``MULTIPLE_WRITE`` = -95) packetizer below; modern
+  V0 -> ``MultipleDiyControllerV1`` (command 0x04) ->
+  ``getMultipleWriteBytesV1``, i.e. the A3 multi-frame form.
   No default selector is added by the Share0x00 caller: a supplied
   selector is preserved, absence stays absence.
 * H607C (goods 209/376): ``DiyGraffitiV2.g()`` painted body
@@ -42,9 +45,9 @@ Recovered callers implemented:
   (count, RGB, indices...)...]`` uploaded via
   DiyControllerNoEventV3, then ``ControllerMode`` DIY selector
   ``33 05 0A + diyCodeLE16``.  Packetization is the A3 form above
-  with command 0x03 (the painted-DIY type this body layout matches
-  in this repo's diy_type03); the MultiDiyGraffitiControllerV2
-  class is not in the packet, so this stays experimental.
+  with command 0x03, confirmed in APK 7.6.21 classes10:
+  ``DiyControllerNoEventV3`` builds ``MultiDiyGraffitiControllerV2``
+  (command 0x03) and calls ``getMultipleWriteBytesV1``.
 
 Music: selectors are recovered for H1771
 (``H1771MusicMode`` modes 4/174/52/72/81/73, selector
@@ -65,6 +68,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .transport import fragment_a1_02, reassemble_a1_02
+
 RGB = tuple[int, int, int]
 
 QUALIFICATION = (
@@ -74,6 +79,8 @@ QUALIFICATION = (
 
 # A3 command byte per grammar, as evidenced above.
 UPLOAD_COMMANDS = {"H1771": 0x58, "H1AB2": 0x58, "H705A": 0x04, "H607C": 0x03}
+# Legacy A1 command byte per grammar (H705A V0Old only, review F5).
+LEGACY_UPLOAD_COMMANDS = {"H705A": 0x02}
 GOODS_TYPES = {"H1771": (957,), "H1AB2": (388,), "H705A": (125,), "H607C": (209, 376)}
 
 
@@ -163,6 +170,42 @@ def reassemble_multi_v1(frames, command: int) -> bytes:
         if frame[1] != expected:
             raise ValueError("A3 upload frame index out of sequence")
     return first[5:19] + b"".join(f[2:19] for f in frames[1:])
+
+
+# --- A1 legacy packetizer (MultipleControllerComm) ------------------
+
+def multi_legacy_frames(payload: bytes) -> tuple[bytes, ...]:
+    """Exact makeWriteMultipleBytes framing for MultipleDiyController.
+
+    APK 7.6.21: proType ``MULTIPLE_WRITE`` (-95 = 0xA1), command
+    0x02 (``MultipleDiyController.getCommandType``), ``p()`` = 0
+    (``AbsMultipleController`` default, not overridden).  Wire form:
+    start ``A1 02 00 <packs> 00`` zero-padded, then ``packs`` data
+    frames ``A1 02 <pos 1..packs> <16 payload bytes>`` (last chunk
+    zero-padded), then a separate end frame ``A1 02 FF`` padded;
+    every frame is 20 bytes with an XOR checksum last.  ``packs``
+    counts data frames only: ceil(len/16), so 16 bytes is 1 pack
+    and 17 bytes is 2.  This is byte-identical to this repo's
+    existing A1 command-02 transport framing, reused here rather
+    than duplicated.  Two refusals where the APK would emit an
+    ambiguous/degenerate sequence and no evidenced caller goes:
+    empty payload (APK packs=0) and >254 packs (position 0xFF
+    would collide with the end marker); the H705A payload is
+    always non-empty and far below that bound.
+    """
+    if not isinstance(payload, (bytes, bytearray)):
+        raise ValueError("upload payload must be bytes")
+    payload = bytes(payload)
+    if not payload:
+        raise ValueError("legacy A1 upload payload must be non-empty")
+    if len(payload) > 254 * 16:
+        raise ValueError("legacy A1 upload exceeds 254 data frames")
+    return tuple(fragment_a1_02(payload))
+
+
+def reassemble_multi_legacy(frames) -> bytes:
+    """Validate a complete legacy A1 sequence; return padded payload."""
+    return reassemble_a1_02(tuple(frames))
 
 
 @dataclass(frozen=True)
@@ -487,7 +530,7 @@ def parse_h705a_share_bytes(data: bytes, *, stored: bool) -> H705AShareEffect:
 def build_h705a_upload(effect: H705AShareEffect, *, goods_type: int,
                        configured_version: int | None,
                        selector: bytes | None = None) -> UploadTransaction:
-    """Version 1 = V0Old (0xFE prefix, 120 ms); otherwise V0.
+    """Version 1 = V0Old (0xFE, 120 ms, A1 cmd 0x02); else V0 (A3 cmd 0x04).
 
     ``configured_version`` must be stated: goods 125 has no entry in
     the evidenced version map, so an unknown version is refused
@@ -497,14 +540,18 @@ def build_h705a_upload(effect: H705AShareEffect, *, goods_type: int,
     if type(configured_version) is not int:
         raise ValueError("H705A configured version must be stated explicitly")
     payload = h705a_share_bytes(effect)
-    delay = 0
+    selector_frame = _supplied_selector(selector, default_code=None)
     if configured_version == 1:
+        # V0Old: 0xFE prefix, 120 ms, legacy A1 command-0x02
+        # packetizer (review F5) -- not the A3/V1 form.
         payload = b"\xfe" + payload
-        delay = 120
+        return UploadTransaction("H705A", LEGACY_UPLOAD_COMMANDS["H705A"],
+                                 payload, multi_legacy_frames(payload),
+                                 selector_frame, delay_ms=120)
+    # Modern V0: A3 command 0x04 (MultipleDiyControllerV1).
     return UploadTransaction("H705A", 0x04, payload,
                              multi_v1_frames(payload, 0x04),
-                             _supplied_selector(selector, default_code=None),
-                             delay_ms=delay)
+                             selector_frame)
 
 
 def build_h705a_scene_upload(stored: bytes, *, goods_type: int,
@@ -677,14 +724,30 @@ def is_evidenced_music_selector(grammar: str, frame: bytes) -> bool:
 
 
 def is_evidenced_upload_frame(grammar: str, frame: bytes) -> bool:
-    """Gate helper for one A3 frame of an evidenced upload sequence.
+    """Gate helper for one frame of an evidenced upload sequence.
 
-    The start frame must name the grammar's command and a plausible
-    count; continuation/terminal frames are shape-checked only --
-    sequence completeness is validated by reassemble_multi_v1 at
-    transaction build time, as with this repo's other A3 uploads.
+    A3 (all grammars): the start frame must name the grammar's
+    command and a plausible count; continuation/terminal frames
+    are shape-checked only.  Legacy A1 (H705A V0Old only, review
+    F5): ``A1 02`` with start ``00 <packs>=1.. 00`` + zero pad,
+    data positions 1..254, or the separate ``FF`` end frame with
+    zero pad.  Sequence completeness is validated by
+    reassemble_multi_v1 / reassemble_multi_legacy at transaction
+    build time, as with this repo's other uploads.
     """
-    if grammar not in UPLOAD_COMMANDS or not _valid_frame(frame) or frame[0] != 0xA3:
+    if grammar not in UPLOAD_COMMANDS or not _valid_frame(frame):
+        return False
+    if frame[0] == 0xA1:
+        if grammar not in LEGACY_UPLOAD_COMMANDS:
+            return False
+        if frame[1] != LEGACY_UPLOAD_COMMANDS[grammar]:
+            return False
+        if frame[2] == 0:  # start: packs byte, p()=0, zero pad
+            return frame[3] >= 1 and not any(frame[4:19])
+        if frame[2] == 0xFF:  # separate end frame, zero pad
+            return not any(frame[3:19])
+        return True  # data position 1..254
+    if frame[0] != 0xA3:
         return False
     if frame[1] == 0:
         return (frame[2] == 1 and frame[3] >= 2

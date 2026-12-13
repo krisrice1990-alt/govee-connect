@@ -462,8 +462,9 @@ SPECULATIVE_GRAMMAR_PORT_QUALIFICATION = (
     "pure gate-admitted writes with no readback claim; batch 3 "
     "(uncle investigation 2026-12-13) wires the APK-traced A3 "
     "effect upload caller per SKU (richer_light_upload_protocol; "
-    "H1771/H1AB2 command 0x58, H705A Share0x00 command 0x04 with "
-    "explicit configured-version branch, H607C graffiti command "
+    "H1771/H1AB2 command 0x58, H705A Share0x00 explicit "
+    "configured-version branch (modern A3 command 0x04, V0Old "
+    "legacy A1 command 0x02), H607C graffiti command "
     "0x03) and H1771/H1AB2 evidenced music selectors only -- "
     "music companion upload, param-scene companion bodies, "
     "DreamView and installation writes remain refused, and no "
@@ -3155,6 +3156,24 @@ MODEL_PROFILES["H3013"] = ModelProfile(
     connection_idle_timeout=3.0,
     support_qualification=_omitted_qualification("H3013"),
 )
+
+# F3 exact-pact admission (2026-12-13 review): these rows are
+# evidenced only at their registry pact(s).  Marking them
+# pact-dependent makes the coordinator re-resolve the profile
+# from the advertised pact; device_profile() below serves the
+# full row only at a positively advertised supported pact and a
+# no-write restricted profile for unknown/partial/unsupported
+# pact identities (the R16D0 model).  No generic
+# power/brightness sibling fallback is evidenced for these rows.
+from .omitted_investigation import OMITTED_EXACT_33 as _OMITTED_EXACT_33
+
+_OMITTED_EXACT_LIGHT_MODELS = frozenset(
+    sku for sku, row in _OMITTED_EXACT_33.items()
+    if row.wired and sku in MODEL_PROFILES)
+for _exact_sku in _OMITTED_EXACT_LIGHT_MODELS:
+    MODEL_PROFILES[_exact_sku] = replace(
+        MODEL_PROFILES[_exact_sku], profile_pact_dependent=True)
+del _exact_sku
 # ---------------------------------------------------------------------------
 # Batch 1 richer light profiles (2026-12-13) — teh-hippo/ha-govee-led-ble
 # @7a9b07ae2d57, MIT (see LICENSE.teh-hippo-MIT). Explicit per-SKU rows
@@ -4528,6 +4547,16 @@ _R16D0_PROFILE = ModelProfile(
 )
 MODEL_PROFILES["R16D0"] = _R16D0_PROFILE
 
+#: Light models whose exact row is admitted only at a positively
+#: advertised supported pact (F3): the 26 wired omitted-investigation
+#: light rows plus R16D0.  Unknown/partial/unsupported pact gets a
+#: no-write restricted profile from device_profile(); the
+#: coordinator starts restricted for these models until an
+#: advertisement positively matches a supported pact.  Legacy
+#: models with separately evidenced fallbacks (e.g. the
+#: H6046/H6097/H7020 power/brightness branch) are not in this set.
+EXACT_PACT_ONLY_MODELS = _OMITTED_EXACT_LIGHT_MODELS | {"R16D0"}
+
 BLE_DISCOVERABLE_MODELS = frozenset(MODEL_PROFILES)
 
 UNSUPPORTED_PROFILE = ModelProfile("Unsupported Govee device")
@@ -4786,6 +4815,83 @@ def _r16d0_profile(pact_type: int | None, pact_code: int | None) -> ModelProfile
     )
 
 
+
+def _restricted_exact_profile(profile: ModelProfile, row) -> ModelProfile:
+    """No-write profile for an exact row at an unevidenced pact.
+
+    Mirrors the R16D0 restricted profile: geometry/name stay stable
+    for entity sizing, but every write capability is removed --
+    including generic power/brightness, for which no sibling-pact
+    fallback is evidenced on these rows.  The evidence tier is
+    preserved (R1741 stays "modelled, not app-traced").
+    """
+    tier = "modelled, not app-traced" if row.support == "modelled" \
+        else "app-traced"
+    pacts = "/".join(f"({a},{b})" for a, b in row.pacts)
+    return replace(
+        profile,
+        command_operations=frozenset(),
+        bulk_status_grammar=None,
+        status_grammar=None,
+        setting_grammar=None,
+        effect_grammar=None,
+        effect_workflows=frozenset(),
+        video_grammar=None,
+        dreamview_grammar=None,
+        dreamview_operations=frozenset(),
+        dreamview_reads=frozenset(),
+        read_domains=frozenset(),
+        setup_required_read_domains=frozenset(),
+        supports_rgb=False,
+        supports_color_temperature=False,
+        supports_segment_writes=False,
+        supports_segment_brightness=False,
+        supports_segment_color_temperature=False,
+        supports_custom_effects=False,
+        supports_scenes=False,
+        supports_advanced_effects=False,
+        supports_multi_layered_effects=False,
+        supports_video_mode=False,
+        video_modes=(),
+        supports_video_capture_region=False,
+        supports_video_saturation=False,
+        supports_video_sound_effects=False,
+        supports_white_balance=False,
+        supports_white_balance_readback=False,
+        supports_relative_brightness=False,
+        supports_blank_screen=False,
+        supports_black_border=False,
+        supports_installation_direction=False,
+        supports_power_on_behaviour=False,
+        supports_low_blue_light=False,
+        supports_h60b0_native_frames=False,
+        supports_ceiling_zone_frames=False,
+        supports_ceiling_zone_switches=False,
+        supports_music_color=False,
+        supports_white_brightness=False,
+        supports_ic_refresh=False,
+        music_grammar=None,
+        music_modes=(),
+        readback_music_modes=(),
+        music_variants=(),
+        boolean_controls=frozenset(),
+        restarting_boolean_controls=frozenset(),
+        speculative_setting_writes=frozenset(),
+        configured_string_counts=(),
+        diy_upload_transport=None,
+        scene_catalogue_sku=None,
+        legacy_scene_catalogue_sku=None,
+        scene_codes=frozenset(),
+        local_scenes=(),
+        support_qualification=(
+            f"restricted: the exact {row.sku} row serves positively "
+            f"advertised pact {pacts} only ({tier}); unknown, "
+            "partial or unsupported pact is not served by this "
+            "row and no generic power/brightness fallback is "
+            "evidenced; hardware-unproven"
+        ),
+    )
+
 def device_profile(
     model: str,
     pact_type: int | None,
@@ -4936,6 +5042,14 @@ def device_profile(
             and model in MODEL_PROFILES:
         row = OMITTED_EXACT_33[model]
         profile = get_profile(model)
+        # F3: exact-row admission only at a positively advertised
+        # supported pact.  Unknown (None), partial (one side
+        # None), non-integer or unsupported pact identities get
+        # the no-write restricted profile -- never the full row
+        # and never a generic power/brightness fallback.
+        if type(pact_type) is not int or type(pact_code) is not int \
+                or (pact_type, pact_code) not in row.pacts:
+            return _restricted_exact_profile(profile, row)
         # Firmware Kelvin override (R1401 soft >= 1.00.15).
         if row.kelvin_by_firmware is not None and firmware is not None:
             from .firmware_version import FirmwareVersion
@@ -4946,20 +5060,6 @@ def device_profile(
                 profile = replace(
                     profile, min_color_temp_kelvin=lo,
                     max_color_temp_kelvin=hi)
-        if pact_type is None or pact_code is None:
-            return profile
-        if (pact_type, pact_code) not in row.pacts:
-            # Known pact outside the exact row: do not serve the
-            # full profile on an unevidenced revision.
-            return replace(
-                profile,
-                command_operations=frozenset({"power", "brightness"}),
-                supports_rgb=False,
-                supports_color_temperature=False,
-                supports_segment_writes=False,
-                supports_segment_brightness=False,
-                supports_segment_color_temperature=False,
-            )
         for pact, (lo, hi) in row.kelvin_by_pact:
             if (pact_type, pact_code) == pact:
                 profile = replace(

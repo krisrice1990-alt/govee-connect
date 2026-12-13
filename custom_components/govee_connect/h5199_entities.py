@@ -75,6 +75,8 @@ class _ProbeSensor(_Base, SensorEntity):
         if self._kind == "remain":
             remain = state.remain_time.get(self._probe)
             return None if remain is None else remain[0] * 60 + remain[1]
+        if not state.probe_fresh(self._probe):
+            return None
         probe = state.probes.get(self._probe)
         if probe is None or not probe.connected:
             return None
@@ -116,6 +118,8 @@ class _ProbeBinary(_Base, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool | None:
+        if not self.coordinator.state.probe_fresh(self._probe):
+            return None
         probe = self.coordinator.state.probes.get(self._probe)
         if probe is None:
             return None

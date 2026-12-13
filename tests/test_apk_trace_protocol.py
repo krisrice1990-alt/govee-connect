@@ -160,10 +160,22 @@ class H5901Test(unittest.TestCase):
         self.assertEqual(status.signal, -56)
 
     def test_valve_duration_little_endian(self) -> None:
-        frame = apk.build_h5901_valve_frame(True, minutes=2, seconds=5)
+        # Wire duration is device MINUTES (APK hours*60+minutes),
+        # never seconds: raw 1 = 1 minute, raw 30 = 30 minutes.
+        frame = apk.build_h5901_valve_frame(True, duration_minutes=1)
+        self.assertEqual(frame[:5], bytes([0x33, 1, 1, 1, 0]))
+        frame = apk.build_h5901_valve_frame(True, duration_minutes=30)
+        self.assertEqual(frame[:5], bytes([0x33, 1, 1, 30, 0]))
+        frame = apk.build_h5901_valve_frame(True, duration_minutes=125)
         self.assertEqual(frame[:5], bytes([0x33, 1, 1, 125, 0]))
         off = apk.build_h5901_valve_frame(False)
         self.assertEqual(off[:5], bytes([0x33, 1, 0, 0, 0]))
+        with self.assertRaises(ValueError):
+            apk.build_h5901_valve_frame(True, duration_minutes=-1)
+        with self.assertRaises(ValueError):
+            apk.build_h5901_valve_frame(True, duration_minutes=True)
+        with self.assertRaises(ValueError):
+            apk.build_h5901_valve_frame(False, duration_minutes=1)
 
     def test_reads(self) -> None:
         self.assertEqual(apk.build_h5901_read_frame("battery")[:2], b"\xaa\x08")

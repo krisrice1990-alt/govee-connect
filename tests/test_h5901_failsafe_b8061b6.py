@@ -29,7 +29,8 @@ sys.modules.setdefault("gch5901a", _pkg)
 apk = importlib.import_module("gch5901a.apk_trace_protocol")
 valve_mod = importlib.import_module("gch5901a.h5901_valve")
 
-OPEN_60 = apk.build_h5901_valve_frame(True, minutes=1, seconds=0)
+# async_open(60) seconds-facing = raw 1 device minute on the wire.
+OPEN_60 = apk.build_h5901_valve_frame(True, duration_minutes=1)
 CLOSE = apk.build_h5901_valve_frame(False)
 READ = apk.build_h5901_read_frame("water_status")
 VALID_REPLY = apk.build_frame(0xAA, 1, bytes([0]))
@@ -74,7 +75,7 @@ class FailSafeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(valve_mod.H5901ValveError) as ctx:
             await valve.async_open(60)
         # Open, status read, then the fail-safe close the old
-        # code never sent (probe prefix was just ['3301013c00']).
+        # code never sent (probe prefix was just the open frame).
         self.assertEqual(sent, [OPEN_60, READ, CLOSE])
         self.assertIsInstance(ctx.exception.__cause__, OSError)
         self.assertIn("fail-safe close frame was sent", str(ctx.exception))

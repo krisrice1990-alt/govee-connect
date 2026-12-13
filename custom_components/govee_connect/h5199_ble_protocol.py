@@ -68,6 +68,7 @@ opens a session; ``h5199_coordinator`` owns the GATT session.
 from __future__ import annotations
 
 import struct
+import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -654,12 +655,55 @@ class H5199State:
     wifi_mac: str | None = None
     versions: dict[str, str] = field(default_factory=dict)
     pair_notify: tuple[int, int] | None = None
+    # F4 freshness: monotonic acquisition stamps.  Only a real
+    # heartbeat (command 0x03) stamps probe temperatures; settings/
+    # version/pair traffic stamps settings only and can never
+    # refresh temperature age.
+    probe_heartbeat_at: dict[int, float] = field(default_factory=dict)
+    settings_at: float | None = None
+
+    #: Three 30 s polls without a heartbeat = stale temperature.
+    HEARTBEAT_EXPIRY_SECONDS = 90.0
+
+    def probe_fresh(self, probe: int, *, now: float | None = None) -> bool:
+        stamp = self.probe_heartbeat_at.get(probe)
+        if stamp is None or probe not in self.probes:
+            return False
+        age = (time.monotonic() if now is None else now) - stamp
+        return 0.0 <= age <= self.HEARTBEAT_EXPIRY_SECONDS
+
+    def settings_fresh(self, *, now: float | None = None) -> bool:
+        if self.settings_at is None:
+            return False
+        age = (time.monotonic() if now is None else now) - self.settings_at
+        return 0.0 <= age <= self.HEARTBEAT_EXPIRY_SECONDS
+
+    def expire_stale_probes(
+        self, *, now: float | None = None
+    ) -> tuple[int, ...]:
+        """Drop probes whose heartbeat has expired; return removed."""
+        moment = time.monotonic() if now is None else now
+        removed = tuple(
+            probe for probe in list(self.probes)
+            if not self.probe_fresh(probe, now=moment)
+        )
+        for probe in removed:
+            self.probes.pop(probe, None)
+            self.probe_heartbeat_at.pop(probe, None)
+        return removed
+
+    def invalidate_temperatures(self) -> None:
+        """Disconnect/failure: no temperature survives as fresh."""
+        self.probes.clear()
+        self.probe_heartbeat_at.clear()
 
     def __post_init__(self) -> None:
         self.model = self.model.strip().upper()
         probes_for_model(self.model)
 
-    def ingest_frame(self, frame: bytes) -> bool:
+    def ingest_frame(
+        self, frame: bytes, *, now: float | None = None
+    ) -> bool:
         """Merge one frame; True if it carried recognised state.
 
         Write acks (0x33) carry no state and return False; state
@@ -675,15 +719,18 @@ class H5199State:
             if parsed is None:
                 return False
             self.pair_notify = parsed
+            self.settings_at = time.monotonic() if now is None else now
             return True
         if pro_type != READ_PRO_TYPE:
             return False
         body = extract_body(frame, pro_type=pro_type, command=command)
         if body is None:
             return False
+        moment = time.monotonic() if now is None else now
         if command == 0x03:
             for probe in parse_heart_body(body, self.model):
                 self.probes[probe.probe] = probe
+                self.probe_heartbeat_at[probe.probe] = moment
         elif command == 0x12:
             preset = parse_preset_body(body, self.model)
             if preset is None:
@@ -707,4 +754,6 @@ class H5199State:
             self.versions[name] = parse_version_body(body)
         else:
             return False
+        if command != 0x03:
+            self.settings_at = moment
         return True

@@ -36,6 +36,7 @@ from .const import (
     CONNECTION_MODE_HOLD,
     CONNECTION_MODE_RELEASE,
     DOMAIN,
+    EXACT_PACT_ONLY_MODELS,
     ModelProfile,
     ReadDomain,
     SupportQuality,
@@ -208,7 +209,10 @@ class GoveeBLECoordinator(
         h6102_pact: str | None = None,
     ) -> None:
         profile = get_profile(model)
-        if model == "H7020":
+        if model == "H7020" or model in EXACT_PACT_ONLY_MODELS:
+            # Exact-pact rows (F3) start no-write restricted until
+            # an advertisement positively matches a supported
+            # pact; _resolve_device_profile then serves the row.
             profile = device_profile(model, None, None)
         resolution = resolve_h6102_capabilities(h6102_firmware, h6102_firmware_source) if model == "H6102" else None
         if resolution is not None:
@@ -1732,6 +1736,18 @@ class GoveeBLECoordinator(
         return self.profile.profile_identity_fields | frozenset(video_identity_fields(self.profile))
 
     def _authorization_profile(self) -> ModelProfile:
+        if self.model in EXACT_PACT_ONLY_MODELS:
+            # F3 defence in depth: authorise writes against the
+            # profile for the currently advertised pact, never a
+            # stale full row.  Unknown/unsupported pact resolves
+            # restricted, so the packet gate refuses the write.
+            return device_profile(
+                self.model,
+                self.pact_type,
+                self.pact_code,
+                firmware=self.fw_version,
+                hardware=self.hw_version,
+            )
         fields = self.profile.profile_identity_fields
         if not fields or self.identity_fields_confirmed(fields):
             return self.profile

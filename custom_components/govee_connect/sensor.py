@@ -750,6 +750,9 @@ _SENSOR_DEVICE_CLASSES = {
     "humidity": SensorDeviceClass.HUMIDITY,
     "battery": SensorDeviceClass.BATTERY,
 }
+# H5901 remaining time is device minutes (unit "min").
+if hasattr(SensorDeviceClass, "DURATION"):
+    _SENSOR_DEVICE_CLASSES["duration"] = SensorDeviceClass.DURATION
 
 
 class GoveeFamilySensor(GoveePassiveSensorEntity, SensorEntity):

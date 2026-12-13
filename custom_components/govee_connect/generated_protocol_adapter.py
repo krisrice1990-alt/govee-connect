@@ -506,9 +506,10 @@ def _require_speculative_packet(frame: bytes, profile: ModelProfile) -> None:
     gradual/power-on setting readbacks the profile declares); 0x33
     commands only for authorized operations, with mask/Kelvin/scene
     bounds.  Batch 3: A3 effect-upload frames pass only for the
-    grammar's APK-traced command (richer_light_upload_protocol) and
-    evidenced H1771/H1AB2 music selectors pass; A1/A4 uploads and
-    music companion uploads never pass.
+    grammar's APK-traced command (richer_light_upload_protocol),
+    the H705A V0Old legacy A1 command-0x02 upload (review F5), and
+    evidenced H1771/H1AB2 music selectors pass; other A1/A4
+    uploads and music companion uploads never pass.
     Native setting writes pass only where the profile declares them
     (boolean_controls / supports_power_on_behaviour /
     speculative_setting_writes).
@@ -533,12 +534,14 @@ def _require_speculative_packet(frame: bytes, profile: ModelProfile) -> None:
                 segment_group=frame[2] if name == "segments" else None)
             return
         raise ValueError(f"{profile.name} does not support {grammar} status domain {name}")
-    if frame[0] == 0xA3:
+    if frame[0] in (0xA3, 0xA1):
         if (profile.command_operations is not None
                 and "effect_upload" in profile.command_operations
                 and richer_light_upload_protocol.is_evidenced_upload_frame(grammar, frame)):
             return
-        raise ValueError(f"{profile.name} does not support this A3 upload")
+        raise ValueError(
+            f"{profile.name} does not support this "
+            f"{'A3' if frame[0] == 0xA3 else 'A1'} upload")
     if richer_light_upload_protocol.is_evidenced_music_selector(grammar, frame):
         if profile.command_operations is not None and "music" in profile.command_operations:
             return

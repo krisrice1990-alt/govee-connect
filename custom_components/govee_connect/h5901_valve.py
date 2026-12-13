@@ -6,8 +6,14 @@ honestly.  What the evidence does and does not support:
 
 * SUPPORTED: the direct-BLE valve frame itself is traced
   (``Controller4ToggleValve``, write command 1, on payload
-  ``[1] + duration_seconds`` little-endian, off payload
-  ``[0, 0, 0]`` -- ``apk_trace_protocol.build_h5901_valve_frame``),
+  ``[1] + duration_minutes`` little-endian, off payload
+  ``[0, 0, 0]`` -- ``apk_trace_protocol.build_h5901_valve_frame``).
+  The wire duration is **device minutes** (the APK combines its
+  hours/minutes fields as total minutes), never seconds: raw 1
+  is one minute.  This module's seconds-facing API converts
+  deliberately and refuses anything that is not a whole number
+  of minutes -- sub-minute behaviour is not evidenced and is
+  never guessed.
   as are the direct-BLE read builders (water status cmd 1, amount
   cmd 2, flow cmd 3, battery cmd 8) and the gateway AA 04 [sno]
   status read.
@@ -50,10 +56,14 @@ behaviour):
   not elapsed.  Closing is always attempted when opted in --
   closing is the safe direction and must not be blocked by
   unknown state.
-* Duration bound: open duration must be 1..``MAX_OPEN_SECONDS``
-  (a local guard, not a traced device limit; the traced frame
-  carries the duration to the device, which is the only
-  enforcement evidenced).
+* Duration bound: open duration must be
+  ``MIN_OPEN_SECONDS``..``MAX_OPEN_SECONDS`` seconds
+  (``MIN_OPEN_MINUTES``..``MAX_OPEN_MINUTES`` device minutes,
+  whole minutes only; a local guard, not a traced device
+  limit).  The traced frame carries the duration in minutes
+  to the device, which is the only enforcement evidenced; the
+  local pending-open deadline uses the same converted
+  duration, so guard and device agree.
 * Timeout + fail-safe close: after an open frame, a status-read
   readback must arrive within ``READBACK_TIMEOUT_SECONDS``.  ANY
   failure once an open may have been sent -- readback timeout,
@@ -105,7 +115,11 @@ from .gateway_protocol import (
 )
 
 __all__ = [
+    "MAX_OPEN_MINUTES",
     "MAX_OPEN_SECONDS",
+    "MIN_OPEN_MINUTES",
+    "MIN_OPEN_SECONDS",
+    "h5901_duration_minutes",
     "READBACK_TIMEOUT_SECONDS",
     "SEND_TIMEOUT_SECONDS",
     "STATUS_FRESHNESS_SECONDS",
@@ -115,8 +129,13 @@ __all__ = [
     "GuardedH5901Valve",
 ]
 
-# Local guards (not traced device limits).
-MAX_OPEN_SECONDS = 1800  # 30 minutes
+# Local guards (not traced device limits).  The device wire unit
+# is minutes; the seconds-facing bound is the same limit stated
+# in seconds, and only whole minutes are accepted.
+MAX_OPEN_MINUTES = 30
+MAX_OPEN_SECONDS = MAX_OPEN_MINUTES * 60  # 1800 s
+MIN_OPEN_MINUTES = 1
+MIN_OPEN_SECONDS = MIN_OPEN_MINUTES * 60  # 60 s; no sub-minute guess
 READBACK_TIMEOUT_SECONDS = 10.0
 # Bound on every single frame send, including the fail-safe
 # close, so a hung transport cannot block recovery (or a
@@ -134,14 +153,47 @@ class H5901ValveRefusedError(H5901ValveError):
     """A valve command was refused before any frame was sent."""
 
 
+def h5901_duration_minutes(duration_seconds: int) -> int:
+    """Convert a seconds-facing open duration to device minutes.
+
+    Refuses (before any frame) non-integers, durations outside
+    ``MIN_OPEN_SECONDS``..``MAX_OPEN_SECONDS``, and any duration
+    that is not a whole number of minutes: the APK wire value is
+    total minutes and no sub-minute encoding is evidenced, so a
+    value like 90 s is never rounded up or down by guessing.
+    """
+    if (
+        not isinstance(duration_seconds, int)
+        or isinstance(duration_seconds, bool)
+        or not MIN_OPEN_SECONDS <= duration_seconds <= MAX_OPEN_SECONDS
+        or duration_seconds % 60 != 0
+    ):
+        raise H5901ValveRefusedError(
+            f"H5901 open duration must be a whole number of "
+            f"minutes in {MIN_OPEN_MINUTES}..{MAX_OPEN_MINUTES} "
+            f"device minutes ({MIN_OPEN_SECONDS}.."
+            f"{MAX_OPEN_SECONDS} seconds, multiples of 60; the "
+            f"wire duration is minutes, not seconds), got "
+            f"{duration_seconds!r}"
+        )
+    return duration_seconds // 60
+
+
 @dataclass(frozen=True, slots=True)
 class H5901ValveResult:
     """Outcome of one guarded valve command (state stays unknown)."""
 
     action: str  # "open" | "close"
+    # Seconds-facing duration as requested, and the exact device
+    # minutes written on the wire (duration_seconds // 60).
     duration_seconds: int | None
     frame_hex: str
     readback_received: bool
+    duration_minutes: int | None = None
+    # Reported remaining run time from the fresh gateway status
+    # readback, in device minutes (gateway mode only); the same
+    # unit as the wire duration, never seconds.
+    reported_remaining_minutes: int | None = None
     # Reported valve bit from the fresh gateway status readback
     # (gateway mode only); None on the direct route, where no
     # traced layout reads valve state back.  Reported is not
@@ -192,6 +244,7 @@ class GuardedH5901Valve:
         self._opted_in = opted_in
         self._gateway_sno = gateway_sno
         self._last_reported_valve_state: bool | None = None
+        self._last_reported_remaining_minutes: int | None = None
         self._clock = clock
         self._lock = asyncio.Lock()
         self._last_status_at: float | None = None
@@ -207,21 +260,45 @@ class GuardedH5901Valve:
     def gateway_sno(self) -> int | None:
         return self._gateway_sno
 
-    def _valve_frame(self, on: bool, minutes: int = 0, seconds: int = 0) -> bytes:
+    def _valve_frame(self, on: bool, duration_minutes: int = 0) -> bytes:
         if self._gateway_sno is None:
-            return build_h5901_valve_frame(on, minutes=minutes, seconds=seconds)
+            return build_h5901_valve_frame(
+                on, duration_minutes=duration_minutes
+            )
         return build_h5901_gateway_valve_frame(
-            self._gateway_sno, on, minutes=minutes, seconds=seconds
+            self._gateway_sno, on, duration_minutes=duration_minutes
         )
 
-    def record_status_contact(self) -> None:
+    @property
+    def last_status_at(self) -> float | None:
+        """Monotonic time of the last real status acquisition."""
+        return self._last_status_at
+
+    @property
+    def open_deadline(self) -> float | None:
+        """Monotonic deadline of a pending open, or None."""
+        return self._open_deadline
+
+    def record_status_contact(self, at: float | None = None) -> None:
         """Record a fresh status reply (presence/contact evidence).
 
-        This proves only that the device answered a status read;
-        it does not prove valve state, which no traced layout
-        exposes.
+        *at* is the monotonic timestamp of the real successful
+        status acquisition; it defaults to now for a reply the
+        caller has just received.  Callers holding cached status
+        must pass the acquisition time, never "now" -- inventing
+        freshness for aged status defeats the guard.  This proves
+        only that the device answered a status read; it does not
+        prove valve state.
         """
-        self._last_status_at = self._clock()
+        self._last_status_at = self._clock() if at is None else at
+
+    def invalidate_status_contact(self) -> None:
+        """Drop recorded contact (uncertain/read failure, removal).
+
+        The pending-open deadline is retained: losing contact
+        does not prove an earlier open finished or closed.
+        """
+        self._last_status_at = None
 
     def _require_opt_in(self) -> None:
         if not self._opted_in:
@@ -273,6 +350,9 @@ class GuardedH5901Valve:
             ):
                 return False
             self._last_reported_valve_state = status.valve_state
+            self._last_reported_remaining_minutes = (
+                status.remaining_minutes
+            )
             self.record_status_contact()
             return True
         try:
@@ -365,15 +445,11 @@ class GuardedH5901Valve:
         until a close is confirmed-sent or the duration elapses.
         """
         self._require_opt_in()
-        if (
-            not isinstance(duration_seconds, int)
-            or isinstance(duration_seconds, bool)
-            or not 1 <= duration_seconds <= MAX_OPEN_SECONDS
-        ):
-            raise H5901ValveRefusedError(
-                f"H5901 open duration must be 1..{MAX_OPEN_SECONDS} "
-                f"seconds (local guard), got {duration_seconds!r}"
-            )
+        # Deliberate seconds -> device-minutes conversion; refuses
+        # sub-minute / non-multiple-of-60 durations before any
+        # frame, so the wire value can never be a seconds count
+        # the device would run 60x too long.
+        duration_minutes = h5901_duration_minutes(duration_seconds)
         if self._lock.locked():
             raise H5901ValveRefusedError(
                 "an H5901 valve command is already in flight"
@@ -382,7 +458,8 @@ class GuardedH5901Valve:
             now = self._clock()
             if (
                 self._last_status_at is None
-                or now - self._last_status_at > STATUS_FRESHNESS_SECONDS
+                or not 0 <= now - self._last_status_at
+                <= STATUS_FRESHNESS_SECONDS
             ):
                 raise H5901ValveRefusedError(
                     "H5901 valve state/contact is unknown: no fresh "
@@ -395,8 +472,7 @@ class GuardedH5901Valve:
                     "elapsed; refusing to open again"
                 )
             frame = self._valve_frame(
-                True, minutes=duration_seconds // 60,
-                seconds=duration_seconds % 60,
+                True, duration_minutes=duration_minutes
             )
             # Guard BEFORE sending: if the send raises, times out
             # or is cancelled, the frame may already have reached
@@ -483,6 +559,11 @@ class GuardedH5901Valve:
                 duration_seconds=duration_seconds,
                 frame_hex=frame.hex(),
                 readback_received=True,
+                duration_minutes=duration_minutes,
+                reported_remaining_minutes=(
+                    self._last_reported_remaining_minutes
+                    if self._gateway_sno is not None else None
+                ),
                 valve_state=(
                     self._last_reported_valve_state
                     if self._gateway_sno is not None else None
@@ -589,6 +670,11 @@ class GuardedH5901Valve:
                 duration_seconds=None,
                 frame_hex=frame.hex(),
                 readback_received=True,
+                duration_minutes=None,
+                reported_remaining_minutes=(
+                    self._last_reported_remaining_minutes
+                    if self._gateway_sno is not None else None
+                ),
                 valve_state=(
                     self._last_reported_valve_state
                     if self._gateway_sno is not None else None

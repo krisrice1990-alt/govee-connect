@@ -143,7 +143,10 @@ class GuardedValveTests(unittest.TestCase):
         with self.assertRaises(valve_mod.H5901ValveRefusedError):
             run(valve.async_open(60))
         valve.record_status_contact()
-        for bad in (0, -1, valve_mod.MAX_OPEN_SECONDS + 1, True, 1.5):
+        # 30/59/90: sub-minute or non-whole-minute durations are
+        # refused, never rounded (wire unit is device minutes).
+        for bad in (0, -1, 30, 59, 90,
+                    valve_mod.MAX_OPEN_SECONDS + 60, True, 1.5):
             with self.assertRaises(valve_mod.H5901ValveRefusedError):
                 run(valve.async_open(bad))
         self.assertEqual(sent, [])
@@ -151,11 +154,13 @@ class GuardedValveTests(unittest.TestCase):
     def test_open_exact_frame_and_readback(self):
         valve, sent = self._controller()
         valve.record_status_contact()
-        result = run(valve.async_open(125))
-        # Traced frame: 33 01 [1, 125, 0] + padding + XOR.
+        result = run(valve.async_open(120))
+        # 120 s facing = 2 device minutes on the wire, never 120.
         self.assertEqual(sent[0], apk.build_h5901_valve_frame(
-            True, minutes=2, seconds=5))
-        self.assertEqual(sent[0][:5], bytes([0x33, 1, 1, 125, 0]))
+            True, duration_minutes=2))
+        self.assertEqual(sent[0][:5], bytes([0x33, 1, 1, 2, 0]))
+        self.assertEqual(result.duration_seconds, 120)
+        self.assertEqual(result.duration_minutes, 2)
         # Readback is the traced water-status read.
         self.assertEqual(sent[1], apk.build_h5901_read_frame("water_status"))
         self.assertTrue(result.readback_received)

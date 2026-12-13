@@ -28,6 +28,15 @@ explicitly opted-in guarded H5901 valve command
 traced SNO wrapper frame is validated byte-for-byte before the
 single guarded write path sends it, with fresh-status readback
 and fail-safe close from ``h5901_valve.GuardedH5901Valve``.
+The guard is persistent per exact gateway/SNO/leaf identity
+(never recreated per call, so a pending-open deadline survives
+across commands), status freshness comes from the monotonic
+time of the real successful status acquisition (never invented
+for cached status), queueing for the gateway lock is bounded,
+and an opted-in close for a known identity is attempted even
+when telemetry is offline/missing -- closing is the safe
+direction.  The wire duration is device minutes; the
+seconds-facing API converts and refuses non-whole minutes.
 
 H5151 runs its legacy GATT session (494e5445-...-4857/2011/2012)
 and the read-only gateway-info compose (indicator/versions/Wi-Fi
@@ -100,6 +109,11 @@ from .gateway_protocol import (
     gateway_subdevice_num_request,
     is_gateway_model,
 )
+from .h5901_valve import (
+    STATUS_FRESHNESS_SECONDS as H5901_STATUS_FRESHNESS_SECONDS,
+    GuardedH5901Valve,
+    h5901_duration_minutes,
+)
 from .h5151_protocol import (
     H5151_NOTIFY_UUID,
     H5151_READ_SPECS,
@@ -125,6 +139,10 @@ _LOGGER = logging.getLogger(__name__)
 GATEWAY_REPLY_TIMEOUT = 10.0
 GATEWAY_PAIR_INFO_TIMEOUT = 15.0
 GATEWAY_UPDATE_INTERVAL_SECONDS = 60
+# Bounded queue wait for the gateway lock on the guarded H5901
+# valve path: a valve command never queues behind a poll (or
+# another command) without limit.  On expiry no frame is sent.
+H5901_VALVE_QUEUE_TIMEOUT_SECONDS = 30.0
 
 # Warning-range reads evidenced per leaf model: (model, kind).
 _WARNING_READS: dict[str, tuple[str, ...]] = {
@@ -185,6 +203,16 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         self._uninterpreted: dict[int, str] = {}
         self._unreadable: set[int] = set()
         self._h5901: dict[int, H5901GatewayStatus] = {}
+        # sno -> monotonic time of the real successful status
+        # acquisition that produced self._h5901[sno].  Absent =
+        # no trustworthy freshness (never invented from cache).
+        self._h5901_status_at: dict[int, float] = {}
+        # Exact identity (gateway address, model, sno, device
+        # type, leaf identifier) -> persistent valve guard.  The
+        # guard (pending-open deadline, lock, contact) survives
+        # across commands; a replacement leaf at the same sno is
+        # a different identity and gets its own guard.
+        self._h5901_guards: dict[tuple, GuardedH5901Valve] = {}
         self._h5151_info: H5151GatewayInfo | None = None
         self._h5151_wifi_connected: bool | None = None
         # Last EE 71 ack identity (diagnostic only, never state).
@@ -253,6 +281,68 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             info = replace(info, wifi_connected=self._h5151_wifi_connected)
         return info if info.any_reading else None
 
+    # -- guarded H5901 valve (opt-in only, no entity/service) ---------
+
+    def _h5901_record(self, sno: int):
+        """Enumerated type-5 record for sno, or None."""
+        return next(
+            (r for r in self._sub_devices
+             if r.sno == sno and r.device_type == 5),
+            None,
+        )
+
+    def _h5901_identity(self, record) -> tuple:
+        """Exact guard identity: gateway + sno + leaf identity."""
+        return (
+            getattr(self, "address", ""),
+            getattr(self, "model", ""),
+            record.sno,
+            record.device_type,
+            getattr(record, "identifier", ""),
+        )
+
+    def _h5901_guard_for(self, identity: tuple, sno: int) -> GuardedH5901Valve:
+        """Persistent guard for one exact identity (created once)."""
+        self._ensure_state()
+        guard = self._h5901_guards.get(identity)
+        if guard is None:
+            async def _send(frame: bytes) -> None:
+                await self._write_guarded_h5901(frame, sno=sno)
+
+            async def _read_status(frame: bytes) -> bytes:
+                # frame is the AA 04 [sno] status read built by the
+                # guarded controller; await its exact reply.
+                return await self._request(frame, command=0x04)
+
+            guard = GuardedH5901Valve(
+                _send, _read_status, opted_in=True, gateway_sno=sno
+            )
+            self._h5901_guards[identity] = guard
+        return guard
+
+    def _h5901_known_guard(self, sno: int) -> GuardedH5901Valve | None:
+        """Most recent persistent guard for sno, if ever opted in."""
+        self._ensure_state()
+        for identity in reversed(list(self._h5901_guards)):
+            if identity[2] == sno:
+                return self._h5901_guards[identity]
+        return None
+
+    def _record_h5901_status(
+        self, sno: int, status: H5901GatewayStatus
+    ) -> None:
+        """Publish a status from a real successful acquisition.
+
+        Stamps the monotonic acquisition time; this is the only
+        way freshness is established.  Cached status is never
+        re-stamped.
+        """
+        self._ensure_state()
+        self._h5901[sno] = status
+        self._h5901_status_at[sno] = time.monotonic()
+        self._unreadable.discard(sno)
+        self._uninterpreted.pop(sno, None)
+
     async def async_h5901_valve(
         self,
         sno: int,
@@ -263,15 +353,27 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
     ):
         """Guarded H5901 valve command through an H5044 gateway.
 
-        Default-refuse: without ``opted_in=True`` nothing is sent.
-        The traced caller (H5901GWBleManager over H5044GWBleComm,
-        Convert2GWController SNO wrapper) is wired only for an
-        enumerated type-5 leaf on this H5044 gateway with fresh
-        online status; GuardedH5901Valve owns the duration bound,
-        unknown-state refusals, status readback (reported valve
-        bit must match) and fail-safe close on any failure,
-        cancellation or uncertain send.  No entity or service
-        calls this: it is the opt-in caller boundary only.
+        Default-refuse: without ``opted_in=True`` nothing is sent
+        and no guard is created.  The traced caller
+        (H5901GWBleManager over H5044GWBleComm, Convert2GWController
+        SNO wrapper) is wired only for an enumerated type-5 leaf
+        on this H5044 gateway.  ``duration_seconds`` is
+        seconds-facing and must be a whole number of minutes
+        (60..1800 s = 1..30 device minutes on the wire; the wire
+        unit is minutes, never seconds).
+
+        Open additionally requires online status whose real
+        acquisition is within the freshness bound, revalidated
+        under the gateway lock after a bounded queue wait; aged
+        or unknown status refuses before any frame.  Close is
+        the safe direction: for a known opted-in identity it is
+        attempted despite missing/offline/aged telemetry.  The
+        guard persists per exact identity, so a second open
+        while a previous open is pending is refused by the same
+        guard that sent the first.  Any uncertain command or
+        read failure invalidates the cached status and its
+        freshness; the pending-open deadline is retained inside
+        the guard.  No entity or service calls this.
         """
         if not opted_in:
             raise GatewaySessionError(
@@ -285,43 +387,99 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
                 f"{H5901_GATEWAY_MODEL} (H5901GWBleManager/"
                 f"H5044GWBleComm); gateway {self.model} is refused"
             )
-        record = next(
-            (r for r in self._sub_devices if r.sno == sno), None
-        )
-        if record is None or record.device_type != 5:
+        self._ensure_state()
+        if on:
+            # Refuse sub-minute/out-of-bound durations before
+            # queueing or touching the transport.
+            h5901_duration_minutes(duration_seconds)
+        record = self._h5901_record(sno)
+        if record is not None:
+            identity = self._h5901_identity(record)
+            valve = self._h5901_guard_for(identity, sno)
+        elif not on and (known := self._h5901_known_guard(sno)) is not None:
+            # Known opted-in identity, currently unenumerated:
+            # the safe close direction is still attempted.
+            identity = None
+            valve = known
+        else:
             raise GatewaySessionError(
                 f"H5901 valve refused: sno {sno} is not an enumerated "
                 "type-5 sub-device on this gateway"
+                + ("" if on else " and no opted-in guard is known for it")
             )
-        status = self.h5901_status(sno)
-        if status is None or not status.online:
+        # Bounded queue for the gateway lock; on expiry (or
+        # cancellation while queued) no frame has been sent.
+        try:
+            await asyncio.wait_for(
+                self._lock.acquire(), H5901_VALVE_QUEUE_TIMEOUT_SECONDS
+            )
+        except (TimeoutError, asyncio.TimeoutError) as exc:
             raise GatewaySessionError(
-                "H5901 valve refused: no fresh online gateway status "
-                f"for sno {sno}; valve state/contact is unknown"
-            )
-        from .h5901_valve import GuardedH5901Valve
-
-        async def _send(frame: bytes) -> None:
-            await self._write_guarded_h5901(frame, sno=sno)
-
-        async def _read_status(frame: bytes) -> bytes:
-            # frame is the AA 04 [sno] status read built by the
-            # guarded controller; await its exact reply.
-            return await self._request(frame, command=0x04)
-
-        valve = GuardedH5901Valve(
-            _send, _read_status, opted_in=True, gateway_sno=sno
-        )
-        valve.record_status_contact()
-        async with self._lock:
-            await self._ensure_connected()
+                "H5901 valve command refused: gateway lock not "
+                f"obtained within "
+                f"{H5901_VALVE_QUEUE_TIMEOUT_SECONDS:.0f}s; "
+                "no frame was sent"
+            ) from exc
+        try:
             if on:
-                result = await valve.async_open(duration_seconds)
-            else:
-                result = await valve.async_close()
+                # Revalidate under the lock: enumeration, identity
+                # and status may have changed while queued.
+                current = self._h5901_record(sno)
+                if current is None or self._h5901_identity(current) != identity:
+                    raise GatewaySessionError(
+                        f"H5901 valve refused: sno {sno} identity "
+                        "changed or vanished while queued; "
+                        "no frame was sent"
+                    )
+                status = self.h5901_status(sno)
+                acquired_at = self._h5901_status_at.get(sno)
+                age = (
+                    None if acquired_at is None
+                    else time.monotonic() - acquired_at
+                )
+                if (
+                    status is None
+                    or not status.online
+                    or age is None
+                    or not 0 <= age <= H5901_STATUS_FRESHNESS_SECONDS
+                ):
+                    raise GatewaySessionError(
+                        "H5901 valve refused: no fresh online "
+                        f"gateway status for sno {sno} (status age "
+                        f"{'unknown' if age is None else f'{age:.0f}s'}"
+                        f", bound "
+                        f"{H5901_STATUS_FRESHNESS_SECONDS:.0f}s); "
+                        "valve state/contact is unknown"
+                    )
+                # Freshness from the real acquisition time, never
+                # re-stamped to now.  The guard re-checks the age
+                # at send time, so a slow connect cannot revive it.
+                valve.record_status_contact(at=acquired_at)
+            try:
+                await self._ensure_connected()
+            except BaseException:
+                # Contact is untrustworthy; cached status and its
+                # freshness die, the guard deadline does not.
+                self._invalidate_sno(sno)
+                self._unreadable.add(sno)
+                self.async_set_updated_data(self._snapshot())
+                raise
+            try:
+                if on:
+                    result = await valve.async_open(duration_seconds)
+                else:
+                    result = await valve.async_close()
+            except BaseException:
+                # Uncertain command / read failure / cancellation:
+                # never keep publishing the pre-command status.
+                self._invalidate_sno(sno)
+                self._unreadable.add(sno)
+                self.async_set_updated_data(self._snapshot())
+                raise
             # Refresh the published status from a fresh read so
             # entities never keep a pre-command valve bit; a
-            # failed refresh invalidates instead of going stale.
+            # failed or uninterpreted refresh invalidates instead
+            # of going stale.
             try:
                 reply = await self._request(
                     gateway_subdevice_info_request(sno), command=0x04
@@ -329,14 +487,25 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
                 refreshed = dispatch_gateway_info_reply(
                     reply, gateway_model=self.model, device_type=5
                 )
-                if refreshed.h5901_status is not None:
-                    self._h5901[sno] = refreshed.h5901_status
-                    self._unreadable.discard(sno)
+                if (
+                    refreshed.h5901_status is not None
+                    and refreshed.h5901_status.interpretation
+                    == "gateway_status"
+                    and refreshed.sno == sno
+                ):
+                    self._record_h5901_status(
+                        sno, refreshed.h5901_status
+                    )
+                else:
+                    self._invalidate_sno(sno)
+                    self._unreadable.add(sno)
             except (GatewaySessionError, BleakError):
                 self._invalidate_sno(sno)
                 self._unreadable.add(sno)
             self.async_set_updated_data(self._snapshot())
             return result
+        finally:
+            self._lock.release()
 
     def is_unreadable(self, sno: int) -> bool:
         """Whether this sno's last read failed (value is unknown)."""
@@ -350,7 +519,8 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             ("_trackers", dict), ("_leaks", dict),
             ("_sub_devices", list), ("_uninterpreted", dict),
             ("_unreadable", set), ("_leaf_identities", dict),
-            ("_h5901", dict),
+            ("_h5901", dict), ("_h5901_status_at", dict),
+            ("_h5901_guards", dict),
         ):
             if not hasattr(self, name):
                 setattr(self, name, factory())
@@ -359,11 +529,21 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         return {record.sno for record in self._sub_devices}
 
     def _invalidate_sno(self, sno: int) -> None:
-        """Drop every published reading for one sno (unknown now)."""
+        """Drop every published reading for one sno (unknown now).
+
+        H5901 status freshness and guard contact die with the
+        reading; the persistent guard itself (and any
+        pending-open deadline) is retained, so invalidation can
+        never launder a previous open into a fresh one.
+        """
         self._ensure_state()
         self._leaks.pop(sno, None)
         self._uninterpreted.pop(sno, None)
         self._h5901.pop(sno, None)
+        self._h5901_status_at.pop(sno, None)
+        for identity, guard in self._h5901_guards.items():
+            if identity[2] == sno:
+                guard.invalidate_status_contact()
         for tracker in self._trackers.values():
             tracker.remove_sno(sno)
 
@@ -373,7 +553,7 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         self._h5151_info = None
         self._h5151_wifi_connected = None
         for sno in list(self._current_snos() | set(self._leaks)
-                        | set(self._uninterpreted)):
+                        | set(self._uninterpreted) | set(self._h5901)):
             self._invalidate_sno(sno)
             self._unreadable.add(sno)
         for tracker in self._trackers.values():
@@ -523,8 +703,9 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
     async def _write_guarded_h5901(self, frame: bytes, *, sno: int) -> None:
         """Send the one traced SNO-wrapped H5901 valve frame.
 
-        Only ``async_h5901_valve`` (opt-in, enumerated type-5 leaf
-        on H5044, fresh online status) may call this, and only
+        Only ``async_h5901_valve`` (opt-in, known type-5 identity
+        on H5044; fresh online status for open, safe-direction
+        close exempt) may call this, and only
         with the exact Convert2GWController shape for this sno:
         33 70 [sno] 01 [0/1] ... with a valid XOR.  Anything else
         refuses before touching the transport.
@@ -671,9 +852,7 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
                 "Gateway rx %s: undecodable H5901 report dropped",
                 self.address)
             return True
-        self._h5901[record.sno] = status
-        self._unreadable.discard(record.sno)
-        self._uninterpreted.pop(record.sno, None)
+        self._record_h5901_status(record.sno, status)
         self.async_set_updated_data(self._snapshot())
         return True
 
@@ -876,9 +1055,8 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             self._unreadable.discard(result.sno)
             self._uninterpreted.pop(result.sno, None)
         elif result.kind == "h5901_status" and result.h5901_status is not None:
-            self._h5901[result.sno] = result.h5901_status
-            self._unreadable.discard(result.sno)
-            self._uninterpreted.pop(result.sno, None)
+            # Real poll acquisition: stamp its monotonic time.
+            self._record_h5901_status(result.sno, result.h5901_status)
         elif result.kind == "uninterpreted":
             # Readable but untraced: any prior interpreted reading
             # for this sno is no longer publishable.  An H5901 reply
@@ -890,7 +1068,10 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
                 result.uninterpreted_reason or "reply layout untraced"
             )
             if result.h5901_status is not None:
+                # Diagnostic echo only: no freshness stamp, so it
+                # can never authorise a valve open.
                 self._h5901[result.sno] = result.h5901_status
+                self._h5901_status_at.pop(result.sno, None)
 
     def _snapshot(self) -> GatewayCoordinatorData:
         self._ensure_state()
