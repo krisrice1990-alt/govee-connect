@@ -213,9 +213,11 @@ class H1250WholeLightLanTests(unittest.TestCase):
 
 class H1880R16D0StillBlockedTests(unittest.TestCase):
     def test_h1880_no_caller_no_row(self):
+        # Final batch A: whole-light LAN from Govee's official
+        # WLAN guide; zones/effects/BLE still blocked.
         record = routes.BLOCKED_ROUTE_RECORDS["H1880"]
         self.assertFalse(record.completed)
-        self.assertIn("asset listing only", record.evidenced)
+        self.assertIn("official WLAN guide", record.evidenced)
         self.assertIn("batch B", record.evidenced)
         self.assertIn("capture", record.next_unblocker)
         with self.assertRaises(community.InsufficientEvidenceError):

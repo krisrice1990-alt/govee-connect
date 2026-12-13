@@ -74,7 +74,8 @@ class BlockedRouteRegistryTests(unittest.TestCase):
                 self.assertIn(
                     record.sources_checked,
                     (routes.SOURCES_CHECKED_BATCH2,
-                     routes.SOURCES_CHECKED_BATCHA),
+                     routes.SOURCES_CHECKED_BATCHA,
+                     routes.SOURCES_CHECKED_BATCHA_FINAL),
                 )
 
     def test_sources_checked_name_the_gaps(self):

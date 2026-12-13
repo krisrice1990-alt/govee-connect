@@ -211,9 +211,12 @@ speculative grammar-port rows below.
   ignores LAN ptReal; the only evidenced zone path is the
   account/AWS frame, out of scope. Its dead toggle switches are
   suppressed rather than offered.
-- H1880 (projector): in the supplied APK asset census (both
-  7.6.21 and 7.7.10, docs/APK-SCOPE-INVENTORY.csv) but no
-  frame/serializer evidence in tree — unsupported locally.
+- H1880 (Tri-Zone Galaxy Light Projector): whole-light LAN
+  only, from Govee's official WLAN guide Supported Products
+  listing (final batch A 2026-12-13; generic turn/brightness/
+  colorwc/devStatus, Kelvin 2000–9000, features 0x07 — no
+  scenes, no tri-zone/effect control, no BLE grammar;
+  firmware acceptance unverified, users report back).
   B5023 is absent from that census: outside required scope
   (discovery guard retained, not counted in matrix totals).
 - H1771, H1AB2, H705A and H607C are **experimental** profiles on

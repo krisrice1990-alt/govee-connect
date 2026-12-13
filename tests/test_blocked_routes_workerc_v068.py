@@ -431,7 +431,7 @@ class WorkerCH1250H1880Tests(unittest.TestCase):
 
     def test_h1880_still_blocked_with_no_row_anywhere(self):
         text = community.REFUSALS["H1880"]
-        self.assertIn("no row anywhere", text)
+        self.assertIn("no BLE/projector-grammar row anywhere", text)
         self.assertIn("homebridge wiki", text)
         with self.assertRaises(community.InsufficientEvidenceError):
             community.require_evidenced("H1880")

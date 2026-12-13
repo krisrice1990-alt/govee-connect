@@ -29,6 +29,7 @@ from .cloud_api import (
     state_scalar,
 )
 from .cloud_coordinator import GoveeCloudCoordinator
+from .matter_delegation import matter_local_route_note
 from .routing import (
     CommandKind,
     ConnectionPreference,
@@ -135,6 +136,12 @@ class _CloudEntity(CoordinatorEntity[GoveeCloudCoordinator]):
         note = cloud_only_route_note(device.sku)
         if note is not None:
             attrs["govee_cloud_only_route"] = note
+        # Matter-only local models (H601F): local control is
+        # delegated to HA's Matter integration; label it on the
+        # cloud entities so cloud zones are never read as local.
+        matter_note = matter_local_route_note(device.sku)
+        if matter_note is not None:
+            attrs["govee_matter_local_route"] = matter_note
         return attrs
 
     async def _control(self, capability: Capability, value: Any) -> None:

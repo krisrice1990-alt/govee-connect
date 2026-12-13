@@ -188,9 +188,12 @@ class BatchARecordTests(unittest.TestCase):
                       "H5610", "H5210", "H5129"):
             record = routes.BLOCKED_ROUTE_RECORDS[model]
             self.assertFalse(record.completed, model)
-            self.assertEqual(
-                record.sources_checked, routes.SOURCES_CHECKED_BATCHA, model
+            expected = (
+                routes.SOURCES_CHECKED_BATCHA_FINAL
+                if model in ("H5196", "H5199", "H5610", "H5210")
+                else routes.SOURCES_CHECKED_BATCHA
             )
+            self.assertEqual(record.sources_checked, expected, model)
         h5192 = routes.BLOCKED_ROUTE_RECORDS["H5192"]
         self.assertIn("meat_probe_protocol.py", h5192.next_unblocker)
         self.assertIn("AWS IoT account transport", h5192.next_unblocker)

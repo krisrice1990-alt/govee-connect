@@ -34,6 +34,7 @@ LAN_CAPABILITY_SOURCE_RECORDED = "recorded_develop_table_18aa5338"
 LAN_CAPABILITY_SOURCE_RECORDED_WHOLE_LIGHT = (
     "recorded_whole_light_dependency_row"
 )
+LAN_CAPABILITY_SOURCE_OFFICIAL_WLAN_GUIDE = "official_govee_wlan_guide"
 LAN_CAPABILITY_SOURCE_UNKNOWN = "unknown"
 
 # Whole-light-only LAN SKUs (batch B, 2026-12-13): the dependency
@@ -56,6 +57,27 @@ LAN_CAPABILITY_SOURCE_UNKNOWN = "unknown"
 # API acceptance is conditional/unverified; users will report back.
 WHOLE_LIGHT_ONLY_LAN_RECORDS: dict[str, tuple[int, int, tuple[int, int]]] = {
     "H1250": (0x17, 0, (2000, 9000)),
+    # H1880 Tri-Zone Galaxy Light Projector (final batch A,
+    # 2026-12-13): Govee's official WLAN guide
+    # (app-h5.govee.com/user-manual/wlan-guide, read 2026-12-13;
+    # copied 2026-11-30 in damient/govee-toolkit
+    # docs/lan-supported-devices.md @3110d139) lists H1880 under
+    # Supported Products for LAN API control, and the guide's
+    # generic commands are turn / brightness (1-100) / colorwc
+    # (RGB + colorTemInKelvin 2000-9000, 0 = RGB only) / devStatus.
+    # That evidences whole-light power/brightness/RGB/Kelvin only:
+    # no scenes bit (the guide documents none), no segment/zone
+    # control and no projector-effect serializer, so tri-zone and
+    # effect control stay refused.  Matter certification
+    # (CSA263W8MAT54456-24) is a separate route this tree does not
+    # implement.  Not hardware-verified; users report back.
+    "H1880": (0x07, 0, (2000, 9000)),
+}
+
+# Provenance per whole-light record when the installed dependency
+# has no row (H1250: recorded dependency row; H1880: official guide).
+WHOLE_LIGHT_ONLY_LAN_SOURCES: dict[str, str] = {
+    "H1880": LAN_CAPABILITY_SOURCE_OFFICIAL_WLAN_GUIDE,
 }
 
 
@@ -125,9 +147,17 @@ def resolve_lan_capabilities(
             features = int(installed_record.features)
             temperature_range = tuple(installed_record.temperature_range)
             source = LAN_CAPABILITY_SOURCE_INSTALLED
+            if (sku or "").upper() in WHOLE_LIGHT_ONLY_LAN_SOURCES:
+                # Official-guide SKUs: never expose bits the guide
+                # does not document (e.g. scenes), whatever a newer
+                # dependency table declares.
+                features &= whole_light[0]
         else:
             features, _segments, temperature_range = whole_light
-            source = LAN_CAPABILITY_SOURCE_RECORDED_WHOLE_LIGHT
+            source = WHOLE_LIGHT_ONLY_LAN_SOURCES.get(
+                (sku or "").upper(),
+                LAN_CAPABILITY_SOURCE_RECORDED_WHOLE_LIGHT,
+            )
         return get_lan_capability_profile(
             features & ~int(LanLightFeature.SEGMENT_CONTROL),
             0,

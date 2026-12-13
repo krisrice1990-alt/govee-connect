@@ -47,7 +47,7 @@ no live acquisition; `unknown` = no exact caller/serializer established.
 
 | Capability | Evidence position |
 |---|---|
-| H1880 projector | In APK asset census (both 7.6.21 and 7.7.10) — membership only, no frame/serializer |
+| H1880 projector | Whole-light LAN only (official WLAN guide, final batch A, 0x07); tri-zone/effects/BLE still no serializer |
 | H5210 thermo mini | 7.7.10 resource-listed only — no local advertisement/GATT parser |
 | H1250 zones | Local zone/caller route unresolved; dead cloud toggles suppressed; only evidenced zone path is account/AWS frame, out of scope |
 | H5054 leak | 433 MHz RF-only leaf (rtl_433 decodes it); no direct BLE path. Blocked record in `gateway_blocked.py` (`GATEWAY_BLOCKED_RECORDS["H5054"]`): the unblocker is an SDR/rtl_433 ingest design decision, or an H5040 gateway-local capture — no SDR capture was performed in this pass |
@@ -58,5 +58,5 @@ no live acquisition; `unknown` = no exact caller/serializer established.
 | Contact/motion H5023/H5024/H5026 | Gateway leaves (`needBle=false`); exact gateway/RF/local evidence missing |
 | H5081 plug | APK-listed, no BLE package/reference in checked layers; cloud-only listing is not BLE evidence |
 | H7106/H7112/H7149 beyond power | Family models; exact beyond-power functions/identity readers missing |
-| H1250/H601F/H1880 local serializers | No local caller/serializer/transport evidence; cloud support is not local parity |
+| H1250/H601F/H1880 local serializers | H1250/H1880 whole-light LAN only; H601F Matter/cloud; zone/effect local serializers still missing |
 | teh-hippo richer profiles (24 models incl. H6138) | All 24 in APK union; richer features not ported, current basic/explicit rows kept, not claimed |

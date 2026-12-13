@@ -50,10 +50,10 @@ from dataclasses import dataclass
 __all__ = [
     "BlockedRouteRecord",
     "BLOCKED_ROUTE_RECORDS",
-    "PURE_GRAMMAR_SIX",
     "blocked_route_record",
     "SOURCES_CHECKED_BATCH2",
     "SOURCES_CHECKED_BATCHA",
+    "SOURCES_CHECKED_BATCHA_FINAL",
 ]
 
 SOURCES_CHECKED_BATCH2: tuple[str, ...] = (
@@ -86,6 +86,36 @@ SOURCES_CHECKED_BATCHA: tuple[str, ...] = SOURCES_CHECKED_BATCH2 + (
     "batch A: in-tree cloud lane is Developer-API-key only (no "
     "account password by design, config_flow.py); no AWS IoT "
     "account transport exists to wire the H5192/H5194 pull route",
+)
+
+SOURCES_CHECKED_BATCHA_FINAL: tuple[str, ...] = SOURCES_CHECKED_BATCHA + (
+    "final batch A 2026-12-13 public text reads: Brady-Woods "
+    "govee-ble-local PyPI README (latest 1.10.0; R16D0 still only "
+    "the pact-(2,1) BK row grouped with H6076/H8076, walk/tint "
+    "mentioned, no devices.yaml row text) + GitHub read tools: "
+    "Brady-Woods/govee-ble-local get_file_contents "
+    "spec/devices.yaml 404 and code search 0/incomplete (repo not "
+    "readable from here); FCC 2A7VD-H6076AB filing lists R16D0 "
+    "label under H6076AB (identity only, no grammar)",
+    "final batch A: homebridge-govee issue #1425 comments "
+    "(2026-12-11: beta 11.41.1-beta.17 per-probe temp + base "
+    "battery from Bluetooth) + main ad78e97 code search (H5610 "
+    "only in constants/model-snapshot; latest branch = ad78e97, "
+    "no beta branch) -- beta diff/layout still not retrieved",
+    "final batch A: lasswellt/govee-homeassistant @1bc6e2f code "
+    "search: H5196/H5199/H5610 only copied homebridge constants "
+    "(+ H5199 quarantine test), H5210 0 hits; homebridge main "
+    "code search H5210/H1880 0 hits; HA govee_ble supported list "
+    "has no H5210/H5196/H5199/H5610",
+    "final batch A: Govee official WLAN guide "
+    "(app-h5.govee.com/user-manual/wlan-guide, read 2026-12-13) "
+    "lists H1880 Tri-Zone Galaxy Light Projector under LAN API "
+    "Supported Products with generic turn/brightness/colorwc/"
+    "devStatus commands (Kelvin 2000-9000); R16D0/H5610 absent "
+    "from that guide; damient/govee-toolkit "
+    "docs/lan-supported-devices.md @3110d139 (retrieved "
+    "2026-11-30) rows H1880 listed/not-verified; H1880 Matter "
+    "cert CSA263W8MAT54456-24 (separate route)",
 )
 
 PURE_GRAMMAR_SIX: tuple[str, ...] = (
@@ -232,7 +262,12 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "path, not local, and are implemented capability-gated "
             "(cloud_api.SEGMENTED_ZONE_MODELS + GoveeCloudZoneLight, "
             "optimistic state, labelled cloud/Matter in "
-            "cloud_api.CLOUD_ONLY_ROUTE_NOTES; batch B verified)"
+            "cloud_api.CLOUD_ONLY_ROUTE_NOTES; batch B verified); "
+            "final batch B: matter_delegation.py codes the HA "
+            "Matter delegation/labelling decision (setup/existing "
+            "+ cloud zones, never a local entry here) and cloud "
+            "entities carry govee_matter_local_route -- labelling "
+            "only, no Matter transport/commissioning in this tree"
         ),
         missing_caller="any local (LAN/BLE) zone caller for H601F",
         missing_serializer=(
@@ -267,11 +302,14 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "H5192)"
         ),
         missing_caller=(
-            "live caller only: read-packet builders retrieved "
-            "batch A and implemented (meat_probe_protocol."
-            "build_probe_read_frame/build_limits_read_frame/"
-            "build_limits_write_frame, pull_poll_frames); no live "
-            "transport calls them yet"
+            "live account caller only: read-packet builders "
+            "retrieved batch A and implemented "
+            "(meat_probe_protocol), and final batch B coded the "
+            "guarded opt-in pull/write route over an injected "
+            "op.command sender (meat_probe_transport."
+            "GuardedMeatProbeRoute, fake-transport tested, "
+            "default-off); no production caller supplies a real "
+            "account transport yet"
         ),
         missing_serializer=(
             "none for the grammar: signed int16 big-endian, "
@@ -280,7 +318,11 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         ),
         missing_session=(
             "an AWS IoT account transport in this tree (ptReal "
-            "here is LAN-only)"
+            "here is LAN-only): endpoint, publish/subscribe "
+            "topics, login/token flow, payload addressing beyond "
+            "op.command, and session parameters are evidenced "
+            "nowhere checked -- see meat_probe_transport."
+            "MISSING_AWS_IOT_ARTIFACTS; none is invented"
         ),
         missing_capture=(
             "already captured upstream (lasswellt #174 fixtures); "
@@ -292,7 +334,12 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "since this tree's cloud lane is Developer-API-key only "
             "with no account password by design; the protocol, "
             "pull planner and state tracker are implemented and "
-            "exact-frame tested in meat_probe_protocol.py (batch A)"
+            "exact-frame tested in meat_probe_protocol.py (batch A) "
+            "and the guarded injected-transport route in "
+            "meat_probe_transport.py (final batch B) -- what "
+            "remains is exactly the traced endpoint/topic/login/"
+            "addressing artifacts plus the credential scope "
+            "decision, not more protocol code"
         ),
         sources_checked=SOURCES_CHECKED_BATCHA,
     ),
@@ -337,7 +384,7 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "per-SKU register map or a Developer-API "
             "capability/state dump"
         ),
-        sources_checked=SOURCES_CHECKED_BATCHA,
+        sources_checked=SOURCES_CHECKED_BATCHA_FINAL,
     ),
     "H5199": BlockedRouteRecord(
         model="H5199",
@@ -352,7 +399,7 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         missing_session="as H5196 (transport unproven per SKU)",
         missing_capture="as H5196, on an H5199",
         next_unblocker="as H5196, on an H5199",
-        sources_checked=SOURCES_CHECKED_BATCHA,
+        sources_checked=SOURCES_CHECKED_BATCHA_FINAL,
     ),
     "H5610": BlockedRouteRecord(
         model="H5610",
@@ -385,30 +432,36 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "that commit diff or that capture; no parser is "
             "invented from sibling meat-probe layouts"
         ),
-        sources_checked=SOURCES_CHECKED_BATCHA,
+        sources_checked=SOURCES_CHECKED_BATCHA_FINAL,
     ),
     # --- routes ---------------------------------------------------------
     "R16D0": BlockedRouteRecord(
         model="R16D0",
         bucket="NO_DEDICATED_LOCAL_REGISTRY",
         evidenced=(
-            "Brady-Woods govee-ble-local 1.8.0 PyPI README lead "
-            "only: pact-gated BK-firmware row grouped with "
-            "H6076/H8076, admitted by default at pact (2,1); APK "
-            "asset listing in 7.6.21/7.7.10; batch B re-searched "
-            "all local evidence: no spec/devices.yaml anywhere "
-            "under govee-review, uncle/coverage rows asset-only, "
-            "hippo no match -- row/layout still unread"
+            "Brady-Woods govee-ble-local PyPI README lead only "
+            "(1.8.0, re-read latest 1.10.0 final batch A): "
+            "pact-gated BK-firmware row grouped with "
+            "H6076/H8076, admitted by default at pact (2,1), "
+            "segment walk/Kelvin-tint behaviour mentioned for "
+            "the group; APK asset listing in 7.6.21/7.7.10; "
+            "FCC 2A7VD-H6076AB filing lists an R16D0 label "
+            "(Smart Floor Lamp Original Midnight) under the "
+            "H6076AB filing -- identity only; absent from "
+            "Govee's official WLAN guide; row/layout still "
+            "unread (final batch A: GitHub get_file_contents "
+            "spec/devices.yaml 404, code search 0/incomplete)"
         ),
         missing_caller=(
             "the spec/devices.yaml row at a pinned commit "
-            "(grammar/support tier) -- not available in local "
-            "inputs or the uncle set, and third-party code was "
-            "not extracted/run to get it"
+            "(grammar/support tier/capabilities/segments/"
+            "Kelvin) -- repo not readable from here and "
+            "third-party code was not extracted/run to get it"
         ),
         missing_serializer=(
             "which grammar the row assigns R16D0; grouping with "
-            "H6076 is not proof this tree's H6076 profile applies"
+            "H6076 is not proof this tree's H6076 profile "
+            "(scenes/music/effects) applies"
         ),
         missing_session="BLE session/identity evidence for R16D0",
         missing_capture="R16D0 advertisement + BLE session capture",
@@ -416,6 +469,7 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "pinned-commit text read of the devices.yaml row, or "
             "that capture; no alias to H6076 is registered"
         ),
+        sources_checked=SOURCES_CHECKED_BATCHA_FINAL,
     ),
     "H5210": BlockedRouteRecord(
         model="H5210",
@@ -439,34 +493,44 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "hardware/firmware versions"
         ),
         next_unblocker="that capture",
-        sources_checked=SOURCES_CHECKED_BATCHA,
+        sources_checked=SOURCES_CHECKED_BATCHA_FINAL,
     ),
     "H1880": BlockedRouteRecord(
         model="H1880",
-        bucket="NO_DEDICATED_LOCAL_REGISTRY",
+        bucket="LAN_DECLARATION_ONLY",
         evidenced=(
-            "Galaxy Light Projector, APK asset listing only "
-            "(7.6.21/7.7.10 categories/localSkuComponentConfigs/"
-            "sku_ic); no row anywhere checked (homebridge wiki, HA "
-            "govee_light_local, Brady-Woods curated SKUs, hippo "
-            "const.py, LAN table @18aa5338 all absent); batch B "
-            "re-searched all local evidence (uncle 5b22814 queue/"
-            "coverage rows = asset-only, coverage-details JSON "
-            "lan_dependency_features null, hippo tree no match, "
-            "in-tree registries refusal-only): still no caller"
+            "Tri-Zone Galaxy Light Projector; APK asset listing "
+            "(7.6.21/7.7.10) and, final batch A, Govee's "
+            "official WLAN guide lists H1880 under LAN API "
+            "Supported Products with generic turn/brightness/"
+            "colorwc/devStatus commands (Kelvin 2000-9000) -- "
+            "whole-light LAN implemented "
+            "(lan_capabilities.WHOLE_LIGHT_ONLY_LAN_RECORDS "
+            "0x07, no scenes/segments); Matter cert "
+            "CSA263W8MAT54456-24 is a separate route; batch B "
+            "local searches found no BLE/projector serializer"
         ),
-        missing_caller="any exact local whole-device caller",
+        missing_caller="local tri-zone/projector-effect caller",
         missing_serializer=(
-            "whole-device serializer (power/brightness/colour/"
-            "projector effects); a generic catalogue row is not "
-            "projector support"
+            "tri-zone and projector-effect serializer; the "
+            "official LAN guide documents no zone/effect "
+            "commands, so none are invented"
         ),
-        missing_session="which local transport (BLE/LAN) it answers",
+        missing_session=(
+            "BLE session evidence (LAN whole-light session is "
+            "the generic guide route, firmware acceptance "
+            "unverified -- users report back)"
+        ),
         missing_capture=(
             "advertisement identity + app BLE/LAN session capture "
-            "exercising projector controls"
+            "exercising projector zone/effect controls"
         ),
-        next_unblocker="that capture or an exact APK caller trace",
+        next_unblocker=(
+            "whole-light LAN shipped final batch A; zones/"
+            "effects need that capture or an exact APK caller "
+            "trace"
+        ),
+        sources_checked=SOURCES_CHECKED_BATCHA_FINAL,
     ),
     "H5081": BlockedRouteRecord(
         model="H5081",
@@ -479,7 +543,12 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "generic Developer-API path serves it capability-gated "
             "(switch only when a writable powerSwitch is reported, "
             "labelled cloud-only via "
-            "cloud_api.CLOUD_ONLY_ROUTE_NOTES, no local claim)"
+            "cloud_api.CLOUD_ONLY_ROUTE_NOTES, no local claim); "
+            "final batch B re-checked tree + coverage inputs + "
+            "uncle 5b22814 CSVs: still no LAN/BLE/Matter "
+            "evidence (matter_delegation.NOT_MATTER_MODELS "
+            "records it explicitly so Matter guidance is never "
+            "offered for it)"
         ),
         missing_caller="no local caller exists in evidence",
         missing_serializer="no LAN/BLE serializer exists in evidence",

@@ -326,11 +326,14 @@ REFUSALS: dict[str, str] = {
         "resolve the local gap"
     ),
     "H1880": (
-        "galaxy projector: no row anywhere checked 2026-12-13 -- "
-        "homebridge wiki: absent; HA govee_light_local list: "
-        "absent; Brady-Woods curated SKUs: absent; hippo const.py: "
-        "absent; LAN table @18aa5338: absent; no dedicated local "
-        "whole-device serializer/caller"
+        "galaxy projector: no BLE/projector-grammar row anywhere "
+        "checked 2026-12-13 -- homebridge wiki: absent; HA "
+        "govee_light_local list: absent; Brady-Woods curated "
+        "SKUs: absent; hippo const.py: absent; LAN table "
+        "@18aa5338: absent; final batch A: Govee official WLAN "
+        "guide lists H1880 for generic whole-light LAN "
+        "(implemented in lan_capabilities, 0x07) -- that is not "
+        "a BLE grammar, tri-zone or projector-effect serializer"
     ),
     "H5192": (
         "meat thermometer: no local BLE route -- pull device over "

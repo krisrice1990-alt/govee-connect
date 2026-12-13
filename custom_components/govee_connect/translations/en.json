@@ -205,7 +205,7 @@
       },
       "matter": {
         "title": "Matter devices",
-        "description": "{matter_state} Basic control of Matter models belongs in Home Assistant's Matter integration, so no duplicate Govee Connect entry is created for it. Govee-specific extras stay available through a local Bluetooth or LAN entry where the device supports them."
+        "description": "{matter_state} Basic control of Matter models belongs in Home Assistant's Matter integration, so no duplicate Govee Connect entry is created for it. Govee-specific extras stay available through a local Bluetooth or LAN entry, or evidenced cloud capabilities (for example H601F cloud zones; its local route is Matter only), where the device supports them."
       }
     },
     "error": {
