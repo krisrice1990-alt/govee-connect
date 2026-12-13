@@ -150,7 +150,7 @@ class ManifestMatcherTests(unittest.TestCase):
 class ServiceStringsTests(unittest.TestCase):
     def _services_yaml(self):
         text = (PKG / "services.yaml").read_text()
-        return text, re.findall(r"^([a-z_]+):$", text, re.M)
+        return text, re.findall(r"^([a-z0-9_]+):$", text, re.M)
 
     def test_every_service_has_strings_and_light_domain(self):
         text, services = self._services_yaml()

@@ -58,9 +58,9 @@ class ExactFixtureTests(unittest.TestCase):
         ])
 
     def test_ble_light_profile_arithmetic(self):
-        # 439 profiles in const.py: 39 explicit rows + 396 generic + 2
+        # 440 profiles in const.py: 40 explicit rows (incl. H619Z) + 396 generic + 2
         # specials + 2 ceiling (H1232/H1252, 2026-12-13).
-        self.assertEqual(39 + 396 + 1 + 1 + 2, 439)
+        self.assertEqual(40 + 396 + 1 + 1 + 2, 440)
         self.assertEqual(64 + 332, 396)  # portable + Homebridge-default
 
     def test_verdict_counts(self):

@@ -8,7 +8,7 @@ Pins the evidenced fixes only:
   CT is not claimed.
 - H5107: humidity-calibration flag is bit2 (0x04), long-life
   bit1 (0x02), gateway warning = not bit3 (0x08).
-- Generic lights: 396 catalogue-derived (64+332), 439 total;
+- Generic lights: 396 catalogue-derived (64+332), 440 total (incl. H619Z explicit);
   sibling rows H5161/H618C/H617F source-derived; H6138 basic-only
   with richer evidence recorded not ported; H1232/H1252 explicit
   experimental ceiling profiles (2026-12-13).
@@ -68,15 +68,14 @@ CONST_TEXT = (PKG / "const.py").read_text()
 
 
 class H5089Tests(unittest.TestCase):
-    def test_total_switch_refuses_untraced_cmd02(self):
-        with self.assertRaises(ValueError) as ctx:
-            plug.build_total_switch_write_frame("H5089", True)
-        self.assertIn("not traced", str(ctx.exception))
-        self.assertIn("33 02", str(ctx.exception))
+    def test_total_switch_traced_cmd02(self):
+        # Payload traced 2026-12-13: Controller4TotalSwitch q()=[on].
+        frame = plug.build_total_switch_write_frame("H5089", True)
+        self.assertEqual(frame[:3].hex(), "330201")
 
-    def test_night_light_still_refuses(self):
-        with self.assertRaises(ValueError):
-            plug.build_night_light_write_frame("H5089", True)
+    def test_night_light_traced_cmd1b(self):
+        frame = plug.build_night_light_write_frame("H5089", True)
+        self.assertEqual(frame[:5].hex(), "331b010101")
 
     def test_per_outlet_mask_frames_still_build(self):
         frame = plug.build_switch_write_frame("H5089", True, outlet=0)
@@ -177,7 +176,7 @@ class H5107Tests(unittest.TestCase):
 
 
 class GenericLightTests(unittest.TestCase):
-    def test_recount_396_generic_439_total(self):
+    def test_recount_396_generic_440_total(self):
         legacy = _tuple_strings(CONST["_LEGACY_GENERIC_RGB_MODELS"])
         homebridge = _tuple_strings(
             CONST["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"])
@@ -187,10 +186,10 @@ class GenericLightTests(unittest.TestCase):
         self.assertEqual(len(generic), 396)
         explicit = [k.value for k in CONST["MODEL_PROFILES"].keys
                     if isinstance(k, ast.Constant)]
-        self.assertEqual(len(explicit), 39)
+        self.assertEqual(len(explicit), 40)  # incl. H619Z
         self.assertFalse(set(explicit) & generic)
         # + H3001 + H615B specials + H1232/H1252 ceiling profiles.
-        self.assertEqual(len(explicit) + len(generic) + 2 + 2, 439)
+        self.assertEqual(len(explicit) + len(generic) + 2 + 2, 440)
         self.assertIn("H6138", generic)
         for model in ("H1232", "H1252"):
             self.assertNotIn(model, generic)

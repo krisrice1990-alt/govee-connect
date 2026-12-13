@@ -83,3 +83,26 @@ every firmware/model; long-running recovery. Expanding the
 real-HA harness to those needs a disposable HA with a fake
 cloud endpoint and BLE fixture — documented here rather than
 claimed from offline tests.
+
+## Lifecycle matrix expansion (2026-12-13, not yet run in real HA)
+
+`tools/real_ha_lifecycle.py` extends the proven LAN sequence with
+assertive rows L1-L4 (legacy migration/options/reload/unload/remove;
+fingerprint capture into a manual LAN entry through the production
+coordinator bind with a fake device object, wrong-device refusal;
+options cancel/invalid value leaving stored options unchanged; a
+second current-version LAN entry coexisting) and probe rows P1-P2
+(cloud entry with a fake key and BLE entry with no advertisement,
+state recorded, no entities asserted for cloud). The authoring
+environment had no HA core and no Docker, so **only L1's sequence is
+previously proven**; L2-L4/P1-P2 markers must be recorded from a
+disposable-container run (command in the script header) before any
+of them is claimed. Offline fake-transport coverage of the same
+matrix (migration variants, setup-failure cleanup for every branch,
+remove branches, link/unlink merge refusal) is in
+`tests/test_lifecycle_matrix.py` — that is not real-HA proof.
+
+Still not covered in real HA: cloud/local link-unlink through the
+flow manager with a loaded cloud coordinator (needs a fake cloud
+endpoint), BLE pairing/proxy behaviour, unload refusal, and
+command-path zero-write observation under Local only.

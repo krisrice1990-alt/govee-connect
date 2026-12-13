@@ -125,7 +125,7 @@ class StripSessionTests(unittest.TestCase):
 class RefusalGuardTests(unittest.TestCase):
     def test_refused_candidates_raise_with_reason(self):
         for key in (
-            "H5081", "H5089_NIGHT_LIGHT", "H5129_MOTION", "POOL_GATT_CALLER",
+            "H5081", "H5089_NIGHT_LIGHT_COLOUR", "H5129_MOTION", "POOL_GATT_CALLER",
             "H5054", "H5058", "H5059", "H5830", "H1250", "H601F",
             "H5192", "H5210", "H5901",
         ):

@@ -165,7 +165,21 @@ class BoundaryRegistryTests(unittest.TestCase):
             ("H5310", "pool"),
             ("H5127", "presence_extras"),
             ("H5129", "motion"),
-            ("H5089", "night_light"),
+            ("H5089", "night_light_colour"),
+            # Sensor/gateway gaps (2026-12-13): no live local path.
+            ("H5054", "water_leak"), ("H5058", "water_leak"),
+            ("H5059", "water_leak"), ("H5830", "water_leak"),
+            ("H5040", "gateway"), ("H5041", "gateway"),
+            ("H5042", "gateway"), ("H5043", "gateway"),
+            ("H5044", "gateway"), ("R5044", "gateway"),
+            ("H5151", "gateway"),
+            ("H5192", "meat_probe"), ("H5194", "meat_probe"),
+            ("H5196", "meat_probe"), ("H5199", "meat_probe"),
+            ("H5610", "meat_probe"),
+            ("H5023", "contact_motion"), ("H5024", "contact_motion"),
+            ("H5026", "contact_motion"), ("B5023", "contact_motion"),
+            ("H5210", "climate"),
+
         }
         self.assertEqual(set(family.SOURCE_ONLY_BOUNDARIES), expected)
         for model, feature in expected:

@@ -1,6 +1,6 @@
 # Govee Connect support matrix
 
-Version 0.6.5 beta. **One model is hardware-verified by this
+Version 0.6.6 beta. **One model is hardware-verified by this
 project: H613E (RGB + 5000 K). Nothing else in this matrix is
 claimed hardware-proven.** "Listed" means the model or category appears in
 upstream catalogues, the Govee app, or protocol research. A row only
@@ -75,7 +75,8 @@ account password — only an optional Developer API key.
 | Fans, heaters, purifiers, humidifiers, dehumidifiers | Bluetooth power wired; mode/gear/temperature/humidity/timer/lock layouts implemented in shared family protocol for 54/57 appliance models (mode-control entities wired 0.3.1, gated variants refuse rather than guess); H7106/H7112/H7149 insufficient beyond power | Capability-based control where reported | Source-derived, not proven here |
 | Kettles, ice makers, diffusers | Bluetooth power/temperature on some listed models | Capability-based where reported; ice-maker capability dump still needed | Listed, not proven here |
 | Thermometers/hygrometers (Wi-Fi/gateway), pool thermometer | Bluetooth models listed | Where reported by the API | Listed, not proven here |
-| Water-leak detectors and hubs | **Unsupported locally** — cloud/gateway-only in APK evidence (H5054/H5058/H5059/H5830), no local layout | Leak alerts are **not** in the Developer API — not promised | Unproven; do not rely on it |
+| Water-leak detectors and hubs | **Unsupported locally** — H5054 is 433 MHz RF-only (rtl_433 decodes it; needs SDR hardware this integration does not drive), H5058/H5059/H5830 are gateway sub-devices with no BLE advertisement parser; gateways H5040/H5041/H5042/H5043/H5044/R5044/H5151 have no entry/discovery/coordinator here (gateway-BLE read frames for bound H5107/H5109/H5310 sub-devices are evidenced, but sno enumeration, advertised identity and steady-state safety are not — see `SOURCE_ONLY_BOUNDARIES` in `sensor_family_protocol.py`, which registers every gap model with its exact blocker and the capture that would settle it). Discovery refuses these models explicitly rather than claiming them under a catalogue profile | Leak alerts are **not** in the Developer API — not promised; the `bodyAppearedEvent` capability listed for leak SKUs is a dead stub and creates no entity here | Unproven; do not rely on it |
+| Meat probes H5192/H5194/H5196/H5199/H5610, contact/motion H5023/H5024/H5026/B5023, thermo mini H5210 | **Unsupported locally** — no BLE advertisement layout in APK/community evidence (H5023/H5024 are `needBle=false` H5040-gateway leaves; B5023 is 433 MHz rtl_433; H5192/H5194 decoding elsewhere is account-MQTT, which this integration does not use) | Wi-Fi meat models only if the Developer API reports known capabilities (no dump in evidence) | Unproven |
 | Sprinkler/water timer (e.g. H5901) | No local path proven | Capability unknown; needs a real account dump | Unproven |
 | Cameras | No proven Govee security/IP camera found (TV colour cameras are not cameras) | None found | Unsupported until a model/path exists |
 | Matter models | Setup offers a Matter route pointing to Home Assistant's Matter integration (no duplicate entry); if the same plug is already in HA via Matter, basic entities are suppressed and only extras are added; Govee extras via Bluetooth/LAN where available. LAN basic-entity suppression and reliable same-device Matter detection are not implemented and are labelled as such in code | Extras where reported | Listed; Matter support varies by hardware revision, not just model |
@@ -131,14 +132,14 @@ the fallback element loads. Neither is hardware-proven.
 `iot_class` stays `local_polling`: local is the primary transport and
 cloud is optional/second, labelled per device above.
 
-## Support labels (0.6.5)
+## Support labels (0.6.6)
 
 Coverage counts: 578 known model tokens (577 SKUs; B5178 is an
-advertisement alias of H5178); 152 evidenced-wired live models;
-396 catalogue-derived basic light profiles; 29 evidenced models
+advertisement alias of H5178); 153 evidenced-wired live models;
+396 catalogue-derived basic light profiles; 28 evidenced models
 with no live local path; 1 hardware-verified model (H613E).
 
-- 396 generic BLE light profiles (439 total) are **catalogue-derived
+- 396 generic BLE light profiles (440 total) are **catalogue-derived
   basic** profiles, not "supported": power/brightness/static colour
   only, no per-model protocol proof.
 - H5161, H618C and H617F are source-derived (sibling evidence), not
@@ -154,3 +155,26 @@ with no live local path; 1 hardware-verified model (H613E).
 - H5089 all-outlets uses per-outlet mask writes; the cmd 0x02 total
   switch payload is untraced in the 7.6.21 reference and is refused,
   not guessed. Night light likewise unavailable.
+- H619Z is an explicit experimental profile (Mezzle 0x15 whole-strip
+  colour/white, percent brightness; no scenes/segments/status
+  claimed, hardware-unproven here).
+- H6022 LAN matrix scenes and LAN music presets are wired over LAN
+  ptReal, gated to H6022 only (dvdavd captures/builders); LAN music
+  for every other model and the LAN razer/raw DreamView channel
+  remain insufficient-evidence (no per-model acceptance/layout in
+  evidence) and are not exposed.
+- H601F main/background zone lights are wired through the cloud
+  segmented capabilities when the device reports both (optimistic
+  state; no segmented readback). H1250 zones are not offered: its
+  cloud main/background toggles never reach the device, its main
+  panel (segment 16) is outside its cloud segmented range, and it
+  ignores LAN ptReal; the only evidenced zone path is the
+  account/AWS frame, out of scope. Its dead toggle switches are
+  suppressed rather than offered.
+- H1880 (projector) is unsupported: research/Matter claim only, no
+  catalogue/APK/frame evidence in tree.
+- teh-hippo richer-profile parity (24 models incl. H6138) is not
+  ported: upstream profiles need grammars/fields/catalogues this
+  tree lacks (e.g. H6138 = H6181 command/effect + H6139 status,
+  pact-dependent); those models keep their current rows and richer
+  features are not claimed.

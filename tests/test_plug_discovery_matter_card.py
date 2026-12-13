@@ -122,28 +122,27 @@ class H5089EntityTests(unittest.TestCase):
     def test_h5089_entity_keys(self):
         self.assertEqual(
             plug.plug_entity_keys("H5089"),
-            ("outlet_0", "outlet_1", "total", "night_light"),
+            ("outlet_0", "outlet_1", "total", "night_light", "child_lock"),
         )
         self.assertEqual(plug.plug_entity_keys("H5080"), ("outlet_0",))
         self.assertEqual(plug.plug_entity_keys("H5082"), ("outlet_0", "outlet_1"))
         self.assertEqual(plug.plug_entity_keys("H5085"), ("outlet_0",))
 
-    def test_total_switch_refuses_untraced_cmd02(self):
-        # 7.6.21 does not trace H5089 cmd 0x02; never substitute mask-all
-        # or invent 33 02 <0|1>. All-outlets uses per-outlet cmd 0x01.
-        with self.assertRaisesRegex(ValueError, "not traced"):
-            plug.build_total_switch_write_frame("H5089", True)
+    def test_total_switch_traced_cmd02(self):
+        # Traced 2026-12-13 from targeted smali q()=[on].
+        frame = plug.build_total_switch_write_frame("H5089", True)
+        self.assertEqual((frame[0], frame[1], frame[2]), (0x33, 0x02, 0x01))
         frame = plug.build_switch_write_frame("H5089", False, outlet=None)
         self.assertEqual((frame[0], frame[1], frame[2]), (0x33, 0x01, 0xF0))
         with self.assertRaises(ValueError):
             plug.build_total_switch_write_frame("H5080", True)
 
-    def test_night_light_frame_is_refused_not_invented(self):
+    def test_night_light_frame_traced(self):
         cap = plug.capability_for("H5089")
-        self.assertEqual(cap.night_light_cmd, 0x00)
+        self.assertEqual(cap.night_light_cmd, 0x1B)  # b0()=27, not 0x00
         self.assertEqual(cap.total_switch_cmd, 0x02)
-        with self.assertRaisesRegex(ValueError, "not traced"):
-            plug.build_night_light_write_frame("H5089", True)
+        frame = plug.build_night_light_write_frame("H5089", True)
+        self.assertEqual(frame[:5].hex(), "331b010101")
         with self.assertRaises(ValueError):
             plug.build_night_light_write_frame("H5080", True)
 
@@ -154,8 +153,8 @@ class H5089EntityTests(unittest.TestCase):
         self.assertIn("class GoveePlugNightLightSwitch", switch)
         self.assertIn("_plug_night_light", switch)
         self.assertIn("_plug_total", switch)
-        # Night light is honestly unavailable / disabled by default.
-        self.assertIn("_attr_entity_registry_enabled_default = False", switch)
+        self.assertIn("async_set_plug_night_light", switch)
+        self.assertIn("class GoveePlugChildLockSwitch", switch)
 
 
 class MatterRoutingTests(unittest.TestCase):
@@ -177,11 +176,16 @@ class MatterRoutingTests(unittest.TestCase):
         )
 
     def test_matter_duplicate_basic_only_plug_creates_no_entry(self):
-        for sku in ("H5080", "H5082", "H5083", "H5085", "H5089"):
+        for sku in ("H5080", "H5082", "H5083", "H5085"):
             decision = plug.matter_routing_decision(sku, matter_same_device=True)
             self.assertEqual(decision.route, "matter_existing")
             self.assertFalse(decision.create_entry)
             self.assertTrue(decision.suppress_basic_switch)
+        # H5089 night light/child lock are working extras now.
+        decision = plug.matter_routing_decision("H5089", matter_same_device=True)
+        self.assertEqual(decision.route, "matter_existing_plus_extras")
+        self.assertTrue(decision.create_entry)
+        self.assertTrue(decision.suppress_basic_switch)
 
     def test_matter_duplicate_h5086_keeps_extras_suppresses_basic(self):
         decision = plug.matter_routing_decision("H5086", matter_same_device=True)

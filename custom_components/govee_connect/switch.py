@@ -13,7 +13,7 @@ from . import GoveeBLEConfigEntry
 from .appliance_coordinator import GoveeApplianceCoordinator
 from .appliance_entity import GoveeApplianceEntity
 from .const import CONF_SUPPRESS_BASIC_SWITCH, ICE_MAKER_MODELS, PLUG_MODELS
-from .plug_protocol import build_night_light_write_frame, capability_for, plug_entity_keys
+from .plug_protocol import capability_for, plug_entity_keys
 from .const import DOMAIN
 from .entity import GoveeBLEEntity
 from .routing import (
@@ -489,6 +489,8 @@ async def async_setup_entry(
                         entities.append(GoveePlugTotalSwitch(coordinator))
                 elif key == "night_light":
                     entities.append(GoveePlugNightLightSwitch(coordinator))
+                elif key == "child_lock":
+                    entities.append(GoveePlugChildLockSwitch(coordinator))
             async_add_entities(entities)
         else:
             from .appliance_control_entities import appliance_switch_entities
@@ -719,15 +721,12 @@ class GoveePlugSwitch(_ProjectedPowerMixin, GoveeApplianceEntity, SwitchEntity):
 
 
 class GoveePlugTotalSwitch(_ProjectedPowerMixin, GoveeApplianceEntity, SwitchEntity):
-    """All outlets of a multi-outlet plug (H5089; also H5082-capable).
+    """All outlets of a multi-outlet plug.
 
-    Uses only evidenced frames: per-outlet mask writes on cmd 0x01 via
-    the coordinator.  The H5089 Controller4TotalSwitch cmd 0x02
-    payload is untraced (no such class/serializer in the 7.6.21
-    reference; a claimed 33 02 <0|1> frame is not evidenced) and
-    is never sent; plug_protocol.build_total_switch_write_frame
-    refuses H5089 rather than substituting the mask-all byte.
-    State is derived: on only when every outlet is on.
+    H5089 uses its evidenced Controller4TotalSwitch frame
+    ``33 02 <0|1>`` (payload traced 2026-12-13 from targeted
+    smali q()); other multi-outlet plugs use per-outlet mask
+    writes.  State is derived: on only when every outlet is on.
     """
 
     _attr_name = "All outlets"
@@ -792,6 +791,9 @@ class GoveePlugTotalSwitch(_ProjectedPowerMixin, GoveeApplianceEntity, SwitchEnt
         return derived_expectation
 
     async def _set_all_local(self, enabled: bool) -> None:
+        if capability_for(self.coordinator.model).total_switch_cmd is not None:
+            await self.coordinator.async_set_plug_total(enabled)
+            return
         for outlet in range(self._outlets):
             await self.coordinator.async_set_power(enabled, outlet)
 
@@ -816,17 +818,15 @@ class GoveePlugTotalSwitch(_ProjectedPowerMixin, GoveeApplianceEntity, SwitchEnt
 
 
 class GoveePlugNightLightSwitch(GoveeApplianceEntity, SwitchEntity):
-    """H5089 night light: present but unavailable, honestly.
+    """H5089 night light: ``33 1B 01 01 <0|1>``, read ``AA 1B 01``.
 
-    Controller4NlSwitch evidences cmd 0x00 only; its payload layout was
-    not traced, so no frame is ever sent for this entity
-    (plug_protocol.build_night_light_write_frame refuses).  It is
-    disabled by default and unavailable if enabled, until a payload
-    layout is traced from APK evidence or a hardware capture.
+    Payload traced 2026-12-13 from Controller4NlSwitch smali
+    (cmd b0()=0x1B, correcting the earlier 0x00 inventory value).
+    State comes from the read reply / Notify4NightLight body
+    [1, on, value]; unknown until a reply arrives.
     """
 
     _attr_name = "Night light"
-    _attr_entity_registry_enabled_default = False
 
     def __init__(self, coordinator: GoveeApplianceCoordinator) -> None:
         super().__init__(coordinator)
@@ -836,26 +836,42 @@ class GoveePlugNightLightSwitch(GoveeApplianceEntity, SwitchEntity):
         self._attr_device_info = coordinator.device_info
 
     @property
-    def available(self) -> bool:
-        return False
+    def is_on(self) -> bool | None:
+        state = (self.coordinator.data or {}).get("plug_night_light")
+        return state.on if state is not None else None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_plug_night_light(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_plug_night_light(False)
+
+
+class GoveePlugChildLockSwitch(GoveeApplianceEntity, SwitchEntity):
+    """Plug child lock ``33 1F 02 <0|1>`` (H5086/H5089 evidenced).
+
+    H5083 is deliberately excluded: no serializer in evidence.
+    """
+
+    _attr_name = "Child lock"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: GoveeApplianceCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}_plug_child_lock"
+        )
+        self._attr_device_info = coordinator.device_info
 
     @property
     def is_on(self) -> bool | None:
-        return None
+        return (self.coordinator.data or {}).get("plug_child_lock")
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self._refuse(True)
+        await self.coordinator.async_set_plug_child_lock(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._refuse(False)
-
-    async def _refuse(self, on: bool) -> None:
-        try:
-            build_night_light_write_frame(self.coordinator.model, on)
-        except ValueError as error:
-            raise HomeAssistantError(str(error)) from error
-
-
+        await self.coordinator.async_set_plug_child_lock(False)
 
 
 class GoveeH60B0SubLightSwitch(_ProjectedInstanceMixin, GoveeBLEEntity, SwitchEntity):

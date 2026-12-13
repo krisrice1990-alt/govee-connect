@@ -114,6 +114,16 @@ _mod("homeassistant.components.select",
 _mod("homeassistant.components.switch",
      SwitchEntity=type("SwitchEntity", (), {}))
 
+class _BinarySensorDeviceClass(enum.StrEnum):
+    RUNNING = "running"
+    CONNECTIVITY = "connectivity"
+    PROBLEM = "problem"
+
+
+_mod("homeassistant.components.binary_sensor",
+     BinarySensorEntity=type("BinarySensorEntity", (), {}),
+     BinarySensorDeviceClass=_BinarySensorDeviceClass)
+
 
 class _SensorDeviceClass(enum.StrEnum):
     ENUM = "enum"
@@ -240,28 +250,39 @@ class CreationTests(unittest.TestCase):
             "H7129": (["gear", "auto", "sleep", "turbo"], ["Gear"], [], []),
             "H7130": (None, ["Gear", "Constant Temperature Target",
                              "Timer Hour", "Timer Minute"],
-                      ["Child Lock", "Constant Temperature", "Timer"], []),
+                      ["Child Lock", "Constant Temperature", "Timer",
+                       "Rotate", "Do Not Disturb"], []),
             "H7132": (["gear", "fan"],
                       ["Gear", "Constant Temperature Target"],
                       ["Constant Temperature"], []),
             "H7133": (["gear", "fan", "sleep"],
-                      ["Gear", "Timer Hour", "Timer Minute"], ["Timer"],
+                      ["Gear", "Timer Hour", "Timer Minute"],
+                      ["Timer", "Swing Leaf"],
                       ["Constant Temperature Target"]),
             "H7135": (["gear", "fan", "sleep"],
                       ["Gear", "Constant Temperature Target",
                        "Timer Hour", "Timer Minute"],
                       ["Constant Temperature", "Timer"], []),
-            "H7140": (["gear"], ["Gear"], [], []),
+            "H7140": (["gear"],
+                      ["Gear", "Low Gear Position", "High Gear Position"],
+                      [], []),
             "H7141": (["gear", "auto"], ["Gear", "Target Humidity"], [], []),
             "H7143": (["gear"], ["Gear"], [], []),
             "H7149": (None, ["Gear"], [], []),
             "H7150": (["gear", "auto", "dry_clothes"],
                       ["Gear", "Target Humidity"], ["Child Lock"], []),
             "H7151": (["gear", "dry_clothes"],
-                      ["Gear", "Timer Hour", "Timer Minute"], ["Timer"], []),
+                      ["Gear", "Timer Hour", "Timer Minute"], ["Timer"],
+                      ["Auto Stop", "Dry Time"]),
             "H7160": (["gear", "auto"], ["Gear", "Target Humidity"], [], []),
-            "H7161": (["atmosphere"], [], [], []),
-            "H7170": (None, ["Delay Minutes", "Keep Warm Minutes"],
+            "H7161": (["atmosphere"],
+                      ["Custom Fog Level", "Custom Fog Minutes",
+                       "Custom Lighting Minutes", "Custom Voice Minutes",
+                       "Custom Voice Volume"],
+                      ["Custom Lighting", "Custom Voice"], []),
+            "H7170": (None, ["Delay Minutes", "Keep Warm Minutes",
+                             "DIY 1 Temperature", "DIY 2 Temperature",
+                             "DIY 3 Temperature", "DIY 4 Temperature"],
                       ["Delay Start", "Keep Warm"], ["Equipment Status"]),
             "H7171": (None, ["Delay Minutes", "Keep Warm Minutes"],
                       ["Delay Start", "Keep Warm"], ["Equipment Status"]),
@@ -281,7 +302,9 @@ class CreationTests(unittest.TestCase):
             "H5086": (None, [], [], []),   # plug: existing entities only
         }
         # H7140/H7143: gear-only select is suppressed, so no select entity.
-        expected["H7140"] = (None, ["Gear"], [], [])
+        expected["H7140"] = (None,
+                             ["Gear", "Low Gear Position",
+                              "High Gear Position"], [], [])
         expected["H7143"] = (None, ["Gear"], [], [])
         for model, (options, numbers, switches, sensors) in expected.items():
             coordinator, _ = make(model)
@@ -289,7 +312,9 @@ class CreationTests(unittest.TestCase):
             if options is None:
                 self.assertEqual(groups["select"], [], model)
             else:
-                self.assertEqual(len(groups["select"]), 1, model)
+                # H7133 also gets swing speed/wind-area selects.
+                self.assertEqual(len(groups["select"]),
+                                 3 if model == "H7133" else 1, model)
                 self.assertEqual(groups["select"][0]._attr_options,
                                  options, model)
             self.assertEqual([e._attr_name for e in groups["number"]],

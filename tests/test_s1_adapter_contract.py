@@ -154,6 +154,16 @@ _mod(
     "homeassistant.components.switch",
     SwitchEntity=type("SwitchEntity", (), {}),
 )
+
+class _BinarySensorDeviceClass(enum.StrEnum):
+    RUNNING = "running"
+    CONNECTIVITY = "connectivity"
+    PROBLEM = "problem"
+
+
+_mod("homeassistant.components.binary_sensor",
+     BinarySensorEntity=type("BinarySensorEntity", (), {}),
+     BinarySensorDeviceClass=_BinarySensorDeviceClass)
 _mod(
     "homeassistant.components.sensor",
     SensorEntity=type("SensorEntity", (), {}),
