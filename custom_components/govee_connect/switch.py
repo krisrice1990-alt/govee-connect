@@ -471,6 +471,18 @@ async def async_setup_entry(
         from .cloud_entities import async_setup_cloud_platform
         async_setup_cloud_platform("switch", hass, entry, async_add_entities)
         return
+    from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
+    if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
+        # H5129 motion-settings light-sensor switch (APK cmd 0x03);
+        # other passive models have no GATT settings entities.
+        if entry.runtime_data.model == "H5129":
+            async_add_entities([GoveeH5129LightSensorSwitch(entry.runtime_data)])
+        return
+    from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
+    if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
+        from .sensor_settings_entities import sensor_setting_switch_entities
+        async_add_entities(sensor_setting_switch_entities(entry.runtime_data))
+        return
     if isinstance(entry.runtime_data, GoveeApplianceCoordinator):
         coordinator = entry.runtime_data
         if coordinator.model in PLUG_MODELS:
@@ -493,6 +505,12 @@ async def async_setup_entry(
                     entities.append(GoveePlugChildLockSwitch(coordinator))
                 elif key == "indicator":
                     entities.append(GoveePlugIndicatorSwitch(coordinator))
+            if coordinator.model == "H5089":
+                from .appliance_control_entities import (
+                    appliance_switch_entities)
+                entities.extend(
+                    e for e in appliance_switch_entities(coordinator)
+                    if e._key in ("night_light_wake", "night_light_sleep"))
             async_add_entities(entities)
         else:
             from .appliance_control_entities import appliance_switch_entities
@@ -1052,3 +1070,46 @@ class GoveeCeilingZoneSwitch(_ProjectedInstanceMixin, GoveeBLEEntity, SwitchEnti
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._set(False)
+
+
+class GoveeH5129LightSensorSwitch(SwitchEntity):
+    """H5129 motion light-sensor switch (APK cmd 0x03, config).
+
+    State comes only from a GATT readback of the traced grammar;
+    unknown until the first successful read.  This is the motion
+    *settings* route -- the disputed climate advertisement stays
+    unverified diagnostic and no motion layout is claimed.
+    """
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_name = "Motion light sensor"
+
+    def __init__(self, coordinator) -> None:
+        self.coordinator = coordinator
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}"
+            "_motion_light_sensor"
+        )
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.coordinator.motion_settings.light_sensor_on
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            self.coordinator.async_add_listener(self.async_write_ha_state)
+        )
+        try:
+            await self.coordinator.async_read_h5129_motion_settings()
+        except Exception:  # noqa: BLE001 - unknown until a read succeeds
+            pass
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self.coordinator.async_set_h5129_light_sensor(True)
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self.coordinator.async_set_h5129_light_sensor(False)
+        self.async_write_ha_state()

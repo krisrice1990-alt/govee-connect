@@ -218,6 +218,32 @@ DEAD_TOGGLE_INSTANCES: dict[str, frozenset[str]] = {
     "H1250": frozenset({"mainLightToggle", "backgroundLightToggle"}),
 }
 
+# SKUs whose evidenced route in this integration is the Developer
+# API only -- no local (LAN/BLE) route is claimed for them, and the
+# generic capability-gated cloud mapping below is the whole support:
+# an entity exists only for a capability the account actually
+# reports for the device (e.g. H5081 gets a switch only when a
+# writable powerSwitch is reported), never from the SKU alone.
+# Batch B, 2026-12-13.
+CLOUD_ONLY_ROUTE_NOTES: dict[str, str] = {
+    # Wi-Fi-only plug (manual: 802.11 b/g/n, no BLE radio);
+    # homebridge wiki LAN red / AWS green / BLE red; legacy
+    # cloud-only per govee2mqtt users.  Local plug row stays
+    # insufficient_evidence (plug_protocol); cloud switch is
+    # capability-gated, labelled Cloud in device info.
+    "H5081": "cloud-only (AWS/Developer API); no local LAN/BLE route",
+    # Matter is the only local route (manual Matter Guide; Hubitat:
+    # no LAN API, just Matter) and belongs to HA's Matter
+    # integration; here the evidenced cloud path is the segmented
+    # zones above (main 6, ring 0-5) plus reported whole-light caps.
+    "H601F": "cloud zones here; local route is Matter (HA Matter integration), no LAN/BLE",
+}
+
+
+def cloud_only_route_note(sku: str) -> str | None:
+    """Honest route label for a cloud-only SKU, or None."""
+    return CLOUD_ONLY_ROUTE_NOTES.get((sku or "").strip().upper())
+
 
 def _pretty(instance: str) -> str:
     out: list[str] = []

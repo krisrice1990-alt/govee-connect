@@ -22,6 +22,7 @@ from .cloud_api import (
     CloudDevice,
     brightness_ha_to_pct,
     brightness_pct_to_ha,
+    cloud_only_route_note,
     entity_specs,
     rgb_int_to_tuple,
     rgb_tuple_to_int,
@@ -121,13 +122,20 @@ class _CloudEntity(CoordinatorEntity[GoveeCloudCoordinator]):
         if device is None:
             return None
         router = self.coordinator.router_for(device)
-        return {
+        attrs: dict[str, Any] = {
             "govee_connection_preference": router.preference.value,
             "govee_active_route": (
                 router.last_decision.route.value if router.last_decision else "cloud"
             ),
             "govee_merged_verified_device": router.merged,
         }
+        # Honest route labelling for evidenced cloud-only SKUs
+        # (H5081 AWS-only plug, H601F Matter-local/cloud-zones):
+        # never presented as a local route.
+        note = cloud_only_route_note(device.sku)
+        if note is not None:
+            attrs["govee_cloud_only_route"] = note
+        return attrs
 
     async def _control(self, capability: Capability, value: Any) -> None:
         device = self.device

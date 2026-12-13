@@ -63,15 +63,18 @@ async def async_setup_entry(
         # actually arrive over the gateway session (H5107 status /
         # H5109-H5310 pool via the family descriptors, H5058/H5059 /
         # H5830 leak via the gateway leak descriptors), one per
-        # sub-device/field, never speculatively.  H5901 and unknown
-        # types publish no reading, so they get no entities.
+        # sub-device/field, never speculatively.  H5901 publishes
+        # only a diagnostic uninterpreted-status entity (sno/type
+        # echo + raw hex; valve state unknown, no valve control
+        # through a gateway -- see h5901_valve.py).  Unknown types
+        # publish no reading and get no entities.
         added: set[str] = set()
 
         def add_gateway_entities() -> None:
             data = coordinator.data
             if data is None:
                 return
-            new: list[GoveeGatewayFamilySensor | GoveeGatewayLeakSensor] = []
+            new: list[GoveeGatewayFamilySensor | GoveeGatewayLeakSensor | GoveeGatewayH5901Sensor] = []
             for leaf_model, state in sorted(data.family_states.items()):
                 for descriptor in family_entity_descriptors(state):
                     if descriptor.platform != "sensor":
@@ -95,6 +98,12 @@ async def async_setup_entry(
                     new.append(
                         GoveeGatewayLeakSensor(coordinator, sno, descriptor)
                     )
+            for sno in sorted(data.h5901_statuses):
+                key = f"h5901:{sno}"
+                if key in added:
+                    continue
+                added.add(key)
+                new.append(GoveeGatewayH5901Sensor(coordinator, sno))
             if new:
                 async_add_entities(new)
 
@@ -702,3 +711,57 @@ class GoveeGatewayLeakSensor(GoveePassiveSensorEntity, SensorEntity):
             self.coordinator.leak_reading(self._sno),
             self.descriptor.value_key,
         )
+
+
+class GoveeGatewayH5901Sensor(GoveePassiveSensorEntity, SensorEntity):
+    """Diagnostic H5901 gateway status: reply received, uninterpreted.
+
+    Created only when an enumerated type-5 sub-device actually
+    answers the AA 04 status read.  The value is the interpretation
+    boundary itself ("uninterpreted"); sno/type echo and the raw
+    valid bytes are attributes.  Online/battery/signal/valve state
+    are unknown -- no traced layout reads them from a gateway
+    reply -- and no valve control is offered through a gateway.
+    """
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self,
+        coordinator: GoveeGatewayCoordinator,
+        sno: int,
+    ) -> None:
+        super().__init__(coordinator)
+        self._sno = sno
+        self._attr_name = f"H5901 {sno} Status (uninterpreted, experimental)"
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}"
+            f"_h5901_{sno}_status_uninterpreted"
+        )
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and not self.coordinator.is_unreadable(self._sno)
+            and self.coordinator.h5901_status(self._sno) is not None
+        )
+
+    @property
+    def native_value(self):
+        status = self.coordinator.h5901_status(self._sno)
+        return status.interpretation if status is not None else None
+
+    @property
+    def extra_state_attributes(self):
+        status = self.coordinator.h5901_status(self._sno)
+        if status is None:
+            return None
+        return {
+            "sno": status.sno,
+            "device_type": status.device_type,
+            "raw_valid_hex": status.raw_valid_hex,
+            "valve_state": "unknown",
+            "experimental": True,
+        }

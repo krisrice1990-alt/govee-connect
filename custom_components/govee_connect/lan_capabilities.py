@@ -31,7 +31,32 @@ class LanLightFeature(IntFlag):
 # claim that the installed dependency declares the SKU.
 LAN_CAPABILITY_SOURCE_INSTALLED = "installed_dependency"
 LAN_CAPABILITY_SOURCE_RECORDED = "recorded_develop_table_18aa5338"
+LAN_CAPABILITY_SOURCE_RECORDED_WHOLE_LIGHT = (
+    "recorded_whole_light_dependency_row"
+)
 LAN_CAPABILITY_SOURCE_UNKNOWN = "unknown"
+
+# Whole-light-only LAN SKUs (batch B, 2026-12-13): the dependency
+# declares whole-light RGB / colour temperature / brightness / scenes
+# for these SKUs, but segment/zone control over LAN is refused by
+# exact evidence, so SEGMENT_CONTROL is stripped even when a newer
+# dependency table rows segments for the SKU.
+#
+# H1250 ceiling light: govee-local-api 3.3.1
+# GOVEE_LIGHT_CAPABILITIES[H1250] as recorded in the v0.6.8 coverage
+# details (lan_dependency_features=23=0x17, segment count=0,
+# "power/status (controller), RGB, Kelvin, brightness, scenes;
+# CONDITIONAL on firmware LAN API") and the uncle 5b22814 queue row
+# (same declaration).  The develop table @18aa5338 rows it 0x1F with
+# 17 segments, but homebridge-govee #1333 evidence is that H1250
+# ignores LAN ptReal, its main panel is segment 16 (outside the
+# cloud segmented range 0-15) and its cloud main/background toggles
+# are dead -- so zones stay refused and only the whole-light bits
+# (0x17, 2000-9000 K from the pinned row) are exposed.  Firmware LAN
+# API acceptance is conditional/unverified; users will report back.
+WHOLE_LIGHT_ONLY_LAN_RECORDS: dict[str, tuple[int, int, tuple[int, int]]] = {
+    "H1250": (0x17, 0, (2000, 9000)),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +111,29 @@ def resolve_lan_capabilities(
     when the installed table has no row does the recorded develop
     table apply, and only for the exact SKUs it rows -- no sibling
     or prefix inference.  Anything else stays on/off-only.
+
+    Exception: WHOLE_LIGHT_ONLY_LAN_RECORDS SKUs (H1250) always have
+    SEGMENT_CONTROL stripped and segment_count forced to 0, whether
+    the bits come from the installed table or the recorded row, and
+    the recorded whole-light row fills in when the installed table
+    has no row -- zone control for them is refused by evidence, not
+    merely undeclared.
     """
+    whole_light = WHOLE_LIGHT_ONLY_LAN_RECORDS.get((sku or "").upper())
+    if whole_light is not None:
+        if installed_record is not None:
+            features = int(installed_record.features)
+            temperature_range = tuple(installed_record.temperature_range)
+            source = LAN_CAPABILITY_SOURCE_INSTALLED
+        else:
+            features, _segments, temperature_range = whole_light
+            source = LAN_CAPABILITY_SOURCE_RECORDED_WHOLE_LIGHT
+        return get_lan_capability_profile(
+            features & ~int(LanLightFeature.SEGMENT_CONTROL),
+            0,
+            temperature_range,
+            source=source,
+        )
     if installed_record is not None:
         return get_lan_capability_profile(
             int(installed_record.features),

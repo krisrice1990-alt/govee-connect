@@ -170,21 +170,24 @@ PLUG_ADVERTISEMENT_STATE_MODELS = frozenset(
     {"H5080", "H5082", "H5083", "H5086"})
 FAN_SPEED_MODELS = frozenset({"H7101", "H7111"})
 
-#: Why build_fan_oscillation_frame is not sent by production code.
+#: Fan oscillation wiring status (name kept for compatibility).
+#: Wired experimental 2026-12-13: H7101/H7111 oscillation tries
+#: this V1 encrypted session once per connection and sends the
+#: captured 33 16 frame wrapped on handshake success (connection
+#: then stays encrypted); handshake timeout/refusal falls back to
+#: the APK 33 1F 01 plaintext frame for that connection.  Still
+#: hardware-unproven in this project -- settling evidence remains
+#: a hardware session capture (e7 handshake, wrapped 33 16
+#: on/off, wrapped power/speed + AA 1F readback, model + firmware).
 FAN_OSCILLATION_WIRING_REFUSAL = (
     "captured 33 16 oscillation lives inside a V1 encrypted "
-    "H7101/H7111 session (handshake/session helpers implemented "
-    "pure); wiring it means switching those models' coordinator "
-    "transport from plaintext to encrypted, which changes "
-    "power/speed too and was not independently LAN-replayed. "
-    "Needs a hardware encrypted-session test on H7101/H7111 "
-    "before the transport switch (capture: e7 handshake, wrapped "
-    "33 16 on/off, wrapped power/speed + AA 1F readback on the "
-    "same session, model + firmware); APK 33 1F 01 stays "
-    "meanwhile. Re-checked 2026-12-13 against the uncle 5b22814 "
-    "handoff (fans: resolve 33 16 capture vs 33 1F 01 in the "
-    "correct model/transport context): no new capture or caller "
-    "evidence there, so the refusal stands."
+    "H7101/H7111 session; wired experimental with per-connection "
+    "handshake attempt and APK 33 1F 01 plaintext fallback on "
+    "handshake timeout/refusal. Hardware-unproven here: needs a "
+    "hardware encrypted-session test on H7101/H7111 (capture: e7 "
+    "handshake, wrapped 33 16 on/off, wrapped power/speed + "
+    "AA 1F readback on the same session, model + firmware) to "
+    "confirm which transport each firmware answers."
 )
 
 #: Fans with captured encrypted-session + MAC+1 evidence.

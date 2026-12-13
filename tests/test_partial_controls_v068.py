@@ -305,16 +305,17 @@ class H5089NightLightValueTests(unittest.IsolatedAsyncioTestCase):
         await entity._set_local(42)
         coordinator.async_set_plug_night_light_value.assert_awaited_once_with(42)
 
-    def test_wake_sleep_and_colour_still_unwired(self):
-        # Wake/sleep need full 0x29/0x28 payloads whose `extra` field and
-        # repeat/wake_time semantics were not traced to UI callers, and
-        # there is no coordinator read/write path for them; the steady
-        # night-light RGB colour payload is not in the APK extract at all
+    def test_wake_sleep_wired_colour_still_refused(self):
+        # Wake/sleep enable toggles are wired experimental as
+        # read-merge-write preserving untraced fields; the steady
+        # night-light RGB colour payload is not in the APK extract
         # (lasswellt RGB is account/AWS, not a local BLE payload).
         coordinator, _ = make("H5089")
-        for missing in ("async_set_plug_night_light_wake",
-                        "async_set_plug_night_light_sleep",
-                        "async_set_plug_night_light_colour",
+        self.assertTrue(hasattr(
+            coordinator, "async_set_plug_night_light_wake_enabled"))
+        self.assertTrue(hasattr(
+            coordinator, "async_set_plug_night_light_sleep_enabled"))
+        for missing in ("async_set_plug_night_light_colour",
                         "async_set_plug_night_light_rgb"):
             self.assertFalse(hasattr(coordinator, missing), missing)
         self.assertIn("H5089_NIGHT_LIGHT_COLOUR", community.REFUSALS)
@@ -433,18 +434,11 @@ class HeaterAutoVariantTests(unittest.IsolatedAsyncioTestCase):
 
 
 class H5127SettingsBlockedTests(unittest.TestCase):
-    def test_settings_builders_have_no_live_caller(self):
-        # Pure builders exist in apk_trace_protocol; no production
-        # coordinator or entity module calls them, because the H5127
-        # has no evidenced local transport caller: the passive
-        # coordinator is advertisement-only, the status frames arrive
-        # over IoT/gateway, and no GATT service/characteristic UUID
-        # literal is in the evidence.
-        for relative in ("passive_sensor_coordinator.py",
-                         "sensor_family_protocol.py",
-                         "sensor.py", "binary_sensor.py",
-                         "number.py", "switch.py", "select.py"):
-            self.assertNotIn("build_h5127_", _source(relative), relative)
+    def test_settings_builders_have_live_caller(self):
+        # Wired experimental 2026-12-13: passive coordinator owns
+        # the GATT settings session, entities are config-category.
+        self.assertIn("build_h5127_", _source("passive_sensor_coordinator.py"))
+        self.assertIn("sensor_settings_entities", _source("switch.py"))
         self.assertIn(
             '("H5127", "presence_extras")',
             _source("sensor_family_protocol.py"))
@@ -477,17 +471,14 @@ class H5129GuardTests(unittest.TestCase):
 
 
 class FanOscillationRefusalTests(unittest.TestCase):
-    def test_captured_frame_still_unwired(self):
+    def test_captured_frame_wired_experimental_with_fallback(self):
         self.assertIn("handshake", ports.FAN_OSCILLATION_WIRING_REFUSAL)
-        for relative in ("appliance_coordinator.py",
-                         "appliance_control_entities.py",
-                         "switch.py", "number.py", "select.py"):
-            self.assertNotIn(
-                "build_fan_oscillation_frame", _source(relative), relative)
-        # The encrypted wrapper is pure framing only; no coordinator
-        # holds a fan session.
-        self.assertNotIn(
+        self.assertIn(
+            "build_fan_oscillation_frame", _source("appliance_coordinator.py"))
+        self.assertIn(
             "FanEncryptedSession", _source("appliance_coordinator.py"))
+        self.assertIn(
+            "_fan_plaintext_fallback", _source("appliance_coordinator.py"))
 
     def test_apk_shake_frame_stays_wired(self):
         self.assertEqual(

@@ -248,17 +248,23 @@ REFUSALS: dict[str, str] = {
     ),
     "H5089_NIGHT_LIGHT_COLOUR": (
         "night-light switch/value/total traced 2026-12-13 "
-        "(33 1B 01 01 <on>, 33 1B 01 02 <value>, 33 02 <on>); "
-        "RGB colour payload and NL wake/sleep 0x29/0x28 field "
-        "semantics remain untraced -- lasswellt RGB is account/AWS, "
-        "not a local BLE payload"
+        "(33 1B 01 01 <on>, 33 1B 01 02 <value>, 33 02 <on>) and "
+        "wake/sleep enable toggles are wired experimental "
+        "(0x29/0x28 read-merge-write preserving untraced "
+        "extra/repeat/RGB/kelvin fields from the device read); "
+        "the steady night-light RGB colour payload remains "
+        "untraced -- lasswellt RGB is account/AWS, not a local "
+        "BLE payload; missing artifact: BLE capture of the app "
+        "setting steady night-light colour (exact write + reply)"
     ),
     "H5129_MOTION": (
-        "APK catalogue/config say Outdoor Motion Sensor (h5121 family, "
-        "GATT setting cmds 0x01/0x03) but no motion advertisement "
-        "layout is extracted; Bluetooth-Devices/govee-ble parses it "
-        "as 6-byte climate reusing the H5075 fixture -- conflict "
-        "unresolved, needs a real advertisement capture"
+        "APK catalogue/config say Outdoor Motion Sensor (h5121 family); "
+        "motion-settings grammar (cmd 0x01 distance level, cmd 0x03 "
+        "light-sensor switch) is wired experimental with read-first/"
+        "readback guards, but no motion advertisement layout is "
+        "extracted; Bluetooth-Devices/govee-ble parses it as 6-byte "
+        "climate reusing the H5075 fixture -- conflict unresolved, "
+        "needs a real advertisement capture"
     ),
     "POOL_GATT_CALLER": (
         "H5109/H5310 pool and H5107 status/warning frames are "
@@ -273,10 +279,15 @@ REFUSALS: dict[str, str] = {
         "advertised gateway identity, 0xAC continuation framing and "
         "steady-state poll safety are still capture-unproven, and a "
         "binding-flow read is not proven steady-state polling. "
-        "H5127 presence extras remain IoT/source-only. "
+        "H5127 presence settings are wired experimental over GATT; " "remaining status extras stay source-only. "
         "(docs/EVIDENCE-LEDGER.md)"
     ),
-    "H5054": "leak: cloud/gateway push shape only, no local layout",
+    "H5054": (
+        "leak: 433 MHz RF-only leaf, cloud/gateway push shape only; "
+        "missing artifact: H5040 gateway-local protocol capture or "
+        "Developer-API state dump showing a live leak value (SDR/"
+        "rtl_433 decode exists upstream but this integration does "
+        "not drive SDR hardware)"),
     "H5058": (
         "leak: gateway sub-device (types 12/13); pure valid-bytes "
         "grammar traced in apk_trace_protocol; live acquisition runs "
@@ -355,9 +366,21 @@ REFUSALS: dict[str, str] = {
         "openHAB all lack H5210); FCC grant 2026-11-23, needs a "
         "raw advertisement capture"
     ),
-    "H5023": "contact sensor: classes exist, advertisement layout not extracted",
-    "H5024": "motion sensor: classes exist, advertisement layout not extracted",
-    "H5026": "motion sensor: classes exist, advertisement layout not extracted",
+    "H5023": (
+        "contact sensor: APK SkuH5023 needBle=false, pairs through "
+        "H5040 gateway (433 MHz); missing artifact: H5040 "
+        "gateway-local sub-device read layout/capture or rtl_433 "
+        "RF decode for this SKU -- no BLE advertisement exists in "
+        "evidence to parse"),
+    "H5024": (
+        "motion sensor: as H5023 (needBle=false, H5040 gateway); "
+        "missing artifact: H5040 gateway-local read layout/capture "
+        "or rtl_433 RF decode for this SKU"),
+    "H5026": (
+        "motion sensor: catalogue/UI only in 7.6.21; missing "
+        "artifact: raw advertisement capture idle/motion plus "
+        "pairing-flow evidence settling transport/gateway "
+        "dependence -- no layout extracted"),
     "H5901": (
         "water timer: pure read/valve grammar traced in "
         "apk_trace_protocol, but no live session is wired and the "

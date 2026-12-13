@@ -60,6 +60,8 @@ __all__ = [
     "H5901_GATEWAY_REPLY_INTERPRETATION",
     "h5901_gateway_reply_layout_check",
     "h5901_gateway_reply_interpretation",
+    "H5054CloudPush",
+    "parse_h5054_cloud_push",
 ]
 
 
@@ -94,10 +96,17 @@ GATEWAY_BLOCKED_RECORDS: dict[str, GatewayBlockedRecord] = {
         "BLE capture of the app connecting to an H5040 outside "
         "pairing: advertisement name/hex, GATT UUIDs, frames, firmware",
         "that capture, tracing a sub-device info-read controller for "
-        "H5040 in the APK; re-checked against the uncle 5b22814 "
-        "queue/coverage (PURE_GRAMMAR_ONLY, catalogue assets only): "
-        "no caller, serializer, session or GATT UUID for H5040 "
-        "appears there either",
+        "H5040 in the APK; re-checked batch C against all local "
+        "evidence (uncle 5b22814 + Cannot-Do handoff, APK scope "
+        "inventory: categories/sku_ic membership only, coverage "
+        "details): no caller, serializer, session or GATT UUID "
+        "for H5040 appears anywhere.  Cloud-push leaf state was "
+        "also checked: the only traced shape is H5054Msg "
+        "(device/sku/message/warnTime, parse_h5054_cloud_push "
+        "preserves it with leak state unknown), but this tree "
+        "has no push transport (Developer-API polling only, "
+        "bodyAppearedEvent dead stub), so no cloud-push leaf "
+        "entity is created",
     ),
     "H5041": GatewayBlockedRecord(
         "H5041",
@@ -142,10 +151,13 @@ GATEWAY_BLOCKED_RECORDS: dict[str, GatewayBlockedRecord] = {
         "sub-devices: advertisement, GATT UUIDs, frames, firmware",
         "that capture, tracing the H5151 sub-device info-read "
         "controller and its reply layout in the APK; re-checked "
-        "against the uncle 5b22814 queue/coverage "
-        "(PURE_GRAMMAR_ONLY): the BleConstants command-byte values "
-        "and any caller sending them outside binding are still not "
-        "in the supplied evidence, so no frame is built from them",
+        "batch C against all local evidence (uncle 5b22814 + "
+        "Cannot-Do sets, APK "
+        "scope inventory membership only, every tree under "
+        "govee-review): the BleConstants command-byte values "
+        "appear nowhere in supplied evidence and no caller "
+        "sending them outside binding is traced, so no frame is "
+        "built from them",
     ),
     "H5054": GatewayBlockedRecord(
         "H5054",
@@ -166,11 +178,14 @@ GATEWAY_BLOCKED_RECORDS: dict[str, GatewayBlockedRecord] = {
         "showing a live leak value",
         "an SDR/rtl_433 ingest design decision for this integration "
         "(no SDR capture was performed in this pass), or the H5040 "
-        "gateway-local capture above; re-checked against the uncle "
-        "5b22814 queue (NO_DEDICATED_LOCAL_REGISTRY, RF leaf): no "
+        "gateway-local capture above; re-checked batch C "
+        "(uncle 5b22814 queue NO_DEDICATED_LOCAL_REGISTRY): no "
         "SDR/rtl_433 ingest code exists in this tree and none was "
         "added -- upstream rtl_433 decoding is not an in-integration "
-        "acquisition path",
+        "acquisition path.  The traced cloud-push shape is now "
+        "parsed honestly (parse_h5054_cloud_push, leak state "
+        "unknown) but no push transport exists here, so it "
+        "creates no entity",
     ),
 }
 
@@ -467,4 +482,64 @@ def h5901_gateway_reply_layout_check(valid: bytes) -> H5901GatewayReplyCheck:
             "gateway valid bytes — the mapping is unproven and the "
             "reply stays uninterpreted"
         ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# H5040/H5054 cloud-push shape (parser only; no transport, no entity)
+#
+# Batch C re-check of all local evidence: H5040 sub-device state
+# reaches the app via cloud push only, and the one traced shape is
+# com.govee.gateway.push.H5054Msg with fields device/sku/message/
+# warnTime (docs/LOCAL-SUPPORT-INVENTORY.md).  This tree's cloud
+# machinery is Developer-API polling only (cloud_api.py): there is
+# no push receiver, no account-password/BFF lane (API-key-only
+# rule), and the Developer-API bodyAppearedEvent for leak SKUs is
+# a dead stub that never delivers leak state.  The parser below
+# therefore preserves the traced fields verbatim and reports leak
+# state as unknown: the ``message`` field's values/semantics are
+# not traced, so no wet/dry meaning is invented, and no entity is
+# created from it.  It exists so a future evidenced push transport
+# has an honest, tested starting point instead of a guessed one.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class H5054CloudPush:
+    """Traced H5054Msg cloud-push fields, preserved verbatim."""
+
+    device: str
+    sku: str
+    message: object  # semantics untraced; preserved, never interpreted
+    warn_time: object  # format untraced; preserved verbatim
+    # Always None: no traced evidence maps this push to wet/dry.
+    leak_state: None = None
+    experimental: bool = True
+
+
+def parse_h5054_cloud_push(payload: object) -> H5054CloudPush:
+    """Parse an H5054Msg-shaped mapping; refuse anything else.
+
+    Requires exactly the traced field names with string device/sku
+    naming an H5054; ``message``/``warnTime`` are preserved as-is.
+    Raises ValueError on any other shape -- a guessed push layout
+    must never publish a leak state.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("H5054 cloud push must be a mapping")
+    if set(payload) != {"device", "sku", "message", "warnTime"}:
+        raise ValueError(
+            "H5054 cloud push fields must be exactly "
+            "device/sku/message/warnTime (traced H5054Msg shape)"
+        )
+    device, sku = payload["device"], payload["sku"]
+    if not isinstance(device, str) or not device:
+        raise ValueError("H5054 cloud push device must be a string")
+    if not isinstance(sku, str) or sku.strip().upper() != "H5054":
+        raise ValueError("H5054 cloud push sku must be H5054")
+    return H5054CloudPush(
+        device=device,
+        sku="H5054",
+        message=payload["message"],
+        warn_time=payload["warnTime"],
     )

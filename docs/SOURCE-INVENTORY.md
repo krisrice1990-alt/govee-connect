@@ -93,14 +93,13 @@ All in `custom_components/govee_connect/community_ports_protocol.py`
    sub-light switches, all gated to H60B0. Onboard music preset
    select wired 0.6.6 (`33 05 13 <code> 63`, built-in microphone;
    Custom/palette excluded); the side-light switch was previously
-   mislabelled music mode. Fan **oscillation is deliberately not wired**: the
-   captured `33 16` frame was sent inside a V1 encrypted fan
-   session whose fan handshake is not in the recorded evidence,
-   and it disagrees with the APK `33 1F 01` frame sent today —
-   wiring it plaintext or replacing the APK frame would invent
-   transport/model gating. Settling evidence: a fan-session
-   handshake capture or an APK re-trace (see
-   `FAN_OSCILLATION_WIRING_REFUSAL` in the ports module).
+   mislabelled music mode. Fan **oscillation is wired experimental** (2026-12-13):
+   H7101/H7111 try the captured V1 encrypted session once per
+   connection and send `33 16` wrapped on handshake success
+   (connection then stays encrypted); handshake failure falls
+   back to the APK `33 1F 01` plaintext frame for that
+   connection. Hardware-unproven here; settling evidence is a
+   fan-session capture (see `FAN_OSCILLATION_WIRING_REFUSAL`).
 5. `const.py` capability rows (minimal, noted): H6006, H6181,
    H6022, H60B0 corrected to 0x0D/percent; H7015 to segmented
    0x15/percent; H6135, H6137 added to legacy-generic catalogue.
@@ -124,8 +123,9 @@ All in `custom_components/govee_connect/community_ports_protocol.py`
   presents 8. Unresolved; do not change without hardware.
 - **Fan oscillation:** captured `33 16 <0|1> ff ff ff ff`
   (digital-homesteaders) vs APK-derived `33 1F 01 <0|1>`
-  (`appliance_family_protocol.build_shake_write`). Both kept;
-  captured builder is in the ports module, unwired.
+  (`appliance_family_protocol.build_shake_write`). Both kept
+  and both wired: captured frame inside the encrypted session,
+  APK frame as per-connection plaintext fallback (experimental).
 - **H5129:** climate (govee-ble) vs motion (APK catalogue).
   Retained as refusal guard.
 - **H6006/H6181/H6022/H60B0/H7015 dialects:** community hardware

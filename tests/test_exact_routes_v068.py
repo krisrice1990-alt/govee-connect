@@ -311,10 +311,22 @@ class Batch4H1250StillBlockedTests(unittest.TestCase):
         # coordinator sees it as a known model -- but this tree's
         # evidence (cloud_api comment, homebridge-govee #1333) is that
         # it ignores ptReal over LAN and its main panel is outside the
-        # cloud segment range.  A table row alone does not unblock it.
+        # cloud segment range.  A table row alone does not unblock
+        # zones.  Batch B (2026-12-13): whole-light LAN bits are
+        # exposed (0x17 evidenced), segment control is stripped, so
+        # no segment entities leak from the 17-segment row.
         coord = _make_lan("H1250")
         self.assertTrue(coord.is_known_model)
-        self.assertEqual(coord.segment_count, 17)
+        self.assertEqual(coord.segment_count, 0)
+        caps = coord._lan_capabilities
+        self.assertTrue(caps.supports_rgb)
+        self.assertTrue(caps.supports_color_temp)
+        self.assertTrue(caps.supports_brightness)
+        self.assertTrue(caps.supports_scenes)
+        self.assertEqual(
+            (caps.min_color_temp_kelvin, caps.max_color_temp_kelvin),
+            (2000, 9000),
+        )
         self.assertNotIn("H1250", const.BATCH4_LAN_ROUTED_SKUS)
         index = light_family.FamilyVerdictIndex()
         self.assertIs(

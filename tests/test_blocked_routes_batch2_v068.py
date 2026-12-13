@@ -70,8 +70,11 @@ class BlockedRouteRegistryTests(unittest.TestCase):
                     record.missing_capture, record.next_unblocker,
                 ):
                     self.assertTrue(field.strip(), model)
-                self.assertEqual(
-                    record.sources_checked, routes.SOURCES_CHECKED_BATCH2
+                # Batch A models carry the extended source list.
+                self.assertIn(
+                    record.sources_checked,
+                    (routes.SOURCES_CHECKED_BATCH2,
+                     routes.SOURCES_CHECKED_BATCHA),
                 )
 
     def test_sources_checked_name_the_gaps(self):

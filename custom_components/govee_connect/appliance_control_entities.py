@@ -869,6 +869,8 @@ _SWITCH_NAMES = {
     "rotate": "Rotate",
     "not_disturb": "Do Not Disturb",
     "indicator_light": "Indicator Light",
+    "night_light_wake": "Night Light Wake",
+    "night_light_sleep": "Night Light Sleep",
 }
 
 
@@ -883,6 +885,8 @@ class GoveeApplianceControlSwitch(
         if self._key == "child_lock":
             self._attr_entity_category = EntityCategory.CONFIG
         if self._key == "indicator_light":
+            self._attr_entity_category = EntityCategory.CONFIG
+        if self._key in ("night_light_wake", "night_light_sleep"):
             self._attr_entity_category = EntityCategory.CONFIG
 
     def _value_supported(self, value: Any) -> bool:
@@ -931,6 +935,12 @@ class GoveeApplianceControlSwitch(
             return disturb.enable if disturb is not None else None
         if self._key == "indicator_light":
             return getattr(coord, "indicator_light", None)
+        if self._key in ("night_light_wake", "night_light_sleep"):
+            state = getattr(coord, f"plug_{self._key}", None)
+            if state is None:
+                data = getattr(coord, "data", None) or {}
+                state = data.get(f"plug_{self._key}")
+            return bool(state["enable"]) if state else None
         return None
 
     @property
@@ -1016,6 +1026,10 @@ class GoveeApplianceControlSwitch(
             await coord.async_set_not_disturb(enable=enabled)
         elif self._key == "indicator_light":
             await coord.async_set_indicator_light(enabled)
+        elif self._key == "night_light_wake":
+            await coord.async_set_plug_night_light_wake_enabled(enabled)
+        elif self._key == "night_light_sleep":
+            await coord.async_set_plug_night_light_sleep_enabled(enabled)
 
 
 # --------------------------------------------------------------------------
@@ -1274,6 +1288,10 @@ def appliance_switch_entities(
         keys.append("not_disturb")
     if "indicator_light" in features:
         keys.append("indicator_light")
+    if coordinator.model == "H5089":
+        # Wake/sleep enable toggles; every other payload field is
+        # preserved from a fresh device read (experimental).
+        keys.extend(["night_light_wake", "night_light_sleep"])
     return [GoveeApplianceControlSwitch(coordinator, key) for key in keys]
 
 

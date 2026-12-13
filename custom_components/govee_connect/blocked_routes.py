@@ -53,6 +53,7 @@ __all__ = [
     "PURE_GRAMMAR_SIX",
     "blocked_route_record",
     "SOURCES_CHECKED_BATCH2",
+    "SOURCES_CHECKED_BATCHA",
 ]
 
 SOURCES_CHECKED_BATCH2: tuple[str, ...] = (
@@ -68,6 +69,23 @@ SOURCES_CHECKED_BATCH2: tuple[str, ...] = (
     "these models appears",
     "Brady-Woods spec/devices.yaml: not present in local inputs or "
     "the uncle set (not read; R16D0 grammar still unread)",
+)
+
+SOURCES_CHECKED_BATCHA: tuple[str, ...] = SOURCES_CHECKED_BATCH2 + (
+    "batch A 2026-12-13: lasswellt/govee-homeassistant "
+    "api/probe_thermometer.py + api/ble_packet.py read text-only via "
+    "GitHub connector (HEAD 1bc6e2f; builders, big-endian int16, "
+    "status offsets 10/26/42/58 retrieved -- implemented in "
+    "meat_probe_protocol.py)",
+    "batch A: homebridge-govee main ad78e97 text search/read: "
+    "H5196/H5199/H5610 in sensorProbe list but lib/device/"
+    "sensor-probe.js offers no tiles/readings; issue #1425 beta "
+    "11.41.1-beta.17 H5610 decode commit not in main, layout still "
+    "absent; lasswellt code search: H5210 0 hits, H5196/H5199 only "
+    "copied homebridge constants, no register map",
+    "batch A: in-tree cloud lane is Developer-API-key only (no "
+    "account password by design, config_flow.py); no AWS IoT "
+    "account transport exists to wire the H5192/H5194 pull route",
 )
 
 PURE_GRAMMAR_SIX: tuple[str, ...] = (
@@ -158,11 +176,17 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         bucket="PURE_GRAMMAR_ONLY",
         evidenced=(
             "pure APK grammar traced (IoT status parser, direct-BLE "
-            "read builders, gateway AA 04 [sno] status read, valve "
-            "frame builder imported by no production module); the "
-            "gateway coordinator sends the status read but keeps "
-            "the reply uninterpreted (only the sno echo is "
-            "interpretable) and creates no entities"
+            "read builders, gateway AA 04 [sno] status read, "
+            "direct-BLE valve frame); batch C: the gateway "
+            "coordinator publishes a diagnostic uninterpreted-"
+            "status entity (sno/type echo + raw hex, valve state "
+            "unknown) and h5901_valve.GuardedH5901Valve codes the "
+            "defensive experimental direct-BLE valve path "
+            "(explicit opt-in, unknown-state refusals, duration "
+            "bound, readback timeout with fail-safe close, never "
+            "default-on) -- but no live direct session supplies "
+            "it, and valve writes through a gateway stay refused "
+            "(no sno-addressed gateway valve-write frame traced)"
         ),
         missing_caller=(
             "a live local caller for valve/status control (gateway "
@@ -186,10 +210,15 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "duration bound enforcement)"
         ),
         next_unblocker=(
-            "every item of gateway_blocked.H5901_FAIL_SAFE_PROOF "
-            "proven (all six currently unproven); until then "
-            "refuse_h5901_valve_write() always refuses and the "
-            "valve is never operated"
+            "a traced direct-BLE session for H5901 (advertised "
+            "identity, GATT UUIDs, read-reply layouts) to supply "
+            "the guarded controller, or a traced sno-addressed "
+            "gateway valve-write frame; the six fail-safe items "
+            "in gateway_blocked.H5901_FAIL_SAFE_PROOF remain "
+            "unproven and are labelled as such (proof is not "
+            "the gate per user direction, but untraced routing/"
+            "session is); until then the gateway route refuses "
+            "and the valve is never operated"
         ),
     ),
     "H601F": BlockedRouteRecord(
@@ -200,7 +229,10 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "no LAN API, just Matter; govee-local-api #182 open "
             "request, no LAN row, absent from HA govee_light_local); "
             "cloud segmented zones main 6 / ring 0-5 are the cloud "
-            "path, not local"
+            "path, not local, and are implemented capability-gated "
+            "(cloud_api.SEGMENTED_ZONE_MODELS + GoveeCloudZoneLight, "
+            "optimistic state, labelled cloud/Matter in "
+            "cloud_api.CLOUD_ONLY_ROUTE_NOTES; batch B verified)"
         ),
         missing_caller="any local (LAN/BLE) zone caller for H601F",
         missing_serializer=(
@@ -217,9 +249,10 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "Matter route"
         ),
         next_unblocker=(
-            "scope decision to rely on HA Matter for H601F, or "
-            "exact evidence of a LAN/BLE serializer (none in any "
-            "source checked)"
+            "local control is HA Matter's job (scope decision "
+            "recorded batch B: cloud zones shipped here, Matter "
+            "labelled, no LAN/BLE invented); only exact evidence "
+            "of a LAN/BLE serializer would change that"
         ),
     ),
     # --- meat probes ---------------------------------------------------
@@ -234,12 +267,16 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "H5192)"
         ),
         missing_caller=(
-            "ptReal read-packet builders (build_probe_read_packet / "
-            "build_limits_read_packet) not fully retrieved"
+            "live caller only: read-packet builders retrieved "
+            "batch A and implemented (meat_probe_protocol."
+            "build_probe_read_frame/build_limits_read_frame/"
+            "build_limits_write_frame, pull_poll_frames); no live "
+            "transport calls them yet"
         ),
         missing_serializer=(
-            "status-frame int16 endianness from lasswellt "
-            "probe_thermometer.py not retrieved in-tree"
+            "none for the grammar: signed int16 big-endian, "
+            "scale 100.0, sentinel 0xFFFF retrieved batch A; "
+            "status/probe/limits parsers implemented"
         ),
         missing_session=(
             "an AWS IoT account transport in this tree (ptReal "
@@ -250,9 +287,14 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "no new capture unblocks the in-tree gap"
         ),
         next_unblocker=(
-            "AWS IoT account transport + the upstream read-packet "
-            "builders, or a Developer-API capability/state dump"
+            "an AWS IoT account transport (account login + MQTT "
+            "ptReal publish/subscribe) -- a scope/design decision, "
+            "since this tree's cloud lane is Developer-API-key only "
+            "with no account password by design; the protocol, "
+            "pull planner and state tracker are implemented and "
+            "exact-frame tested in meat_probe_protocol.py (batch A)"
         ),
+        sources_checked=SOURCES_CHECKED_BATCHA,
     ),
     "H5194": BlockedRouteRecord(
         model="H5194",
@@ -264,11 +306,12 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "16 bytes apart, sentinel 0xFFFF, scale 100.0); no BLE "
             "layout"
         ),
-        missing_caller="as H5192 (read-packet builders)",
-        missing_serializer="as H5192 (status-frame endianness)",
+        missing_caller="as H5192 (live AWS IoT caller only; builders implemented)",
+        missing_serializer="none for the grammar (big-endian retrieved batch A)",
         missing_session="as H5192 (no AWS IoT account transport)",
         missing_capture="already captured upstream (issue #197)",
-        next_unblocker="as H5192, on an H5194",
+        next_unblocker="as H5192 (AWS IoT account transport), on an H5194",
+        sources_checked=SOURCES_CHECKED_BATCHA,
     ),
     "H5196": BlockedRouteRecord(
         model="H5196",
@@ -294,6 +337,7 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "per-SKU register map or a Developer-API "
             "capability/state dump"
         ),
+        sources_checked=SOURCES_CHECKED_BATCHA,
     ),
     "H5199": BlockedRouteRecord(
         model="H5199",
@@ -308,6 +352,7 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         missing_session="as H5196 (transport unproven per SKU)",
         missing_capture="as H5196, on an H5199",
         next_unblocker="as H5196, on an H5199",
+        sources_checked=SOURCES_CHECKED_BATCHA,
     ),
     "H5610": BlockedRouteRecord(
         model="H5610",
@@ -320,7 +365,9 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         ),
         missing_caller=(
             "the homebridge-govee H5610 commit (11.41.1-beta.17) "
-            "diff -- not in uncle files, local inputs or this tree"
+            "diff -- not in uncle files, local inputs, this tree, "
+            "or homebridge main ad78e97 (batch A text read: "
+            "sensor-probe.js there offers no readings at all)"
         ),
         missing_serializer=(
             "advertisement byte layout: company id, per-probe "
@@ -338,6 +385,7 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "that commit diff or that capture; no parser is "
             "invented from sibling meat-probe layouts"
         ),
+        sources_checked=SOURCES_CHECKED_BATCHA,
     ),
     # --- routes ---------------------------------------------------------
     "R16D0": BlockedRouteRecord(
@@ -347,7 +395,10 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "Brady-Woods govee-ble-local 1.8.0 PyPI README lead "
             "only: pact-gated BK-firmware row grouped with "
             "H6076/H8076, admitted by default at pact (2,1); APK "
-            "asset listing in 7.6.21/7.7.10"
+            "asset listing in 7.6.21/7.7.10; batch B re-searched "
+            "all local evidence: no spec/devices.yaml anywhere "
+            "under govee-review, uncle/coverage rows asset-only, "
+            "hippo no match -- row/layout still unread"
         ),
         missing_caller=(
             "the spec/devices.yaml row at a pinned commit "
@@ -388,6 +439,7 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "hardware/firmware versions"
         ),
         next_unblocker="that capture",
+        sources_checked=SOURCES_CHECKED_BATCHA,
     ),
     "H1880": BlockedRouteRecord(
         model="H1880",
@@ -397,7 +449,11 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "(7.6.21/7.7.10 categories/localSkuComponentConfigs/"
             "sku_ic); no row anywhere checked (homebridge wiki, HA "
             "govee_light_local, Brady-Woods curated SKUs, hippo "
-            "const.py, LAN table @18aa5338 all absent)"
+            "const.py, LAN table @18aa5338 all absent); batch B "
+            "re-searched all local evidence (uncle 5b22814 queue/"
+            "coverage rows = asset-only, coverage-details JSON "
+            "lan_dependency_features null, hippo tree no match, "
+            "in-tree registries refusal-only): still no caller"
         ),
         missing_caller="any exact local whole-device caller",
         missing_serializer=(
@@ -419,7 +475,11 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "AWS-only plug: manual Wi-Fi-only (802.11 b/g/n, no "
             "BLE radio); homebridge wiki LAN red / AWS green / "
             "BLE red; legacy cloud-only per govee2mqtt users; plug "
-            "row stays insufficient_evidence"
+            "row stays insufficient_evidence locally; batch B: the "
+            "generic Developer-API path serves it capability-gated "
+            "(switch only when a writable powerSwitch is reported, "
+            "labelled cloud-only via "
+            "cloud_api.CLOUD_ONLY_ROUTE_NOTES, no local claim)"
         ),
         missing_caller="no local caller exists in evidence",
         missing_serializer="no LAN/BLE serializer exists in evidence",
@@ -433,21 +493,31 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "would need firmware recorded"
         ),
         next_unblocker=(
-            "evidence of a local transport (contradicting current "
-            "sources) or a Developer-API capability dump for the "
-            "cloud path"
+            "cloud path shipped capability-gated (batch B); a "
+            "Developer-API capability dump from a real H5081 "
+            "account would confirm which instances it reports, "
+            "and only evidence of a local transport "
+            "(contradicting current sources) would add a local "
+            "route"
         ),
     ),
     "H1250": BlockedRouteRecord(
         model="H1250",
         bucket="LAN_DECLARATION_ONLY",
         evidenced=(
-            "ceiling light; whole-light LAN declaration exists in "
-            "dependency tables but zone control is refused: "
-            "ignores LAN ptReal, main panel outside cloud segment "
-            "range, dead cloud main/background toggles suppressed "
-            "(homebridge-govee #1333); capability resolver keeps "
-            "H1250 on/off-only"
+            "ceiling light; whole-light LAN declaration evidenced "
+            "(govee-local-api 3.3.1 row recorded in coverage "
+            "details: features 0x17 RGB/Kelvin/brightness/scenes, "
+            "segment count=0, conditional on firmware LAN API; "
+            "uncle 5b22814 queue row same) and implemented batch "
+            "B (lan_capabilities.WHOLE_LIGHT_ONLY_LAN_RECORDS; "
+            "previously on/off-only when the installed table "
+            "lacked the row, and segment entities leaked when a "
+            "newer table rowed 17 segments -- both fixed); zone "
+            "control stays refused: ignores LAN ptReal, main "
+            "panel outside cloud segment range, dead cloud "
+            "main/background toggles suppressed "
+            "(homebridge-govee #1333)"
         ),
         missing_caller="local zone caller (account/AWS zone path "
         "is not local)",
@@ -460,21 +530,28 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "LAN/BLE capture of the app driving H1250 zones "
             "locally, with firmware recorded"
         ),
-        next_unblocker="that capture; dependency table rows alone "
-        "do not settle device acceptance",
+        next_unblocker=(
+            "whole-light LAN shipped batch B, conditional on "
+            "firmware LAN API (users report back); zones need "
+            "that capture -- dependency segment rows alone do "
+            "not settle zone acceptance"
+        ),
     ),
     "H5129": BlockedRouteRecord(
         model="H5129",
         bucket="DISPUTED_SENSOR_MAPPING",
         evidenced=(
             "APK says Outdoor Motion Sensor (H5121 family; pure "
-            "motion-settings grammar cmds 0x01/0x03 traced); "
+            "motion-settings grammar cmds 0x01/0x03 traced and, "
+            "batch A, wired: GATT read/write+readback in "
+            "passive_sensor_coordinator + config switch/select "
+            "entities); "
             "community reference parses a 6-byte climate payload "
             "reusing the H5075 fixture, so climate entities exist "
             "only as unverified diagnostic; 7.6.21 has no H5129 "
             "parser/layout"
         ),
-        missing_caller="motion advertisement caller/classifier",
+        missing_caller="motion advertisement caller/classifier (settings caller wired batch A)",
         missing_serializer=(
             "motion advertisement layout, and proof whether the "
             "climate payload is real or a reference error"
@@ -487,7 +564,10 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "repeated triggers, with hardware/firmware versions"
         ),
         next_unblocker="that capture set; until then no motion "
-        "coverage is claimed and climate stays unverified",
+        "coverage is claimed and climate stays unverified "
+        "(motion settings entities are wired, motion detection "
+        "is not)",
+        sources_checked=SOURCES_CHECKED_BATCHA,
     ),
 }
 

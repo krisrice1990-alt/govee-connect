@@ -1199,9 +1199,14 @@ class GatewayEntityTests(unittest.TestCase):
             self.assertIn("aabbccddee01_leak_3_battery", by_id)
             self.assertEqual(
                 by_id["aabbccddee01_leak_3_battery"].native_value, 90)
-            # No H5901 entities: its reply is uninterpreted.
-            self.assertFalse(
-                [uid for uid in by_id if "h5901" in uid or "leak_5" in uid])
+            # Batch C: H5901 gets exactly one diagnostic
+            # uninterpreted-status entity (valve state unknown);
+            # no leak/valve entity is invented for it.
+            h5901 = by_id["aabbccddee01_h5901_5_status_uninterpreted"]
+            self.assertEqual(h5901.native_value, "uninterpreted")
+            self.assertEqual(
+                h5901.extra_state_attributes["valve_state"], "unknown")
+            self.assertFalse([uid for uid in by_id if "leak_5" in uid])
             bin_by_id = {e._attr_unique_id: e for e in binaries}
             self.assertIn("aabbccddee01_leak_3_leak", bin_by_id)
             self.assertTrue(bin_by_id["aabbccddee01_leak_3_leak"].is_on)

@@ -59,11 +59,16 @@ What is NOT claimed here (see ``GATEWAY_REMAINING_GAPS``):
 * H5901 (sub-device type 5): the gateway status read (AA 04 [sno])
   is evidenced, but the mapping from its reply to the traced
   ``H5901IotStatus`` raw layout is not, so the coordinator sends the
-  read, keeps the reply uninterpreted, and creates no H5901 entities.
-  The valve builder is never called from any live path.  The exact
-  fail-safe proof checklist and the layout-check verdict live in
-  ``gateway_blocked.py`` (``H5901_FAIL_SAFE_PROOF``,
-  ``h5901_gateway_reply_layout_check``).
+  read and publishes only a diagnostic "reply received,
+  uninterpreted" status (sno/type echo + raw hex; no online,
+  battery, signal or valve-state field is claimed).  No valve
+  write is ever routed through a gateway: no sno-addressed gateway
+  valve-write controller is traced, and the traced direct-BLE
+  valve frame carries no sno (see ``h5901_valve.py`` for the
+  guarded, experimental direct-BLE controller, which no live
+  session supplies yet).  The exact fail-safe proof checklist and
+  the layout-check verdict live in ``gateway_blocked.py``
+  (``H5901_FAIL_SAFE_PROOF``, ``h5901_gateway_reply_layout_check``).
 
 No write with pro 0x33 is ever produced by this module or by the
 gateway coordinator: the factory-flag write, the leak-volume write,
@@ -108,6 +113,8 @@ __all__ = [
     "GatewayReadError",
     "GatewayPairInfoCollector",
     "GatewayInfoResult",
+    "H5901GatewayStatus",
+    "parse_h5901_gateway_status",
     "dispatch_gateway_info_reply",
     "gateway_leak_family_for",
     "GATEWAY_LEAK_FAMILY_TYPES",
@@ -502,6 +509,39 @@ class GatewayInfoResult:
     # retained as evidence of a response, never parsed into a reading.
     raw_valid_bytes: bytes | None = None
     uninterpreted_reason: str | None = None
+    h5901_status: "H5901GatewayStatus | None" = None
+
+
+@dataclass(frozen=True, slots=True)
+class H5901GatewayStatus:
+    """Interpretable part of an H5901 gateway AA 04 status reply.
+
+    Only the shared gateway convention is interpretable: sno at
+    valid[0] and device type 5 at valid[1].  Every other byte is
+    retained as raw hex evidence; online/battery/signal/valve
+    state are unknown (the traced H5901IotStatus layout must not
+    be applied -- see gateway_blocked.h5901_gateway_reply_layout_check).
+    """
+
+    sno: int
+    device_type: int
+    raw_valid_hex: str
+    interpretation: str = "uninterpreted"
+    valve_state: None = None
+
+
+def parse_h5901_gateway_status(valid: bytes) -> H5901GatewayStatus:
+    """Parse the interpretable echo of an H5901 gateway reply."""
+    check = h5901_gateway_reply_layout_check(valid)
+    if valid[1] != 5:
+        raise GatewayReadError(
+            f"H5901 gateway status reply type {valid[1]} is not 5"
+        )
+    return H5901GatewayStatus(
+        sno=check.sno_echo,
+        device_type=valid[1],
+        raw_valid_hex=valid.hex(),
+    )
 
 
 def dispatch_gateway_info_reply(
@@ -592,6 +632,7 @@ def dispatch_gateway_info_reply(
                 "H5901IotStatus raw layout is unproven; reply kept "
                 f"uninterpreted and no valve is operated ({check.reason})"
             ),
+            h5901_status=parse_h5901_gateway_status(valid),
         )
     return GatewayInfoResult(
         sno, device_type, sku, "uninterpreted", raw_valid_bytes=valid,

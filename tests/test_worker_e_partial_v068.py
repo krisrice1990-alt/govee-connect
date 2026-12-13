@@ -493,18 +493,18 @@ class WorkerERefusalTests(unittest.TestCase):
                         "def build_time_monitor", "def parse_time_monitor"):
             self.assertNotIn(missing, source)
 
-    def test_h5127_setters_still_have_no_live_caller(self):
-        for relative in ("appliance_coordinator.py", "switch.py",
-                         "number.py", "select.py"):
+    def test_h5127_setters_live_caller_is_passive_coordinator(self):
+        self.assertIn("build_h5127_", _source("passive_sensor_coordinator.py"))
+        for relative in ("appliance_coordinator.py",):
             self.assertNotIn("build_h5127_", _source(relative), relative)
 
-    def test_fan_encrypted_oscillation_still_unwired(self):
-        self.assertNotIn(
-            "build_fan_oscillation_frame_encrypted",
+    def test_fan_encrypted_oscillation_wired_with_fallback(self):
+        self.assertIn(
+            "build_fan_oscillation_frame",
             _source("appliance_coordinator.py"))
         self.assertIn("FAN_OSCILLATION_WIRING_REFUSAL",
                       _source("community_ports_protocol.py"))
-        # The APK shake switch stays the wired oscillation frame.
+        # APK shake stays the plaintext fallback frame.
         self.assertIn("build_shake_write", _source("appliance_coordinator.py"))
 
     def test_h7130_delay_off_variant_rule_still_missing(self):
@@ -533,12 +533,14 @@ class WorkerERefusalTests(unittest.TestCase):
                          "appliance_coordinator.py"):
             self.assertNotIn("build_h6138_", _source(relative), relative)
 
-    def test_h5089_wake_sleep_colour_still_unwired(self):
+    def test_h5089_wake_sleep_wired_colour_still_unwired(self):
         coordinator, _ = make("H5089")
-        for missing in ("async_set_plug_night_light_wake",
-                        "async_set_plug_night_light_sleep",
-                        "async_set_plug_night_light_colour"):
-            self.assertFalse(hasattr(coordinator, missing), missing)
+        self.assertTrue(hasattr(
+            coordinator, "async_set_plug_night_light_wake_enabled"))
+        self.assertTrue(hasattr(
+            coordinator, "async_set_plug_night_light_sleep_enabled"))
+        self.assertFalse(hasattr(
+            coordinator, "async_set_plug_night_light_colour"))
 
     def test_heater_auto_still_not_in_mode_select(self):
         for model in ("H7136", "H7137", "H7138", "H713D", "H713E"):

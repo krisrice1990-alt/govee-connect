@@ -10,9 +10,13 @@ notifications decode encrypted or plaintext including the wire
 power-factor byte; plug advertisement on/off state
 (H5080/H5082/H5083/H5086) seeds passive state while disconnected;
 H7101/H7111 fan speed sends the captured frame (byte-identical
-to the APK gear frame, step clamped 1..12).  Fan oscillation's
-captured frame is deliberately not sent -- see
-``community_ports_protocol.FAN_OSCILLATION_WIRING_REFUSAL``.
+to the APK gear frame, step clamped 1..12).  Fan oscillation on
+those models now tries the captured V1 encrypted session first
+(experimental, hardware-unproven in this project): on handshake
+success the captured ``33 16`` frame is sent wrapped and the
+connection stays encrypted; on handshake timeout/refusal it
+falls back for that connection to the APK ``33 1F 01`` plaintext
+frame.  H7102 keeps the APK frame only.
 
 Beyond primary power this wires the mode/gear/setting frames from
 ``appliance_family_protocol`` (exact APK serializer layouts; nothing here
@@ -137,13 +141,24 @@ from .appliance_protocol import (
     parse_kettle_temperature_reply,
 )
 from .ble_connection import async_establish_ble_connection
+from .apk_trace_protocol import (
+    build_h5089_night_light_sleep_read,
+    build_h5089_night_light_sleep_write,
+    build_h5089_night_light_wake_read,
+    build_h5089_night_light_wake_write,
+    parse_h5089_night_light_sleep,
+    parse_h5089_night_light_wake,
+)
 from .community_ports_protocol import (
+    FAN_ENCRYPTED_MODELS,
     FAN_SPEED_MODELS,
     H5083_ENCRYPTED_MODELS,
     H5086_ELECTRIC_MODELS,
     PLUG_ADVERTISEMENT_STATE_MODELS,
+    FanEncryptedSession,
     H5083EncryptedSession,
     InvalidPowerPacket,
+    build_fan_oscillation_frame,
     build_fan_speed_frame,
     decode_h5086_notification,
     plug_advertisement_state_from_manufacturer_data,
@@ -200,6 +215,9 @@ H5083_PAIRING_RETRY_INTERVAL = 1.0
 H5083_PAIRING_TIMEOUT = 30.0
 # e7 handshake reply wait (one round trip, same order as auth).
 H5083_HANDSHAKE_TIMEOUT = 3.0
+# Fan encrypted-session attempt is bounded shorter: failure is a
+# plaintext fallback, not an error, so do not stall oscillation.
+FAN_HANDSHAKE_TIMEOUT = 2.0
 
 
 class PlugAuthenticationError(PreSendError):
@@ -431,13 +449,22 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.heater_auto_variant: str | None = heater_auto_builder_variant(
             self.model)
         self.plug_session = PlugSessionState(model) if model in PLUG_MODELS else None
-        # H5083-only V1 encrypted session; None for every plaintext
-        # model, so their frames are never wrapped/unwrapped.
+        # V1 encrypted session: H5083 (required) and H7101/H7111
+        # fans (experimental, attempted on oscillation, plaintext
+        # fallback per connection).  None for plaintext models, so
+        # their frames are never wrapped/unwrapped.
         self._h5083_session = (
             H5083EncryptedSession()
-            if self.model in H5083_ENCRYPTED_MODELS else None
+            if self.model in H5083_ENCRYPTED_MODELS
+            else FanEncryptedSession()
+            if self.model in FAN_ENCRYPTED_MODELS else None
         )
+        self._fan_plaintext_fallback = False
         self._h5083_handshake_waiter: asyncio.Future[bytes] | None = None
+        # H5089 night-light wake/sleep state (readback only) + waiters.
+        self.plug_night_light_wake: dict[str, int] | None = None
+        self.plug_night_light_sleep: dict[str, int] | None = None
+        self._plug_schedule_waiters: dict[int, asyncio.Future[dict]] = {}
         # Passive advertisement on/off state (upstream tuple order;
         # H5082 is (left, right), not mask-bitfield order).
         self.advertised_switch_states: tuple[bool, ...] | None = None
@@ -737,6 +764,9 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     cap = capability_for(self.model)
                     if cap.night_light_cmd is not None:
                         await self._write(build_night_light_read_frame(self.model))
+                    if self.model == "H5089":
+                        await self._write(build_h5089_night_light_wake_read())
+                        await self._write(build_h5089_night_light_sleep_read())
                     if self.model in ("H5086", "H5089"):
                         await self._write(build_child_lock_read_frame(self.model))
                     if self.model == "H5086":
@@ -912,6 +942,74 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             build_night_light_value_write_frame(self.model, value),
             build_night_light_read_frame(self.model),
             "plug night light value")
+
+    async def _plug_schedule_exchange(self, frame: bytes) -> dict:
+        """Write an H5089 wake/sleep read, await its AA reply."""
+        waiter: asyncio.Future[dict] = (
+            asyncio.get_running_loop().create_future())
+        self._plug_schedule_waiters[frame[1]] = waiter
+        try:
+            await self._write(frame)
+            return await asyncio.wait_for(waiter, 5.0)
+        except TimeoutError:
+            raise TimeoutError(
+                f"Govee {self.model}: no night-light schedule reply "
+                f"to cmd 0x{frame[1]:02x}") from None
+        finally:
+            if self._plug_schedule_waiters.get(frame[1]) is waiter:
+                del self._plug_schedule_waiters[frame[1]]
+
+    async def _async_set_plug_night_light_schedule(
+            self, *, wake: bool, enabled: bool) -> dict:
+        """Toggle H5089 wake/sleep enable, preserving every other
+        field from a fresh device read (extra/repeat/RGB/kelvin
+        semantics are untraced, so they are never invented).
+        Refuses pre-write when the read does not answer/parse;
+        state is published only from the readback.  Experimental.
+        """
+        if self.model != "H5089":
+            raise InsufficientEvidenceError(
+                f"{self.model}: night-light wake/sleep grammar is "
+                "evidenced for H5089 only")
+        if type(enabled) is not bool:
+            raise ValueError("enabled must be a bool")
+        feature = "plug night light wake" if wake else "plug night light sleep"
+        self._enforce_not_cloud_only(feature)
+        read_frame = (build_h5089_night_light_wake_read() if wake
+                      else build_h5089_night_light_sleep_read())
+        builder = (build_h5089_night_light_wake_write if wake
+                   else build_h5089_night_light_sleep_write)
+        async with self._lock:
+            await self._ensure_connected()
+            if self.plug_session is None:
+                raise PlugSwitchError(f"Govee {self.model}: not a plug session")
+            await self._plug_authenticate()
+            if self.plug_session.authenticated is not True:
+                raise PlugAuthenticationError(
+                    f"Govee {self.model}: plug session is not "
+                    "authenticated; command not sent")
+            current = await self._plug_schedule_exchange(read_frame)
+            merged = dict(current)
+            merged["enable"] = 1 if enabled else 0
+            await self._write(builder(**merged))
+            actual = await self._plug_schedule_exchange(read_frame)
+            self.async_set_updated_data(self._snapshot())
+            self._reset_disconnect_timer()
+        if bool(actual.get("enable")) is not enabled:
+            raise ValueError(
+                f"Govee {self.model}: {feature} readback enable is "
+                f"{actual.get('enable')!r}, not requested {enabled!r}")
+        return actual
+
+    async def async_set_plug_night_light_wake_enabled(
+            self, enabled: bool) -> dict:
+        return await self._async_set_plug_night_light_schedule(
+            wake=True, enabled=enabled)
+
+    async def async_set_plug_night_light_sleep_enabled(
+            self, enabled: bool) -> dict:
+        return await self._async_set_plug_night_light_schedule(
+            wake=False, enabled=enabled)
 
     async def async_set_plug_total(self, on: bool) -> None:
         await self._async_plug_extra_write(
@@ -1260,6 +1358,31 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._require("shake")
         assert self.family is not None
         if self.family.family == "fan_h7111":
+            if self.model in FAN_ENCRYPTED_MODELS:
+                # Captured oscillation lives in a V1 encrypted
+                # session (33 16); the APK frame is 33 1F 01.
+                # Try the session once per connection; success
+                # sends 33 16 wrapped (and this connection stays
+                # encrypted), failure falls back to the APK frame
+                # plaintext for this connection.  Experimental.
+                self._enforce_not_cloud_only("fan oscillation")
+                async with self._lock:
+                    await self._ensure_connected()
+                    await self._ensure_h5083_session()
+                    session = self._h5083_session
+                    encrypted = bool(
+                        session is not None
+                        and session.session_key is not None)
+                    frame = (build_fan_oscillation_frame(enabled)
+                             if encrypted
+                             else build_shake_write(self.model, enabled))
+                    self._capture_report_token("family")
+                    await self._write(frame)
+                    self.shake_on = enabled
+                    self.async_set_updated_data(self._snapshot())
+                    await self._write(build_shake_query(self.model))
+                    self._reset_disconnect_timer()
+                return
             frame = build_shake_write(self.model, enabled)
 
             def optimistic() -> None:
@@ -1741,6 +1864,9 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         session = self._h5083_session
         if session is None or session.session_key is not None:
             return
+        is_fan = self.model in FAN_ENCRYPTED_MODELS
+        if is_fan and self._fan_plaintext_fallback:
+            return  # already refused/timed out on this connection
         waiter: asyncio.Future[bytes] = (
             asyncio.get_running_loop().create_future()
         )
@@ -1748,8 +1874,19 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             await self._write(session.handshake_frame(1))
             reply = await asyncio.wait_for(
-                waiter, H5083_HANDSHAKE_TIMEOUT)
+                waiter,
+                FAN_HANDSHAKE_TIMEOUT if is_fan
+                else H5083_HANDSHAKE_TIMEOUT)
         except TimeoutError:
+            if is_fan:
+                # Plaintext firmware / no encrypted session: fall
+                # back to APK frames for this connection only.
+                session.invalidate()
+                self._fan_plaintext_fallback = True
+                _LOGGER.debug(
+                    "Govee %s: fan encrypted handshake timed out; "
+                    "plaintext fallback this connection", self.model)
+                return
             raise PlugAuthenticationError(
                 f"Govee {self.model}: timed out waiting for the "
                 "encrypted-session handshake reply; no plug command "
@@ -1762,6 +1899,9 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             session.accept_handshake_reply(reply)
         except ValueError as err:
             session.invalidate()
+            if is_fan:
+                self._fan_plaintext_fallback = True
+                return
             raise PlugAuthenticationError(
                 f"Govee {self.model}: encrypted-session handshake "
                 "reply did not validate; no plug command was sent"
@@ -1891,6 +2031,7 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.plug_session.invalidate_authentication()
         if self._h5083_session is not None:
             self._h5083_session.invalidate()
+        self._fan_plaintext_fallback = False
         handshake_waiter = self._h5083_handshake_waiter
         if handshake_waiter is not None and not handshake_waiter.done():
             if fail_waiters:
@@ -1988,22 +2129,21 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _notify(self, _sender: int, data: bytearray) -> None:
         frame = bytes(data)
-        if self.plug_session is not None:
-            # H5083 handshake reply arrives before a session key
-            # exists; hand the raw frame to the waiter, which
-            # validates/unwraps it under the static key.
+        # Encrypted-session handling (H5083 plug, H7101/H7111 fan):
+        # handshake reply arrives before a session key exists; hand
+        # the raw frame to the waiter, which validates/unwraps it
+        # under the static key.  Once established, unwrap inbound.
+        # With no session key (plaintext fallback) frames pass
+        # through untouched -- never try to decrypt plaintext.
+        session = self._h5083_session
+        if session is not None:
             handshake_waiter = self._h5083_handshake_waiter
             if handshake_waiter is not None and not handshake_waiter.done():
-                # Only an e7 frame under the static key resolves
-                # the handshake; unrelated notifications arriving
-                # first are dropped, not mistaken for the reply.
-                session = self._h5083_session
-                plain = session.unwrap(frame) if session else None
+                plain = session.unwrap(frame)
                 if plain is not None and plain[0] == 0xE7:
                     handshake_waiter.set_result(frame)
                 return
-            session = self._h5083_session
-            if session is not None and session.session_key is not None:
+            if session.session_key is not None:
                 unwrapped = session.unwrap(frame)
                 if unwrapped is None:
                     _LOGGER.debug(
@@ -2011,8 +2151,33 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         self.address)
                     return
                 frame = unwrapped
+        if self.plug_session is not None:
             _LOGGER.debug("Appliance rx %s: %s", self.address,
                           self._frame_for_log(frame))
+            # H5089 night-light wake/sleep replies (AA 29 / AA 28).
+            if self.model == "H5089" and len(frame) == 20 \
+                    and frame[0] == 0xAA and frame[1] in (0x28, 0x29):
+                checksum = 0
+                for byte in frame[:19]:
+                    checksum ^= byte
+                if checksum == frame[19]:
+                    try:
+                        parsed = (
+                            parse_h5089_night_light_wake(frame[2:19])
+                            if frame[1] == 0x29
+                            else parse_h5089_night_light_sleep(frame[2:19]))
+                    except ValueError:
+                        parsed = None
+                    if parsed is not None:
+                        if frame[1] == 0x29:
+                            self.plug_night_light_wake = parsed
+                        else:
+                            self.plug_night_light_sleep = parsed
+                        waiter = self._plug_schedule_waiters.get(frame[1])
+                        if waiter is not None and not waiter.done():
+                            waiter.set_result(parsed)
+                        self.async_set_updated_data(self._snapshot())
+                        return
             if self.model in H5086_ELECTRIC_MODELS:
                 # ee19 electric notification, encrypted or
                 # plaintext firmware, incl. wire power factor.
@@ -2449,6 +2614,12 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             },
             "plug_switch_states": self.plug_session.switch_states if self.plug_session else None,
             "plug_night_light": self.plug_session.night_light if self.plug_session else None,
+            "plug_night_light_wake": self.plug_night_light_wake,
+            "plug_night_light_sleep": self.plug_night_light_sleep,
+            "fan_encrypted_session": bool(
+                self._h5083_session is not None
+                and self._h5083_session.session_key is not None),
+            "fan_plaintext_fallback": self._fan_plaintext_fallback,
             "plug_child_lock": self.plug_session.child_lock if self.plug_session else None,
             "plug_indicator_not_disturb": (
                 self.plug_session.indicator_not_disturb

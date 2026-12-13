@@ -48,7 +48,9 @@ Copied / derived sources
   docstring misstated.
   See custom_components/govee_connect/LICENSE.bluetooth-devices-Apache-2.0.
 
-- lasswellt/govee-homeassistant (H60B0 top-zone ripple frame,
+- lasswellt/govee-homeassistant (H5192/H5194 meat-probe ptReal
+  register map/frames in meat_probe_protocol.py, #174/#185/#197;
+  H60B0 top-zone ripple frame,
   issue #211; H1232/H1252 zone-frame identification, issue
   #223, not ported): MIT, Copyright (c) 2021 Florian Lagg
   (@LaggAt), Copyright (c) 2025-2026 Tom Lasswell (@lasswellt).

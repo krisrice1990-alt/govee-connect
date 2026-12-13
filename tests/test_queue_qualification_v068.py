@@ -238,7 +238,9 @@ class LanCapabilityResolutionTests(unittest.TestCase):
         self.assertEqual(profile.source, lan_caps.LAN_CAPABILITY_SOURCE_INSTALLED)
         self.assertFalse(profile.supports_color_temp)
         self.assertFalse(profile.supports_scenes)
-        for sku in ("H1250", "R16D0", "H9999"):
+        # H1250 left this list in batch B: its recorded whole-light
+        # LAN row (0x17) now resolves even without an installed row.
+        for sku in ("R16D0", "H9999"):
             with self.subTest(sku=sku):
                 profile = lan_caps.resolve_lan_capabilities(
                     sku, None, const.BATCH4_LAN_ROUTED_SKUS

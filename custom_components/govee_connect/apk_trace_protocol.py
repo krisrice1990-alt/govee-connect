@@ -433,8 +433,33 @@ def build_h5127_radar_sensitivity_read() -> bytes:
     return build_frame(PRO_READ, 0x1A, bytes([4]))
 
 
+def _settings_byte(value: int, name: str) -> int:
+    if type(value) is not int or not 0 <= value <= 0xFF:
+        raise ValueError(f"{name} must be an int in 0..255")
+    return value
+
+
 def build_h5127_radar_sensitivity_write(value: int) -> bytes:
-    return build_frame(PRO_WRITE, 0x1A, bytes([4, value & 0xFF]))
+    """Write ``33 1A 04 <value>``; value is one raw byte.
+
+    No UI range/unit for the byte is in the traced evidence, so
+    out-of-byte values refuse instead of being masked/truncated.
+    """
+    return build_frame(
+        PRO_WRITE, 0x1A, bytes([4, _settings_byte(value, "radar sensitivity")]))
+
+
+def parse_h5127_radar_sensitivity(valid: bytes) -> int:
+    """Radar sensitivity from an ``AA 1A`` reply's valid bytes.
+
+    Layout is the status-frame layout already parsed in
+    ``sensor_family_protocol.parse_h5127_status_frames``: valid[0]
+    is the selector 4 and the value is valid[3].  Anything else
+    refuses -- a reply that does not match is not a readback.
+    """
+    if len(valid) < 4 or valid[0] != 4:
+        raise ValueError("not an H5127 radar-sensitivity reply")
+    return valid[3]
 
 
 def build_h5127_only_identify_human_read() -> bytes:
@@ -443,7 +468,20 @@ def build_h5127_only_identify_human_read() -> bytes:
 
 
 def build_h5127_only_identify_human_write(on: bool) -> bytes:
+    if type(on) is not bool:
+        raise ValueError("only-identify-human must be a bool")
     return build_frame(PRO_WRITE, 0x1F, bytes([1, 1 if on else 0]))
+
+
+def parse_h5127_only_identify_human(valid: bytes) -> bool:
+    """Only-identify-human from an ``AA 1F`` reply: valid[0] in {0, 1}.
+
+    This is the status-frame field (valid[0] == 1 means on); an
+    unknown byte refuses instead of reading as off.
+    """
+    if not valid or valid[0] not in (0, 1):
+        raise ValueError("not an H5127 only-identify-human reply")
+    return valid[0] == 1
 
 
 def build_h5127_config_params_read() -> bytes:
@@ -451,16 +489,42 @@ def build_h5127_config_params_read() -> bytes:
     return build_frame(PRO_READ, 5, bytes([1]))
 
 
-def build_h5127_config_params_write(a: int, b: int, c: int) -> bytes:
-    """Payload [1] + three signed 16-bit big-endian values.
+@dataclass(frozen=True)
+class H5127ConfigParams:
+    """Cmd-5 config triple, in wire order.
 
-    Parameter meanings were not traced to UI callers; do not label
-    them (distance/judge/exclusion guesses are not evidence).
+    The status-frame parser labels these positions check_distance /
+    no_human_judge_time / has_human_judge_time (unsigned); the write
+    serializer is signed 16-bit, so this settings parser keeps the
+    signed form to round-trip exact bytes.  Units are not traced.
     """
+
+    check_distance: int
+    no_human_judge_time: int
+    has_human_judge_time: int
+
+
+def build_h5127_config_params_write(a: int, b: int, c: int) -> bytes:
+    """Payload [1] + three signed 16-bit big-endian values."""
+    for value in (a, b, c):
+        if type(value) is not int or not -0x8000 <= value <= 0x7FFF:
+            raise ValueError("config params must be signed 16-bit ints")
     payload = bytes([1]) + b"".join(
         value.to_bytes(2, "big", signed=True) for value in (a, b, c)
     )
     return build_frame(PRO_WRITE, 5, payload)
+
+
+def parse_h5127_config_params(valid: bytes) -> H5127ConfigParams:
+    """Config triple from an ``AA 05`` reply: valid[0] == 1, then
+    three big-endian 16-bit values at valid[1:7]."""
+    if len(valid) < 7 or valid[0] != 1:
+        raise ValueError("not an H5127 config-params reply")
+    values = [
+        int.from_bytes(valid[offset:offset + 2], "big", signed=True)
+        for offset in (1, 3, 5)
+    ]
+    return H5127ConfigParams(*values)
 
 
 # ---------------------------------------------------------------------------
@@ -474,12 +538,14 @@ def build_h5129_light_sensor_switch_read() -> bytes:
 
 
 def build_h5129_light_sensor_switch_write(on: bool) -> bytes:
+    if type(on) is not bool:
+        raise ValueError("light-sensor switch must be a bool")
     return build_frame(PRO_WRITE, 3, bytes([1 if on else 0]))
 
 
 def parse_h5129_light_sensor_switch(valid: bytes) -> bool:
-    if not valid:
-        raise ValueError("empty light-sensor switch reply")
+    if not valid or valid[0] not in (0, 1):
+        raise ValueError("not an H5129 light-sensor switch reply")
     return valid[0] == 1
 
 
@@ -493,7 +559,7 @@ def build_h5129_distance_level_read() -> bytes:
 
 def build_h5129_distance_level_write(level: int) -> bytes:
     """Payload [threshold, pulse=1, window=0, level]."""
-    if level not in H5129_DISTANCE_THRESHOLDS:
+    if type(level) is not int or level not in H5129_DISTANCE_THRESHOLDS:
         raise ValueError("distance level must be 0, 1 or 2")
     return build_frame(
         PRO_WRITE, 1, bytes([H5129_DISTANCE_THRESHOLDS[level], 1, 0, level])
@@ -519,6 +585,12 @@ def parse_h5129_distance_level(valid: bytes) -> H5129DistanceReply:
             if threshold == byte:
                 level = candidate
                 break
+    if level not in H5129_DISTANCE_THRESHOLDS:
+        # Neither the recorded level nor the threshold byte names a
+        # known level: refuse instead of publishing an invented one.
+        raise ValueError(
+            f"H5129 distance reply names no known level "
+            f"(threshold={threshold}, recorded={recorded})")
     return H5129DistanceReply(threshold, pulse, window, recorded, level)
 
 
@@ -532,7 +604,12 @@ def parse_h5129_distance_level(valid: bytes) -> H5129DistanceReply:
 
 
 def _rgb_kelvin_tail(rgb: int, kelvin: int | None) -> bytes:
-    tail = (rgb & 0xFFFFFF).to_bytes(3, "big")
+    if type(rgb) is not int or not 0 <= rgb <= 0xFFFFFF:
+        raise ValueError("rgb must be an int in 0..0xFFFFFF")
+    if kelvin is not None and (type(kelvin) is not int
+                               or not 0 <= kelvin <= 0xFFFF):
+        raise ValueError("kelvin must be an int in 0..65535 or None")
+    tail = rgb.to_bytes(3, "big")
     tail += (kelvin or 0).to_bytes(2, "little")
     return tail
 
@@ -558,13 +635,13 @@ def build_h5089_night_light_wake_write(
     field after wakeTime; its UI meaning was not traced."""
     head = bytes(
         [
-            enable & 0xFF,
-            end_brightness & 0xFF,
-            min(max(wake_hour, 0), 23),
-            min(max(wake_minute, 0), 59),
-            repeat & 0xFF,
-            wake_time & 0xFF,
-            extra & 0xFF,
+            _settings_byte(enable, "enable"),
+            _settings_byte(end_brightness, "end_brightness"),
+            min(max(_settings_byte(wake_hour, "wake_hour"), 0), 23),
+            min(max(_settings_byte(wake_minute, "wake_minute"), 0), 59),
+            _settings_byte(repeat, "repeat"),
+            _settings_byte(wake_time, "wake_time"),
+            _settings_byte(extra, "extra"),
         ]
     )
     return build_frame(PRO_WRITE, 0x29, head + _rgb_kelvin_tail(rgb, kelvin))
@@ -582,6 +659,10 @@ def parse_h5089_night_light_wake(valid: bytes) -> dict[str, int]:
         "wake_time": valid[5],
         "extra": valid[6],
         "rgb": int.from_bytes(valid[7:10], "big"),
+        # APK reply parser ignores kelvin; kept here so a
+        # read-merge-write preserves it instead of zeroing it.
+        "kelvin": (int.from_bytes(valid[10:12], "little")
+                   if len(valid) >= 12 else 0),
     }
 
 
@@ -603,11 +684,11 @@ def build_h5089_night_light_sleep_write(
     RGB(3 BE), kelvin(2 LE)]."""
     head = bytes(
         [
-            enable & 0xFF,
-            start_brightness & 0xFF,
-            close_time & 0xFF,
-            cur_time & 0xFF,
-            extra & 0xFF,
+            _settings_byte(enable, "enable"),
+            _settings_byte(start_brightness, "start_brightness"),
+            _settings_byte(close_time, "close_time"),
+            _settings_byte(cur_time, "cur_time"),
+            _settings_byte(extra, "extra"),
         ]
     )
     return build_frame(PRO_WRITE, 0x28, head + _rgb_kelvin_tail(rgb, kelvin))
@@ -623,6 +704,8 @@ def parse_h5089_night_light_sleep(valid: bytes) -> dict[str, int]:
         "cur_time": valid[3],
         "extra": valid[4],
         "rgb": int.from_bytes(valid[5:8], "big"),
+        "kelvin": (int.from_bytes(valid[8:10], "little")
+                   if len(valid) >= 10 else 0),
     }
 
 

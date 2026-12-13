@@ -189,14 +189,13 @@ class BlockedRecordBatch4Tests(unittest.TestCase):
         self.assertIn("NO_DEDICATED_LOCAL_REGISTRY", h5054.unblocker)
         self.assertIn("no SDR capture was performed", h5054.unblocker)
 
-    def test_h5127_setters_and_fan_oscillation_still_refused(self):
+    def test_h5127_setters_and_fan_oscillation_wired_experimental(self):
         boundary = family.source_only_boundary("H5127", "presence_extras")
         self.assertIsNotNone(boundary)
         assert boundary is not None
         self.assertFalse(boundary.live_acquisition)
-        self.assertIn("production-unimported", boundary.evidenced)
-        self.assertIn("reply parsers", boundary.missing)
-        self.assertIn("config-param meanings", boundary.missing)
+        self.assertIn("wired experimental", boundary.evidenced)
+        self.assertIn("hardware proof", boundary.missing)
         self.assertIn("33 16", ports.FAN_OSCILLATION_WIRING_REFUSAL)
         self.assertIn("hardware encrypted-session test",
                       ports.FAN_OSCILLATION_WIRING_REFUSAL)

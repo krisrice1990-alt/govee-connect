@@ -114,9 +114,10 @@ including basic discovery and pairing.
    advertises on base MAC+1; H7101/H7111 only) and that the device
    identity/address shown is the base address.
 1. **Fan speed:** set each gear/speed step 1-12 and record whether
-   the fan follows; note the firmware. (Oscillation still sends the
-   APK-derived frame; record whether it works — a capture of the
-   app toggling oscillation would settle a known frame disagreement.)
+   the fan follows; note the firmware. Oscillation tries the
+   captured encrypted session first and falls back to the APK
+   frame; record whether it works and the diagnostics
+   fan_encrypted_session / fan_plaintext_fallback values.
 2. **H60B0:** set bottom-zone colour temperature (2000K, 4000K,
    9000K) and top-zone ripple flow speed; record which zone changes
    for each, plus firmware.
@@ -208,13 +209,16 @@ hygrometer next to the sensor for at least 30 minutes).
    details.
 4. **H5127 presence:** occupancy/motion must change as you enter,
    stay still, and leave the room. Record response times and any
-   stuck states. Presence "extras" (radar sensitivity etc.) are not
-   live local yet.
+   stuck states. Presence settings (only-identify-human, radar
+   sensitivity, config params) are experimental: change each,
+   confirm the readback matches and the app shows the same value.
 5. **H5129:** climate entities are labelled "(unverified)" and may be
    wrong — the app classifies this as an outdoor motion sensor. The
    useful test is an advertisement capture (as step 3) at idle, with
    motion in the dark, motion in light, and repeated triggers, plus
-   firmware and gateway binding state.
+   firmware and gateway binding state. The experimental light-sensor
+   switch and distance-level settings should also be toggled and
+   compared with the app.
 6. **Buttons/window/vibration/pressure:** trigger each and confirm
    the event/binary sensor changes once per trigger, with no phantom
    repeats.

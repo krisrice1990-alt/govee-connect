@@ -50,6 +50,18 @@ async def async_setup_entry(
         from .cloud_entities import async_setup_cloud_platform
         async_setup_cloud_platform("select", hass, entry, async_add_entities)
         return
+    from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
+    if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
+        if entry.runtime_data.model == "H5129":
+            async_add_entities(
+                [GoveeH5129DistanceLevelSelect(entry.runtime_data)]
+            )
+        return
+    from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
+    if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
+        from .sensor_settings_entities import sensor_setting_select_entities
+        async_add_entities(sensor_setting_select_entities(entry.runtime_data))
+        return
     from .appliance_coordinator import GoveeApplianceCoordinator
     if isinstance(entry.runtime_data, GoveeApplianceCoordinator):
         from .appliance_control_entities import appliance_select_entities
@@ -229,3 +241,42 @@ class GoveeH60B0MusicEffectSelect(GoveeBLEEntity, SelectEntity):
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="device_command_failed") from err
+
+
+class GoveeH5129DistanceLevelSelect(SelectEntity):
+    """H5129 motion distance/sensitivity level (APK cmd 0x01).
+
+    Levels 0/1/2 map to threshold bytes 0x50/0x28/0x14 in the
+    traced grammar; state is read back over GATT, never assumed.
+    """
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_name = "Motion distance level"
+    _attr_options = ["0", "1", "2"]
+
+    def __init__(self, coordinator) -> None:
+        self.coordinator = coordinator
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}"
+            "_motion_distance_level"
+        )
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def current_option(self) -> str | None:
+        level = self.coordinator.motion_settings.distance_level
+        return None if level is None else str(level)
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            self.coordinator.async_add_listener(self.async_write_ha_state)
+        )
+        try:
+            await self.coordinator.async_read_h5129_motion_settings()
+        except Exception:  # noqa: BLE001 - unknown until a read succeeds
+            pass
+
+    async def async_select_option(self, option: str) -> None:
+        await self.coordinator.async_set_h5129_distance_level(int(option))
+        self.async_write_ha_state()

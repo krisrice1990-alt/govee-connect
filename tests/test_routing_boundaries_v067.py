@@ -253,8 +253,11 @@ class GatewayGrammarSeparationTests(unittest.TestCase):
     are tested.  Batch 2 (v0.6.8 queue) wired the *read* grammar to
     a live gateway session (gateway_protocol.py / gateway_coordinator.py
     only): the write builders (factory-flag reset, leak volume,
-    H5310 close-warn, H5901 valve) stay unwired by every production
-    module.  Every remaining blocked item carries a registered
+    H5310 close-warn) stay unwired by every production module.
+    Batch C: the H5901 valve builder is named only by the guarded
+    experimental direct-BLE controller (h5901_valve.py, opt-in,
+    no live session supplies it; gateway routing refused).
+    Every remaining blocked item carries a registered
     boundary or refusal naming the missing live dependency."""
 
     def test_apk_trace_grammar_not_wired_live(self):
@@ -268,8 +271,10 @@ class GatewayGrammarSeparationTests(unittest.TestCase):
             "parse_h5901_iot_status", "build_h5901_gateway_status_read",
         ):
             self.assertTrue(callable(getattr(grammar, name)), name)
-        # Live callers (batch 2): only the gateway read path imports
-        # the pure grammar.  No other production module may.
+        # Live callers: the gateway read path (batch 2) and, batch A,
+        # the H5129 motion-settings GATT session in the passive
+        # coordinator (cmds 0x01/0x03 only).  No other production
+        # module may import the pure grammar.
         import re
 
         importers = {
@@ -281,7 +286,9 @@ class GatewayGrammarSeparationTests(unittest.TestCase):
                 path.read_text(), re.MULTILINE)
         }
         self.assertEqual(
-            importers, {"gateway_protocol.py", "gateway_coordinator.py"})
+            importers, {"gateway_protocol.py", "gateway_coordinator.py",
+                        "passive_sensor_coordinator.py",
+                        "appliance_coordinator.py", "h5901_valve.py"})
         # The write builders are never imported by any production
         # module: no factory reset, volume, close-warn or valve write
         # can reach a device through this code.  (apk_trace_protocol.py
@@ -294,9 +301,10 @@ class GatewayGrammarSeparationTests(unittest.TestCase):
                 "build_gateway_factory_flag_write",
                 "build_leak_volume_frame",
                 "build_h5310_close_warn_frame",
-                "build_h5901_valve_frame",
             ):
                 self.assertNotIn(builder, text, path.name)
+            if path.name != "h5901_valve.py":
+                self.assertNotIn("build_h5901_valve_frame", text, path.name)
 
     def test_gateway_items_have_registered_live_blockers(self):
         import importlib

@@ -341,11 +341,11 @@ class FanSpeedWiringTests(unittest.IsolatedAsyncioTestCase):
         await coordinator.async_set_gear(99)
         self.assertEqual(client.writes[0][:4], b"\x33\x05\x01\x63")
 
-    def test_oscillation_refusal_documented_not_sent(self):
+    def test_oscillation_wired_experimental_documented(self):
         self.assertIn("V1 encrypted", ports.FAN_OSCILLATION_WIRING_REFUSAL)
         source = (PKG / "appliance_coordinator.py").read_text()
-        self.assertNotIn("build_fan_oscillation_frame", source)
-        self.assertIn("FAN_OSCILLATION_WIRING_REFUSAL", source)
+        self.assertIn("build_fan_oscillation_frame", source)
+        self.assertIn("_fan_plaintext_fallback", source)
 
 
 class H60B0WiringTests(unittest.TestCase):

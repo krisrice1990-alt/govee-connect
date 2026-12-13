@@ -528,8 +528,12 @@ class LockShakeTests(unittest.IsolatedAsyncioTestCase):
         groups = ent_mod.appliance_control_entities(coordinator)
         switch = entity(groups, "switch", "Oscillation")
         await switch.async_turn_on()
-        self.assertEqual(client.writes[0].hex(),
+        # Encrypted handshake attempted first (no reply from the
+        # fake), then plaintext fallback APK frame + readback.
+        self.assertEqual(len(client.writes), 3)
+        self.assertEqual(client.writes[1].hex(),
                          "331f01010000000000000000000000000000002c")
+        self.assertTrue(coordinator._fan_plaintext_fallback)
         coordinator._notify(
             0, bytearray(frame(0xAA, 0x1F, bytes((1, 0)))))
         self.assertFalse(switch.is_on)

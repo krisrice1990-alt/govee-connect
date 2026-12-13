@@ -1335,18 +1335,17 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         "occupancy/motion advertisement parsed and wired; status-"
         "frame fields parsed from earlier APK evidence "
         "(H5127ParseUtils.parseIotStatus4Detail, IoT dispatch); "
-        "none of those class/field names occur in 7.6.21 text; "
-        "pure direct-BLE setter builders exist from targeted smali "
-        "(apk_trace_protocol: radar sensitivity AA/33 1A [4], "
-        "only-identify-human 1F, config params 05 [1]+3x int16be) "
-        "and are production-unimported",
-        "any evidenced local transport caller: GATT service/"
-        "characteristic, session, or notification registration that "
-        "elicits the status frames or accepts the setter frames "
-        "from the sensor itself; the setters' reply parsers, value "
-        "ranges/units, config-param meanings and firmware gates "
-        "(beyond the radar BLE SW >= 1.00.10 status gate) are also "
-        "untraced, so no setter is wired",
+        "direct-BLE setters from targeted smali (radar sensitivity "
+        "AA/33 1A [4], only-identify-human 1F, config params 05 "
+        "[1]+3x int16be) are wired experimental over the shared "
+        "control characteristics with read-first/readback guards "
+        "(passive_sensor_coordinator + sensor_settings_entities)",
+        "hardware proof that this sensor answers those frames on "
+        "the shared characteristics, the radar value UI range/unit, "
+        "config-param units, a readable BLE software version for "
+        "the radar >= 1.00.10 gate (a successful radar read is the "
+        "gate evidence used), and acquisition of the remaining "
+        "status fields (state triple, target exclusion) locally",
         "BLE capture of the app opening H5127 settings/detail over "
         "Bluetooth (not Wi-Fi/IoT): GATT UUIDs, writes, notification "
         "frames, firmware version (radar gate is BLE SW >= 1.00.10)",
@@ -1354,9 +1353,12 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
     ("H5129", "motion"): SourceOnlyBoundary(
         "H5129", "motion",
         "APK catalogue/router/linkage lists place H5129 in the "
-        "H5121 motion family (Outdoor Motion Sensor); a community "
-        "reference parses a 6-byte climate payload reusing the "
-        "H5075 fixture; 7.6.21 contains no H5129 parser or layout",
+        "H5121 motion family (Outdoor Motion Sensor); motion-"
+        "settings grammar (cmd 0x01 distance level, cmd 0x03 "
+        "light-sensor switch) is wired experimental with read-"
+        "first/readback guards; a community reference parses a "
+        "6-byte climate payload reusing the H5075 fixture; 7.6.21 "
+        "contains no H5129 advertisement parser or layout",
         "the motion advertisement layout, and proof whether the "
         "climate payload is real or a reference error",
         "raw advertisement + scan-response captures (name, company "
@@ -1368,10 +1370,12 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         "H5089", "night_light_colour",
         "night-light switch/value traced from targeted smali "
         "(33 1B 01 01 <on> / 01 02 <value>, read AA 1B 01) and "
-        "implemented in plug_protocol; RGB colour layout is not "
-        "in the extract (lasswellt RGB is account/AWS)",
-        "the night-light RGB colour payload and wake/sleep "
-        "0x29/0x28 field semantics",
+        "implemented in plug_protocol; wake/sleep 0x29/0x28 "
+        "enable toggles wired experimental as read-merge-write "
+        "preserving untraced fields; steady RGB colour layout is "
+        "not in the extract (lasswellt RGB is account/AWS)",
+        "the steady night-light RGB colour payload and the "
+        "wake/sleep extra/repeat/wake_time field semantics",
         "BLE capture of the app colouring the H5089 night light "
         "and setting wake/sleep timers: exact write frames + "
         "replies, plug firmware version",
@@ -1593,12 +1597,15 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         "H5901", "water_timer",
         "pure APK grammar traced (apk_trace_protocol.py): IoT status "
         "parser, direct-BLE read builders, gateway status read and "
-        "valve frame builder; the valve frame builder is imported by "
-        "no production module. A "
-        "gateway entry now exists (H5042/H5043/H5044, "
-        "gateway_coordinator.py) and the coordinator sends the "
-        "evidenced AA 04 [sno] status read, but keeps the reply "
-        "uninterpreted and creates no H5901 entities",
+        "direct-BLE valve frame. A gateway entry exists "
+        "(H5042/H5043/H5044, gateway_coordinator.py); batch C "
+        "publishes a diagnostic uninterpreted-status entity from "
+        "the AA 04 reply (sno/type echo + raw hex, valve state "
+        "unknown) and codes the guarded experimental direct-BLE "
+        "valve controller (h5901_valve.py, opt-in, bounded, "
+        "readback-verified envelope only) with no live session "
+        "supplying it; valve writes through a gateway are "
+        "refused (no sno-addressed gateway valve frame traced)",
         "the mapping from the AA 04 gateway status reply to the "
         "traced H5901IotStatus raw layout, a direct-BLE session "
         "proof, a Developer-API capability dump, and fail-safe valve "

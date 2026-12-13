@@ -72,6 +72,7 @@ from .gateway_protocol import (
     GATEWAY_MODELS,
     GatewayEnumerationError,
     GatewayInfoResult,
+    H5901GatewayStatus,
     GatewayPairInfoCollector,
     GatewayReadError,
     GatewaySessionError,
@@ -122,6 +123,9 @@ class GatewayCoordinatorData:
     uninterpreted_snos: tuple[int, ...] = ()
     # snos whose info read failed or did not validate on the last poll.
     unreadable_snos: tuple[int, ...] = ()
+    # sno -> H5901 diagnostic status (reply received, uninterpreted;
+    # sno/type echo + raw hex only, valve state unknown).
+    h5901_statuses: dict[int, H5901GatewayStatus] = field(default_factory=dict)
 
 
 class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
@@ -154,6 +158,7 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         self._enumerated = False
         self._uninterpreted: dict[int, str] = {}
         self._unreadable: set[int] = set()
+        self._h5901: dict[int, H5901GatewayStatus] = {}
         # sno -> (device_type, identifier) from the last enumeration;
         # a changed identity at the same sno is a different physical
         # leaf and must not inherit the old leaf's reading.
@@ -193,6 +198,31 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             if self.leak_reading(sno) is not None
         )
 
+    def h5901_status(self, sno: int) -> H5901GatewayStatus | None:
+        """Diagnostic H5901 status for sno, or None (unknown)."""
+        if sno in self._unreadable or sno not in self._current_snos():
+            return None
+        return self._h5901.get(sno)
+
+    async def async_h5901_valve(self, *args: object, **kwargs: object) -> None:
+        """Refuse valve operation through a gateway (batch C).
+
+        No sno-addressed gateway valve-write controller is traced
+        in the supplied evidence and the traced direct-BLE valve
+        frame carries no sno, so routing it through this gateway
+        would be invented protocol.  The guarded experimental
+        direct-BLE controller lives in h5901_valve.py; no live
+        direct session supplies it yet (H5901 identity/GATT and
+        read-reply layouts are untraced).
+        """
+        raise GatewaySessionError(
+            "H5901 valve operation through a gateway is refused: "
+            "no sno-addressed gateway valve-write frame is traced "
+            "in the supplied evidence; the traced valve frame is "
+            "direct-BLE only (see h5901_valve.py, experimental, "
+            "explicit opt-in, valve state unknown)"
+        )
+
     def is_unreadable(self, sno: int) -> bool:
         """Whether this sno's last read failed (value is unknown)."""
         return sno in self._unreadable
@@ -205,6 +235,7 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             ("_trackers", dict), ("_leaks", dict),
             ("_sub_devices", list), ("_uninterpreted", dict),
             ("_unreadable", set), ("_leaf_identities", dict),
+            ("_h5901", dict),
         ):
             if not hasattr(self, name):
                 setattr(self, name, factory())
@@ -217,6 +248,7 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         self._ensure_state()
         self._leaks.pop(sno, None)
         self._uninterpreted.pop(sno, None)
+        self._h5901.pop(sno, None)
         for tracker in self._trackers.values():
             tracker.remove_sno(sno)
 
@@ -249,6 +281,7 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         known = (
             set(self._leaf_identities) | set(self._leaks)
             | set(self._uninterpreted) | set(self._unreadable)
+            | set(self._h5901)
         )
         for tracker in self._trackers.values():
             known |= tracker.snos
@@ -599,12 +632,16 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             self._uninterpreted.pop(result.sno, None)
         elif result.kind == "uninterpreted":
             # Readable but untraced: any prior interpreted reading
-            # for this sno is no longer publishable.
+            # for this sno is no longer publishable.  An H5901 reply
+            # additionally publishes its diagnostic status (echo +
+            # raw hex only; no field is interpreted).
             self._invalidate_sno(result.sno)
             self._unreadable.discard(result.sno)
             self._uninterpreted[result.sno] = (
                 result.uninterpreted_reason or "reply layout untraced"
             )
+            if result.h5901_status is not None:
+                self._h5901[result.sno] = result.h5901_status
 
     def _snapshot(self) -> GatewayCoordinatorData:
         self._ensure_state()
@@ -628,6 +665,11 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             unreadable_snos=tuple(sorted(
                 sno for sno in self._unreadable if sno in current
             )),
+            h5901_statuses={
+                sno: status
+                for sno, status in self._h5901.items()
+                if sno in current and sno not in self._unreadable
+            },
         )
 
     # -- refresh -----------------------------------------------------------
