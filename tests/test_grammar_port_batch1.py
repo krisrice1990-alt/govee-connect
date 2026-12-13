@@ -51,12 +51,17 @@ class ProfileTests(unittest.TestCase):
                 self.assertIn("speculative", profile.support_qualification)
                 self.assertIn("not hardware-verified",
                               profile.support_qualification)
-                self.assertEqual(
-                    profile.command_operations,
-                    frozenset({"power", "brightness", "static", "scene", "diy"}))
+                # Batch 3: APK-traced A3 upload caller wired per SKU;
+                # H1771/H1AB2 also evidenced music selectors.
+                expected_ops = {"power", "brightness", "static", "scene",
+                                "diy", "effect_upload"}
+                if sku in ("H1771", "H1AB2"):
+                    expected_ops.add("music")
+                self.assertEqual(profile.command_operations,
+                                 frozenset(expected_ops))
                 self.assertFalse(profile.music_modes)
-                self.assertIsNone(profile.effect_grammar)
-                self.assertIsNone(profile.diy_upload_transport)
+                self.assertEqual(profile.effect_grammar, sku)
+                self.assertEqual(profile.diy_upload_transport, "a3")
                 # Batch C: gradual only where AA A3 readback exists.
                 self.assertEqual(
                     profile.boolean_controls,

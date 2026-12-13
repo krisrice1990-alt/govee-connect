@@ -180,11 +180,15 @@ class BlockedRecordBatch4Tests(unittest.TestCase):
             gw.GatewayPairInfoCollector().feed(gwtest._xor_frame(bad))
 
     def test_blocked_gateways_rechecked_against_uncle_queue(self):
-        for model in ("H5040", "H5041", "R5044", "H5151"):
+        for model in ("H5040", "H5041", "R5044"):
             record = blocked.GATEWAY_BLOCKED_RECORDS[model]
             self.assertIn("5b22814", record.unblocker, model)
             self.assertFalse(gw.is_gateway_model(model))
             self.assertIsNotNone(blocked.gateway_entry_refusal(model))
+        # H5151 gateway-info wired (investigation batch 4);
+        # sub-device route record remains.
+        self.assertTrue(gw.is_gateway_model("H5151"))
+        self.assertIsNone(blocked.gateway_entry_refusal("H5151"))
         h5054 = blocked.GATEWAY_BLOCKED_RECORDS["H5054"]
         self.assertIn("NO_DEDICATED_LOCAL_REGISTRY", h5054.unblocker)
         self.assertIn("no SDR capture was performed", h5054.unblocker)
@@ -202,7 +206,10 @@ class BlockedRecordBatch4Tests(unittest.TestCase):
 
     def test_h5901_checklist_only_never_operated(self):
         self.assertTrue(all(
-            item.status == "unproven"
+            item.status == (
+                "traced" if item.item == "gateway-reply-mapping"
+                else "unproven"
+            )
             for item in blocked.H5901_FAIL_SAFE_PROOF))
         self.assertEqual(len(blocked.H5901_FAIL_SAFE_PROOF), 6)
         with self.assertRaises(blocked.H5901ValveRefused):

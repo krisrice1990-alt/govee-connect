@@ -336,19 +336,20 @@ def pair_info_valid() -> bytes:
 
 class GatewayProtocolTests(unittest.TestCase):
     def test_models_and_families(self):
-        self.assertEqual(gw.GATEWAY_MODELS, {"H5042", "H5043", "H5044"})
+        self.assertEqual(
+            gw.GATEWAY_MODELS, {"H5042", "H5043", "H5044", "H5151"})
         self.assertEqual(gw.gateway_leak_family_for("H5043"), "h5043")
         self.assertEqual(gw.gateway_leak_family_for("H5044"), "h5044")
         self.assertIsNone(gw.gateway_leak_family_for("H5042"))
         self.assertTrue(gw.is_gateway_model("h5043"))
         self.assertFalse(gw.is_gateway_model("H5040"))
-        self.assertFalse(gw.is_gateway_model("H5151"))
-        for model in ("H5040", "H5041", "R5044", "H5151"):
+        self.assertTrue(gw.is_gateway_model("H5151"))
+        for model in ("H5040", "H5041", "R5044"):
             self.assertIn(model, gw.GATEWAY_BLOCKED_MODELS)
         for model in ("H5058", "H5059", "H5830", "H5109", "H5310"):
             self.assertIn(model, gw.GATEWAY_MEDIATED_LIVE_MODELS)
         # Remaining gaps are recorded per live gateway model.
-        for model in ("H5042", "H5043", "H5044"):
+        for model in ("H5042", "H5043", "H5044", "H5151"):
             gap = gw.GATEWAY_REMAINING_GAPS[model]
             self.assertTrue(gap.missing)
             self.assertTrue(gap.capture_needed)
@@ -588,12 +589,14 @@ class GatewayProtocolTests(unittest.TestCase):
                       result.uninterpreted_reason or "")
 
     def test_dispatch_h5901_and_unknown_uninterpreted(self):
+        # valid[2]=7: offline/unknown via H5901Utils.D, never closed.
         valid = bytes([5, 5, 7, 0, 0, 88, 0, 0, 200, 0, 0, 0, 0, 0, 0, 0, 0])
         result = gw.dispatch_gateway_info_reply(
             _frame(0xAA, 0x04, valid), gateway_model="H5044", device_type=5)
-        self.assertEqual(result.kind, "uninterpreted")
+        self.assertEqual(result.kind, "h5901_status")
         self.assertEqual(result.sku, "H5901")
-        self.assertIn("H5901", result.uninterpreted_reason or "")
+        self.assertFalse(result.h5901_status.online)
+        self.assertIsNone(result.h5901_status.valve_state)
         result = gw.dispatch_gateway_info_reply(
             _frame(0xAA, 0x04, bytes([9, 99] + [0] * 15)),
             gateway_model="H5043", device_type=99)
@@ -1308,7 +1311,10 @@ class GatewayWiringTests(unittest.TestCase):
             {
                 "H5054", "H5058", "H5059", "H5830",
                 "H5040", "H5041", "R5044", "H5151",
-                "H5192", "H5194", "H5196", "H5199", "H5610",
+                # H5610 wired batch 1; H5196/H5199 local BLE batch 2.
+                # H5151 stays: manual gateway-info entry, discovery/
+                # sub-device route still gap-refused.
+                "H5192", "H5194",
                 "H5023", "H5024", "H5026", "B5023",
                 "H5210", "H5901",
             },
@@ -1350,9 +1356,15 @@ class GatewayWiringTests(unittest.TestCase):
                 "build_gateway_factory_flag_write",
                 "build_leak_volume_frame",
                 "build_h5310_close_warn_frame",
-                "build_h5901_valve_frame",
             ):
                 self.assertNotIn(builder, text, path)
+        # The traced SNO valve wrapper builder lives in
+        # gateway_protocol (pure); the coordinator itself never
+        # names the direct valve builder and polls never write.
+        self.assertNotIn(
+            "build_h5901_valve_frame",
+            (PKG / "gateway_coordinator.py").read_text(),
+        )
 
 
 # ---------------------------------------------------------------------------

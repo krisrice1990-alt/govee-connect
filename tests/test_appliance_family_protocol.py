@@ -47,7 +47,7 @@ class CapabilityTableTests(unittest.TestCase):
                 node.targets[0], "id", ""
             ) in ("ICE_MAKER_MODELS", "SIMPLE_POWER_APPLIANCE_MODELS"):
                 models.update(e.value for e in node.value.args[0].elts)
-        self.assertEqual(len(models), 57)
+        self.assertEqual(len(models), 61)
         for model in sorted(models):
             self.assertIsNotNone(afp.family_for_model(model), model)
 

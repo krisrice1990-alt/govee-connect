@@ -67,9 +67,9 @@ class BlockedGatewayRecordTests(unittest.TestCase):
         self.assertFalse(gw.is_gateway_model("R5044"))
 
         h5151 = blocked.GATEWAY_BLOCKED_RECORDS["H5151"]
-        self.assertIn("BleConstants command bytes", h5151.evidenced)
-        self.assertIn("no sub-device info-read controller traced",
-                      h5151.evidenced)
+        self.assertEqual(h5151.kind, "gateway-subdevice")
+        self.assertIn("BleConstants exact values", h5151.evidenced)
+        self.assertIn("gateway-info acquisition wired", h5151.evidenced)
         self.assertIn("leak/thermo info-read layout", h5151.missing)
 
     def test_h5054_rf_leaf_and_sdr_unblocker(self):
@@ -89,14 +89,14 @@ class BlockedGatewayRecordTests(unittest.TestCase):
                        blocked.GATEWAY_BLOCKED_RECORDS["H5040"])
         self.assertIsNone(blocked.gateway_blocked_record("H5042"))
         self.assertIsNone(blocked.gateway_blocked_record("H5901"))
-        for model in ("H5040", "H5041", "R5044", "H5151"):
+        for model in ("H5040", "H5041", "R5044"):
             reason = blocked.gateway_entry_refusal(model)
             self.assertIsNotNone(reason, model)
             assert reason is not None
             self.assertIn(model, reason)
             self.assertIn("no live gateway entry", reason)
         # Live gateways are not refused by this table.
-        for model in ("H5042", "H5043", "H5044"):
+        for model in ("H5042", "H5043", "H5044", "H5151"):
             self.assertIsNone(blocked.gateway_entry_refusal(model))
         # The RF leaf is not a gateway entry at all.
         self.assertIsNone(blocked.gateway_entry_refusal("H5054"))
@@ -182,7 +182,11 @@ class H5901FailSafeTests(unittest.TestCase):
             "gateway-reply-mapping",
         })
         for proof in blocked.H5901_FAIL_SAFE_PROOF:
-            self.assertEqual(proof.status, "unproven", proof.item)
+            expected = (
+                "traced" if proof.item == "gateway-reply-mapping"
+                else "unproven"
+            )
+            self.assertEqual(proof.status, expected, proof.item)
             self.assertTrue(proof.requirement)
             self.assertTrue(proof.why)
             self.assertTrue(proof.evidence_that_would_satisfy)
@@ -193,7 +197,8 @@ class H5901FailSafeTests(unittest.TestCase):
             blocked.refuse_h5901_valve_write()
         message = str(ctx.exception)
         for proof in blocked.H5901_FAIL_SAFE_PROOF:
-            self.assertIn(proof.item, message)
+            if proof.status == "unproven":
+                self.assertIn(proof.item, message)
         self.assertIn("stuck-open valve floods", message)
 
     def test_no_production_module_names_a_write_builder(self):
@@ -220,7 +225,11 @@ class H5901FailSafeTests(unittest.TestCase):
                 imported.update(a.name for a in node.names)
             elif isinstance(node, ast.ImportFrom):
                 imported.add(node.module or "")
-        self.assertEqual(imported, {"__future__", "dataclasses"})
+        # h5054_alert is the pure alert-type parser re-exported here;
+        # no grammar module (apk_trace_protocol etc.) may be imported.
+        self.assertLessEqual(
+            imported, {"__future__", "dataclasses", "h5054_alert",
+                       "importlib.util", "pathlib", "sys"})
 
 
 class H5901LayoutCheckTests(unittest.TestCase):
@@ -238,9 +247,9 @@ class H5901LayoutCheckTests(unittest.TestCase):
     def test_only_sno_echo_is_interpretable(self):
         interp = blocked.h5901_gateway_reply_interpretation()
         self.assertEqual(len(interp.interpretable), 1)
-        self.assertIn("sno echo at valid[0]", interp.interpretable[0])
-        for field in ("online", "battery_percent", "signal",
-                      "valve state", "water amount", "water flow"):
+        self.assertIn("H5901Utils.D", interp.interpretable[0])
+        self.assertIn("valve bit valid[15] bit0", interp.interpretable[0])
+        for field in ("water amount", "water flow"):
             self.assertIn(field, interp.uninterpreted)
         self.assertIn("GwReadStatusController", interp.provenance)
         self.assertIn("raw[2]", interp.provenance)
@@ -279,20 +288,22 @@ class H5901DispatchIntegrationTests(unittest.TestCase):
         return apk.build_frame(0xAA, 0x04, bytes(valid))
 
     def test_dispatch_keeps_h5901_uninterpreted_with_layout_reason(self):
+        # H5044 route parses via H5901Utils.D; a non-H5044 route
+        # keeps the reply uninterpreted with the route reason.
         frame = self._aa04_frame(5, 5)
         result = gw.dispatch_gateway_info_reply(
             frame, gateway_model="H5044", device_type=5)
-        self.assertEqual(result.kind, "uninterpreted")
+        self.assertEqual(result.kind, "h5901_status")
         self.assertEqual(result.sku, "H5901")
         self.assertEqual(result.sno, 5)
-        self.assertEqual(result.raw_valid_bytes, frame[2:19])
-        self.assertIsNone(result.h5107_status)
-        self.assertIsNone(result.pool)
-        self.assertIsNone(result.leak)
-        assert result.uninterpreted_reason is not None
-        self.assertIn("H5901", result.uninterpreted_reason)
-        self.assertIn("raw[2]", result.uninterpreted_reason)
-        self.assertIn("no valve is operated", result.uninterpreted_reason)
+        self.assertTrue(result.h5901_status.online)
+        other = gw.dispatch_gateway_info_reply(
+            frame, gateway_model="H5043", device_type=5)
+        self.assertEqual(other.kind, "uninterpreted")
+        self.assertEqual(other.raw_valid_bytes, frame[2:19])
+        assert other.uninterpreted_reason is not None
+        self.assertIn("H5044", other.uninterpreted_reason)
+        self.assertIn("no valve is operated", other.uninterpreted_reason)
 
     def test_coordinator_still_refuses_valve_write_frame(self):
         # The live coordinator's no-write guard is unchanged by the

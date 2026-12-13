@@ -246,17 +246,6 @@ REFUSALS: dict[str, str] = {
         "red; govee2mqtt users report it as legacy cloud-only; "
         "AWS-only, no BLE advertisement or LAN layout in evidence"
     ),
-    "H5089_NIGHT_LIGHT_COLOUR": (
-        "night-light switch/value/total traced 2026-12-13 "
-        "(33 1B 01 01 <on>, 33 1B 01 02 <value>, 33 02 <on>) and "
-        "wake/sleep enable toggles are wired experimental "
-        "(0x29/0x28 read-merge-write preserving untraced "
-        "extra/repeat/RGB/kelvin fields from the device read); "
-        "the steady night-light RGB colour payload remains "
-        "untraced -- lasswellt RGB is account/AWS, not a local "
-        "BLE payload; missing artifact: BLE capture of the app "
-        "setting steady night-light colour (exact write + reply)"
-    ),
     "H5129_MOTION": (
         "APK catalogue/config say Outdoor Motion Sensor (h5121 family); "
         "motion-settings grammar (cmd 0x01 distance level, cmd 0x03 "
@@ -283,11 +272,14 @@ REFUSALS: dict[str, str] = {
         "(docs/EVIDENCE-LEDGER.md)"
     ),
     "H5054": (
-        "leak: 433 MHz RF-only leaf, cloud/gateway push shape only; "
-        "missing artifact: H5040 gateway-local protocol capture or "
-        "Developer-API state dump showing a live leak value (SDR/"
-        "rtl_433 decode exists upstream but this integration does "
-        "not drive SDR hardware)"),
+        "leak: 433 MHz RF-only leaf; cloud-push alert types "
+        "resolved (Leaked/BatteryLow/MsForceBind, h5054_alert) "
+        "but no push transport or local acquisition exists here; "
+        "missing artifact: H5040 gateway-local protocol capture, "
+        "an evidenced push receiver, or Developer-API state dump "
+        "showing a live leak value (SDR/rtl_433 decode exists "
+        "upstream but this integration does not drive SDR "
+        "hardware)"),
     "H5058": (
         "leak: gateway sub-device (types 12/13); pure valid-bytes "
         "grammar traced in apk_trace_protocol; live acquisition runs "
@@ -307,8 +299,9 @@ REFUSALS: dict[str, str] = {
         "(gateway_coordinator.py); the H5151 gateway route is unwired"
     ),
     "H1250": (
-        "zone-frame light: no SKU serializer layout in evidence; "
-        "re-verified 2026-12-13 still blocked -- whole-light LAN "
+        "zone-frame light: batch 3 implemented the APK effect "
+        "codec (h1250_h1880_effect_protocol, goods 370) but local "
+        "zone transport stays blocked -- whole-light LAN "
         "row exists (dependency table 17 seg; HA govee_light_local "
         "list includes H1250) but zone control stays refused "
         "(homebridge-govee #1333 dead toggles, main panel segment "
@@ -326,42 +319,26 @@ REFUSALS: dict[str, str] = {
         "resolve the local gap"
     ),
     "H1880": (
-        "galaxy projector: no BLE/projector-grammar row anywhere "
-        "checked 2026-12-13 -- homebridge wiki: absent; HA "
+        "galaxy projector: batch 3 implemented the APK effect "
+        "codec (h1250_h1880_effect_protocol, goods 402) but no "
+        "local BLE/LAN zone transport -- homebridge wiki: absent; HA "
         "govee_light_local list: absent; Brady-Woods curated "
         "SKUs: absent; hippo const.py: absent; LAN table "
         "@18aa5338: absent; final batch A: Govee official WLAN "
         "guide lists H1880 for generic whole-light LAN "
         "(implemented in lan_capabilities, 0x07) -- that is not "
-        "a BLE grammar, tri-zone or projector-effect serializer"
+        "a tri-zone/projector-effect transport route"
     ),
     "H5192": (
         "meat thermometer: no local BLE route -- pull device over "
         "account AWS IoT ptReal only (lasswellt v2026.9.2 #174/"
-        "#185, §6.8; 2 probes); this tree has no AWS IoT transport"
+        "#185, §6.8; 2 probes); account_mqtt bootstrap/session "
+        "exists opt-in/default-off, no production caller yet"
     ),
     "H5194": (
         "meat thermometer: no local BLE route -- same AWS IoT "
         "ptReal transport/registers/checksum as H5192 (lasswellt "
-        "4730b8f, issue #197; 4 probes); this tree has no AWS IoT "
-        "transport"
-    ),
-    "H5196": (
-        "Wi-Fi meat thermometer: no local parser in evidence and "
-        "no per-SKU AWS IoT register map (unlike H5192/H5194); "
-        "needs a lasswellt-style register map or a Developer-API dump"
-    ),
-    "H5199": (
-        "Wi-Fi meat thermometer: no local parser in evidence and "
-        "no per-SKU AWS IoT register map (unlike H5192/H5194); "
-        "needs a lasswellt-style register map or a Developer-API dump"
-    ),
-    "H5610": (
-        "Wi-Fi meat thermometer: BLE advertisement route "
-        "identified (homebridge-govee #1425, beta 11.41.1-beta.17: "
-        "per-probe temperature + base battery from the Bluetooth "
-        "signal) but the exact advertisement byte layout is not "
-        "yet retrieved, so no parser is wired"
+        "4730b8f, issue #197; 4 probes); as H5192 for transport"
     ),
     "H5210": (
         "thermo-hygrometer mini: catalogue only, no parser class; "
@@ -385,9 +362,10 @@ REFUSALS: dict[str, str] = {
         "pairing-flow evidence settling transport/gateway "
         "dependence -- no layout extracted"),
     "H5901": (
-        "water timer: pure read/valve grammar traced in "
-        "apk_trace_protocol, but no live session is wired and the "
-        "valve must not be operated without fail-safe/hardware proof"
+        "water timer: SNO gateway status grammar/parser wired via "
+        "H5044 "
+        "(batch 4); valve only through guarded opt-in default-refuse "
+        "path, never operated in tests; physical fail-safe unproven"
     ),
 }
 

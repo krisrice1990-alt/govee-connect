@@ -29,6 +29,8 @@ from .apk_trace_protocol import (
     build_h5127_only_identify_human_write,
     build_h5127_radar_sensitivity_read,
     build_h5127_radar_sensitivity_write,
+    build_h5127_te_range_read,
+    build_h5127_te_range_write,
     build_h5129_distance_level_read,
     build_h5129_distance_level_write,
     build_h5129_light_sensor_switch_read,
@@ -36,6 +38,8 @@ from .apk_trace_protocol import (
     parse_h5127_config_params,
     parse_h5127_only_identify_human,
     parse_h5127_radar_sensitivity,
+    parse_h5127_te_range_notify,
+    parse_h5127_te_range_read,
     parse_h5129_distance_level,
     parse_h5129_light_sensor_switch,
 )
@@ -49,6 +53,7 @@ from .sensor_family_protocol import (
     require_live_acquisition,
     source_only_boundary,
 )
+from .h5610_protocol import H5610Advertisement, merge_h5610_advertisements
 from .sensor_protocol import ClimateAdvertisement, DualProbeAdvertisement, EncryptedEventAdvertisement, EnvironmentAdvertisement, MultiSensorAdvertisement, PresenceAdvertisement, ProbeAdvertisement, SixProbeAdvertisement, merge_probe_advertisements, parse_passive_sensor_advertisement, scanning_mode_for_model
 
 _LOGGER = logging.getLogger(__name__)
@@ -80,6 +85,7 @@ PassiveSensorData = (
     | PresenceAdvertisement
     | DualProbeAdvertisement
     | SixProbeAdvertisement
+    | H5610Advertisement
     | MultiSensorAdvertisement
     | EncryptedEventAdvertisement
     | FamilySensorState
@@ -127,6 +133,7 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
         self._settings_lock = asyncio.Lock()
         self._settings_waiter: asyncio.Future[bytes] | None = None
         self._settings_waiter_cmd: int | None = None
+        self._settings_waiter_selector: int | None = None
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -265,6 +272,16 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
             reading = MultiSensorAdvertisement(reading.model, {**self.data.readings, **reading.readings})
         elif isinstance(reading, SixProbeAdvertisement) and isinstance(self.data, SixProbeAdvertisement):
             reading = SixProbeAdvertisement(reading.model, {**self.data.probes_c, **reading.probes_c}, reading.battery_pct)
+        elif isinstance(reading, H5610Advertisement):
+            # Rotating pairs (1-2 / 3-4 / 5-6): retain fresh other
+            # pairs, disconnected slots go unavailable at once, and
+            # a pair that stops rotating expires after the freshness
+            # bound instead of showing stale values as current.
+            previous = self.data if isinstance(self.data, H5610Advertisement) else None
+            reading, self._probe_seen = merge_h5610_advertisements(
+                previous, reading, now=time.monotonic(),
+                previous_seen=self._probe_seen,
+            )
         return reading
 
     @callback
@@ -361,17 +378,38 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
 
     def _settings_notify(self, _sender: int, data: bytearray) -> None:
         frame = bytes(data)
-        waiter = self._settings_waiter
-        if waiter is None or waiter.done():
-            return
-        if len(frame) != 20 or frame[0] != 0xAA:
-            return
-        if frame[1] != self._settings_waiter_cmd:
+        if len(frame) != 20:
             return
         checksum = 0
         for byte in frame[:19]:
             checksum ^= byte
         if checksum != frame[19]:
+            return
+        # H5127 target-exclusion notification (cmd 0x24): validity
+        # at valid[0], unlike the cmd-5 read reply (valid[2]).
+        if self.model == "H5127" and frame[0] == 0xEE \
+                and frame[1] == 0x24:
+            te_range = parse_h5127_te_range_notify(bytes(frame[2:19]))
+            if te_range.valid:
+                self.settings_state.update({
+                    "te_range_valid": True,
+                    "te_range_field_1": te_range.field_1,
+                    "te_range_field_2": te_range.field_2,
+                })
+                self._publish_settings()
+            return
+        waiter = self._settings_waiter
+        if waiter is None or waiter.done():
+            return
+        if frame[0] != 0xAA:
+            return
+        if frame[1] != self._settings_waiter_cmd:
+            return
+        # Selector-echoed reads (cmd 5 config [1] vs te-range [3],
+        # radar [4]): a stale reply for the other selector must
+        # not satisfy this exchange.
+        if self._settings_waiter_selector is not None \
+                and frame[2] != self._settings_waiter_selector:
             return
         waiter.set_result(bytes(frame[2:19]))
 
@@ -397,6 +435,7 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
         finally:
             self._settings_waiter = None
             self._settings_waiter_cmd = None
+            self._settings_waiter_selector = None
             with suppress(Exception):
                 await client.disconnect()
 
@@ -406,6 +445,9 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
             asyncio.get_running_loop().create_future())
         self._settings_waiter = waiter
         self._settings_waiter_cmd = frame[1]
+        # Read frames with a payload byte echo it as valid[0].
+        self._settings_waiter_selector = (
+            frame[2] if frame[0] == 0xAA and any(frame[2:19]) else None)
         try:
             await client.write_gatt_char(WRITE_UUID, frame, response=False)
             return await asyncio.wait_for(
@@ -418,6 +460,7 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
             if self._settings_waiter is waiter:
                 self._settings_waiter = None
                 self._settings_waiter_cmd = None
+                self._settings_waiter_selector = None
 
     async def _settings_write(self, client, frame: bytes) -> None:
         await client.write_gatt_char(WRITE_UUID, frame, response=False)
@@ -475,6 +518,16 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
                         "no_human_judge_time": params.no_human_judge_time,
                         "has_human_judge_time": params.has_human_judge_time,
                     })
+                    te_range = parse_h5127_te_range_read(
+                        await self._settings_exchange(
+                            client, build_h5127_te_range_read()))
+                    self.settings_state.update({
+                        "te_range_valid": te_range.valid,
+                        "te_range_field_1": (
+                            te_range.field_1 if te_range.valid else None),
+                        "te_range_field_2": (
+                            te_range.field_2 if te_range.valid else None),
+                    })
                 else:
                     self.settings_state["light_sensor_switch"] = (
                         parse_h5129_light_sensor_switch(
@@ -522,8 +575,8 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
                   "has_human_judge_time")
         if field not in fields:
             raise ValueError(f"unknown H5127 config field {field!r}")
-        if type(value) is not int or not -0x8000 <= value <= 0x7FFF:
-            raise ValueError("config value must be a signed 16-bit int")
+        if type(value) is not int or not 0 <= value <= 0xFFFF:
+            raise ValueError("config value must be an unsigned 16-bit int")
         self._enforce_settings_local("H5127 config params")
         async with self._settings_lock:
             async with self._settings_session() as client:
@@ -555,6 +608,59 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
                 raise ValueError(
                     f"Govee H5127: {field} readback is "
                     f"{actual_value!r}, not requested {value!r}")
+            return actual_value
+
+    async def async_set_h5127_te_range_field(
+            self, field: str, value: int) -> int:
+        """Merge one te-range field into a fresh read, write, readback.
+
+        Refuses pre-write when the device reports the range
+        invalid (valid flag false): merging into (False, -1, -1)
+        would invent the other field.  Raw values only; no unit
+        or exclusion semantics are claimed.
+        """
+        self._require_settings_model("H5127")
+        if field not in ("te_range_field_1", "te_range_field_2"):
+            raise ValueError(f"unknown H5127 te-range field {field!r}")
+        if type(value) is not int or not 0 <= value <= 0xFFFF:
+            raise ValueError(
+                "te-range value must be an unsigned 16-bit int")
+        self._enforce_settings_local("H5127 target-exclusion range")
+        async with self._settings_lock:
+            async with self._settings_session() as client:
+                current = parse_h5127_te_range_read(
+                    await self._settings_exchange(
+                        client, build_h5127_te_range_read()))
+                if not current.valid:
+                    raise ValueError(
+                        "Govee H5127: target-exclusion range readback "
+                        "is invalid; refusing to merge into unknown "
+                        "fields, nothing written")
+                merged = {
+                    "te_range_field_1": current.field_1,
+                    "te_range_field_2": current.field_2,
+                }
+                merged[field] = value
+                await self._settings_write(
+                    client, build_h5127_te_range_write(
+                        merged["te_range_field_1"],
+                        merged["te_range_field_2"]))
+                actual = parse_h5127_te_range_read(
+                    await self._settings_exchange(
+                        client, build_h5127_te_range_read()))
+            self.settings_state.update({
+                "te_range_valid": actual.valid,
+                "te_range_field_1": (
+                    actual.field_1 if actual.valid else None),
+                "te_range_field_2": (
+                    actual.field_2 if actual.valid else None),
+            })
+            self._publish_settings()
+            actual_value = getattr(actual, field.removeprefix("te_range_"))
+            if not actual.valid or actual_value != value:
+                raise ValueError(
+                    f"Govee H5127: {field} readback is "
+                    f"{actual!r}, not requested {value!r}")
             return actual_value
 
     async def async_set_h5129_light_sensor_switch(self, on: bool) -> bool:

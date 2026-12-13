@@ -291,6 +291,9 @@ def setup_ns(coord_factory, events):
             "GoveeLANCoordinator": coord_factory,
             "GoveeGatewayCoordinator": coord_factory,
             "GATEWAY_PLATFORMS": ["gateway"],
+            "H5199Coordinator": coord_factory,
+            "H5199_PLATFORMS": ["h5199"],
+            "H5199_MODELS": {"H5196", "H5199"},
             "is_gateway_model": lambda m: m in ("H5042", "H5043", "H5044"),
             "sensor_model_from_ble_name":
                 lambda m: m if m == "H5107" else None,
@@ -548,6 +551,7 @@ class RemoveTests(unittest.TestCase):
                             "is_appliance_model": lambda m: m == "H5083",
                             "is_gateway_model":
                                 lambda m: m in ("H5042", "H5043", "H5044"),
+                            "H5199_MODELS": {"H5196", "H5199"},
                             "async_cleanup_dreamview_claims_on_entry_removed":
                                 _noop,
                             "get_effect_backend": lambda hass: backend,
@@ -675,10 +679,17 @@ class LicenceConsistencyTests(unittest.TestCase):
 
     def test_uninspected_sources_not_claimed_copied(self):
         notice = (ROOT / "NOTICE").read_text()
-        # Brady-Woods (now public, MIT) and BeauJBurroughs (public, no
-        # licence file) were resolved as leads 2026-12-13 but no code
-        # from either is in this tree; NOTICE must not list them as
-        # copied sources until a port actually lands with its licence.
+        # Brady-Woods landed in investigation batch 1 with its MIT
+        # licence file kept beside the code; BeauJBurroughs (public,
+        # no licence file) is still only a lead and must not be
+        # claimed as a copied source.
+        # Batch 5: Brady-Woods govee-ble-local 1.10.0 generated
+        # routes were inspected and derived from, with licence
+        # file shipped; BeauJBurroughs (public, no licence file)
+        # still must not be claimed as copied.
         copied_section = notice.split("Dependencies (not vendored)")[0]
-        self.assertNotIn("Brady", copied_section)
+        self.assertIn("Brady-Woods/govee-ble-local", copied_section)
+        self.assertIn("LICENSE.brady-woods-MIT", copied_section)
+        self.assertIn("Brady-Woods/govee-ble-local", copied_section)
+        self.assertIn("LICENSE.govee-ble-local-MIT", copied_section)
         self.assertNotIn("BeauJBurroughs", copied_section)

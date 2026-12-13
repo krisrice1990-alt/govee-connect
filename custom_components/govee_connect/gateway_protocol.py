@@ -56,24 +56,39 @@ What is NOT claimed here (see ``GATEWAY_REMAINING_GAPS``):
   repeating them as a steady-state poll is safe on a real gateway is
   unproven on hardware; the coordinator polls them and reports a
   failed poll as unknown rather than inventing data.
-* H5901 (sub-device type 5): the gateway status read (AA 04 [sno])
-  is evidenced, but the mapping from its reply to the traced
-  ``H5901IotStatus`` raw layout is not, so the coordinator sends the
-  read and publishes only a diagnostic "reply received,
-  uninterpreted" status (sno/type echo + raw hex; no online,
-  battery, signal or valve-state field is claimed).  No valve
-  write is ever routed through a gateway: no sno-addressed gateway
-  valve-write controller is traced, and the traced direct-BLE
-  valve frame carries no sno (see ``h5901_valve.py`` for the
-  guarded, experimental direct-BLE controller, which no live
-  session supplies yet).  The exact fail-safe proof checklist and
-  the layout-check verdict live in ``gateway_blocked.py``
-  (``H5901_FAIL_SAFE_PROOF``, ``h5901_gateway_reply_layout_check``).
+* H5901 (sub-device type 5, via an H5044 gateway): the
+  investigation packet (2026-12-13) recovered the real caller --
+  ``H5901GWBleManager`` reads status with ``GwReadStatusController``
+  (AA 04 [sno]) over the H5044 GATT session (1910/2b11/2b10) and
+  parses AA 04 / EE 32 / EE 34 replies with ``H5901Utils.D``, NOT
+  the unrelated raw ``H5901IotStatus`` layout.  That parser is
+  implemented here (``parse_h5901_gateway_status``): sno/type
+  identity guards, ``valid[2] != 0`` is offline/unknown (never
+  closed), battery/signal/timestamp/flags/error/remaining and the
+  valve-state bit at ``valid[15]`` bit 0.  The SNO-addressed
+  gateway write wrapper (``Convert2GWController``: 33 70 [sno] +
+  origin frame bytes 1..16) and its EE 71 acknowledgement shape
+  are also traced; the wrapper is built here but is sent only
+  through the guarded, opt-in, default-refuse valve path in
+  ``h5901_valve.py`` / the gateway coordinator -- never by a poll,
+  and the EE 71 ack (whose app callback synthesises a zero reply)
+  is never treated as valve-state proof.  On a non-H5044 gateway
+  the type-5 reply stays uninterpreted: no caller traces that
+  route.  The fail-safe proof checklist remains in
+  ``gateway_blocked.py`` and stays unproven.
+* H5151: legacy-GATT gateway-info acquisition lives in
+  ``h5151_protocol.py`` + the gateway coordinator (manual entry,
+  read-only compose minus its sync-time write).  Its sub-device
+  channel is still untraced: the UUID-list controller writes a
+  supplied list, it does not enumerate children.
 
-No write with pro 0x33 is ever produced by this module or by the
-gateway coordinator: the factory-flag write, the leak-volume write,
-the H5310 close-warn write and the H5901 valve write exist only as
-pure builders and are deliberately never sent.
+No write with pro 0x33 is ever produced by a poll in this module
+or the gateway coordinator: the factory-flag write, the
+leak-volume write and the H5310 close-warn write exist only as
+pure builders and are never sent.  The single exception is the
+explicitly opted-in guarded H5901 valve command, which the
+coordinator validates byte-for-byte as the traced SNO wrapper
+before sending.
 """
 
 from __future__ import annotations
@@ -89,7 +104,7 @@ from .apk_trace_protocol import (
     parse_gateway_leak_frame,
     parse_gateway_pair_info_records,
 )
-from .gateway_blocked import h5901_gateway_reply_layout_check
+from .apk_trace_protocol import PRO_WRITE, build_frame
 from .sensor_family_protocol import (
     FamilySensorState,
     FamilySensorTracker,
@@ -114,7 +129,16 @@ __all__ = [
     "GatewayPairInfoCollector",
     "GatewayInfoResult",
     "H5901GatewayStatus",
+    "H5901GatewayAck",
+    "H5901_GATEWAY_MODEL",
+    "H5901_GATEWAY_RESPONSE_TIMEOUT_SECONDS",
     "parse_h5901_gateway_status",
+    "build_h5901_gateway_wrapped_frame",
+    "build_h5901_gateway_valve_frame",
+    "parse_h5901_gateway_ack",
+    "H5901Descriptor",
+    "h5901_descriptors",
+    "h5901_value",
     "dispatch_gateway_info_reply",
     "gateway_leak_family_for",
     "GATEWAY_LEAK_FAMILY_TYPES",
@@ -127,10 +151,15 @@ __all__ = [
     "gateway_leak_value",
 ]
 
-# Gateways with evidenced BLE read controllers (h5042/h5043 packages,
-# needBle=true, shared base2light transport).  H5040/H5041/R5044/H5151
-# have no traced sub-device info-read controller and stay blocked.
-GATEWAY_MODELS: frozenset[str] = frozenset({"H5042", "H5043", "H5044"})
+# Gateways with evidenced BLE read controllers.  H5042/H5043/H5044
+# use the shared base2light transport (1910/2b11/2b10); H5151 uses
+# its legacy GATT session (494e5445-...-4857/2011/2012, see
+# h5151_protocol.py) and acquires gateway info only -- no traced
+# sub-device enumeration/info-read exists for it.  H5040/H5041/R5044
+# stay blocked.
+GATEWAY_MODELS: frozenset[str] = frozenset(
+    {"H5042", "H5043", "H5044", "H5151"}
+)
 
 # Leak-report dispatch family per gateway (parse_gateway_leak_frame).
 # H5042 has no traced leak family: leak replies from an H5042 gateway
@@ -139,6 +168,7 @@ GATEWAY_MODEL_FAMILIES: dict[str, str | None] = {
     "H5042": None,
     "H5043": "h5043",
     "H5044": "h5044",
+    "H5151": None,
 }
 
 # Sub-device types each traced leak-report parser actually covers:
@@ -155,7 +185,7 @@ GATEWAY_LEAK_FAMILY_TYPES: dict[str, frozenset[int]] = {
 # Gateway models that stay blocked, with the exact missing evidence
 # (mirrors SOURCE_ONLY_BOUNDARIES in sensor_family_protocol.py).
 GATEWAY_BLOCKED_MODELS: frozenset[str] = frozenset(
-    {"H5040", "H5041", "R5044", "H5151"}
+    {"H5040", "H5041", "R5044"}
 )
 
 # Leaf models whose live acquisition runs through a gateway entry
@@ -167,7 +197,7 @@ GATEWAY_MEDIATED_LIVE_MODELS: frozenset[str] = frozenset(
 
 # Sub-device type -> leaf model for the info-read dispatch below.
 # 241 = H5107, 1 = H5109, 8 = H5310, 12/13 = H5058, 2 = H5059,
-# 4 = H5830, 5 = H5901 (read-only, uninterpreted), 3/6/7 = H5112 /
+# 4 = H5830, 5 = H5901 (H5901Utils.D parser via H5044), 3/6/7 = H5112 /
 # R5112 / H5220 (advertisement sensors, no gateway info-read evidence).
 _INFO_READ_TYPES: dict[int, str] = {
     241: "H5107",
@@ -224,7 +254,9 @@ GATEWAY_REMAINING_GAPS: dict[str, GatewayRemainingGap] = {
         "are safe as a steady-state poll; any session/auth requirement "
         "beyond the plain AbsMustController4Read reads; the leak-report "
         "dispatch family for this gateway (no traced H5042 leak "
-        "parser); H5901 reply-layout mapping.",
+        "parser); an H5901 caller on this gateway (the traced "
+        "H5901 gateway caller is H5044-only, so a type-5 reply "
+        "here stays uninterpreted).",
         "Gateway BLE capture outside binding: advertisement, GATT "
         "UUIDs actually used, sub-device list + info/warning replies, "
         "firmware; plus a leak-trip capture if a leak leaf is bound.",
@@ -242,8 +274,9 @@ GATEWAY_REMAINING_GAPS: dict[str, GatewayRemainingGap] = {
         "form, both refused as unknown until traced); proof the "
         "binding-flow reads "
         "are safe as a steady-state poll; any session/auth requirement "
-        "beyond the plain AbsMustController4Read reads; H5901 "
-        "reply-layout mapping; the H5058 type-12 raw leak_status "
+        "beyond the plain AbsMustController4Read reads; an H5901 "
+        "caller on this gateway (traced caller is H5044-only); "
+        "the H5058 type-12 raw leak_status "
         "wet/dry mapping (moisture is unknown/omitted for type 12 "
         "until traced; only the raw status diagnostic is shown).",
         "As H5042, on an H5043 with H5107/H5310/H5058 bound; plus "
@@ -254,8 +287,11 @@ GATEWAY_REMAINING_GAPS: dict[str, GatewayRemainingGap] = {
         "Live gateway entry (manual BLE address + model): GATT session "
         "over the shared base2light UUIDs, sub-device enumeration "
         "(cmd 0x03 count + 0xAC pair info), per-sno info reads "
-        "(cmd 0x04) for bound H5059 / H5830 / H5901 sub-devices, with "
-        "leak entities for H5059/H5830.",
+        "(cmd 0x04) for bound H5059 / H5830 / H5901 sub-devices, "
+        "leak entities for H5059/H5830, and H5901 status entities "
+        "from the traced H5901Utils.D parser (AA 04 + EE 32/EE 34). "
+        "The traced SNO gateway valve wrapper is sent only through "
+        "the guarded opt-in valve path, never by a poll.",
         "Advertised BLE name/identity; hardware-capture "
         "confirmation of the APK-shaped 0xAC pair-info framing "
         "(incl. the byte-3 metadata field and any single-packet "
@@ -263,8 +299,31 @@ GATEWAY_REMAINING_GAPS: dict[str, GatewayRemainingGap] = {
         "binding-flow reads "
         "are safe as a steady-state poll; any session/auth requirement "
         "beyond the plain AbsMustController4Read reads; H5901 "
-        "reply-layout mapping and fail-safe valve behaviour proof.",
-        "As H5042, on an H5044 with H5059/H5830 bound.",
+        "fail-safe valve behaviour proof (power-loss/disconnect "
+        "state, duration enforcement) -- the status parser and "
+        "wrapper are traced, physical behaviour is not.",
+        "As H5042, on an H5044 with H5059/H5830/H5901 bound.",
+    ),
+    "H5151": GatewayRemainingGap(
+        "H5151",
+        "Live gateway entry (manual BLE address + model) over the "
+        "legacy GATT session (service 494e5445-...-4857, write "
+        "...-2011, notify ...-2012): read-only gateway-info "
+        "acquisition (indicator cmd 33, software 12, hardware 11, "
+        "Wi-Fi software 14, Wi-Fi hardware 13, Wi-Fi MAC 15 -- "
+        "Compose4ReadGatewayInfo minus its leading sync-time "
+        "WRITE) plus the EE 17 Wi-Fi-connected notify, with "
+        "diagnostic entities.  Goods type 65, pact (1,1).",
+        "Advertised BLE name/identity; sub-device enumeration and "
+        "leak/thermo info-read layout (Controller4SubDeviceUuids "
+        "writes a supplied list, it does not enumerate; threshold "
+        "lists configure); BleProtocolUtils.parseVersion/"
+        "parseWifiMac formatting (version/MAC replies publish as "
+        "raw hex); proof the compose reads are safe as a "
+        "steady-state poll; any session/auth requirement.",
+        "H5151 BLE capture outside binding with bound leak/thermo "
+        "sub-devices: advertisement, GATT UUIDs actually used, "
+        "frames (incl. any sub-device read), firmware.",
     ),
 }
 
@@ -500,48 +559,319 @@ class GatewayInfoResult:
     sno: int
     device_type: int
     sku: str | None
-    kind: str  # "h5107_status" | "pool" | "leak" | "uninterpreted"
+    kind: str  # "h5107_status" | "pool" | "leak" | "h5901_status" | "uninterpreted"
     h5107_status: H5107StatusFrame | None = None
     pool: PoolSubDevice | None = None
     leak: LeakSubReading | None = None
     # Raw valid bytes when the reply layout is not traced for this
-    # sub-device type (H5901, H5112/R5112/H5220, unknown types):
+    # sub-device type/route (H5112/R5112/H5220, unknown types,
+    # H5901 on a non-H5044 gateway):
     # retained as evidence of a response, never parsed into a reading.
     raw_valid_bytes: bytes | None = None
     uninterpreted_reason: str | None = None
     h5901_status: "H5901GatewayStatus | None" = None
 
 
+# The traced H5901 gateway caller (H5901GWBleManager) runs over an
+# H5044 gateway session only; H5901DataManager chooses it when
+# gatewayBLE is active and the SNO comes from GatewayInfo.
+H5901_GATEWAY_MODEL = "H5044"
+# H5901GWBleManager.k installs a 15000 ms response timeout.
+H5901_GATEWAY_RESPONSE_TIMEOUT_SECONDS = 15.0
+
+
 @dataclass(frozen=True, slots=True)
 class H5901GatewayStatus:
-    """Interpretable part of an H5901 gateway AA 04 status reply.
+    """H5901 gateway status parsed by ``H5901Utils.D`` (traced).
 
-    Only the shared gateway convention is interpretable: sno at
-    valid[0] and device type 5 at valid[1].  Every other byte is
-    retained as raw hex evidence; online/battery/signal/valve
-    state are unknown (the traced H5901IotStatus layout must not
-    be applied -- see gateway_blocked.h5901_gateway_reply_layout_check).
+    *valid* is the 17 valid bytes (frame[2:19]) of an AA 04 /
+    EE 32 / EE 34 reply.  Layout: [0] sno, [1] type 5, [2] online
+    iff 0 (nonzero = offline: every other field is unknown, in
+    particular the valve is NOT reported closed), [3] battery,
+    [6] signal/semaphore (signed byte), [7:11] gateway timestamp
+    big-endian unsigned (``H5901Utils.f(bytes, true)``), [11] flag
+    bits (0 long-battery-life, 1 device-switch-remind, 2
+    flow-exception-alarm, 3 low-power-remind, 4 smart-water),
+    [12] error state raw, [13:15] remaining time little-endian
+    (0xFFFF sentinel = unknown), [15] bit0 valve open reported,
+    bits1-4 run mode, bit6 gateway-warning enable, bit7
+    plan-pause enable, [16] pause duration raw.  Bytes [4]/[5]
+    are not read by the APK parser and stay raw-only.
+
+    This is a *reported* state from a fresh reply, never proof of
+    physical valve position; ``interpretation`` distinguishes a
+    parsed reply from an uninterpreted one (non-H5044 route).
     """
 
     sno: int
     device_type: int
     raw_valid_hex: str
-    interpretation: str = "uninterpreted"
-    valve_state: None = None
+    interpretation: str = "gateway_status"
+    online: bool | None = None
+    battery_percent: int | None = None
+    signal: int | None = None
+    gateway_timestamp: int | None = None
+    long_battery_life: bool | None = None
+    device_switch_remind: bool | None = None
+    flow_exception_alarm: bool | None = None
+    low_power_remind: bool | None = None
+    smart_water_enable: bool | None = None
+    error_state_raw: int | None = None
+    remaining_raw: int | None = None
+    valve_state: bool | None = None
+    run_mode: int | None = None
+    gateway_warning_enable: bool | None = None
+    plan_pause_enable: bool | None = None
+    pause_duration_raw: int | None = None
+    experimental: bool = True
+
+    @property
+    def valve_open_reported(self) -> bool | None:
+        return self.valve_state
 
 
-def parse_h5901_gateway_status(valid: bytes) -> H5901GatewayStatus:
-    """Parse the interpretable echo of an H5901 gateway reply."""
-    check = h5901_gateway_reply_layout_check(valid)
+def _signed_byte(value: int) -> int:
+    return value - 256 if value > 127 else value
+
+
+def parse_h5901_gateway_status(
+    valid: bytes, *, expected_sno: int | None = None
+) -> H5901GatewayStatus:
+    """Parse H5901 gateway valid bytes exactly as H5901Utils.D.
+
+    Raises :class:`GatewayReadError` on a wrong length, a sno that
+    does not match *expected_sno* (identity guard: another leaf's
+    reply is not this leaf's reading), or a type byte other than
+    5.  An offline reply (valid[2] != 0) returns ``online=False``
+    with every other field None -- offline is unknown, not closed.
+    """
+    if len(valid) != 17:
+        raise GatewayReadError(
+            "H5901 gateway status reply valid bytes must be 17 bytes"
+        )
+    if expected_sno is not None and valid[0] != expected_sno:
+        raise GatewayReadError(
+            f"H5901 gateway status reply sno {valid[0]} does not "
+            f"match expected sno {expected_sno}"
+        )
     if valid[1] != 5:
         raise GatewayReadError(
             f"H5901 gateway status reply type {valid[1]} is not 5"
         )
+    if valid[2] != 0:
+        return H5901GatewayStatus(
+            sno=valid[0], device_type=5, raw_valid_hex=valid.hex(),
+            online=False,
+        )
+    flags = valid[11]
+    remaining = int.from_bytes(valid[13:15], "little")
+    state = valid[15]
     return H5901GatewayStatus(
-        sno=check.sno_echo,
-        device_type=valid[1],
+        sno=valid[0],
+        device_type=5,
         raw_valid_hex=valid.hex(),
+        online=True,
+        battery_percent=valid[3],
+        signal=_signed_byte(valid[6]),
+        gateway_timestamp=int.from_bytes(valid[7:11], "big"),
+        long_battery_life=bool(flags & 0x01),
+        device_switch_remind=bool(flags & 0x02),
+        flow_exception_alarm=bool(flags & 0x04),
+        low_power_remind=bool(flags & 0x08),
+        smart_water_enable=bool(flags & 0x10),
+        error_state_raw=valid[12],
+        remaining_raw=None if remaining == 0xFFFF else remaining,
+        valve_state=bool(state & 0x01),
+        run_mode=(state & 0x1E) >> 1,
+        gateway_warning_enable=bool(state & 0x40),
+        plan_pause_enable=bool(state & 0x80),
+        pause_duration_raw=valid[16],
     )
+
+
+def build_h5901_gateway_wrapped_frame(sno: int, origin_frame: bytes) -> bytes:
+    """Convert2GWController.t: SNO-addressed gateway write wrapper.
+
+    Copies 16 bytes of the origin controller frame starting at
+    offset 1 (origin command + payload/padding), prefixes the
+    child SNO and wraps it as write command 0x70 (112):
+    ``33 70 [sno] [origin command] [origin payload...]`` + XOR.
+    The origin frame must be a valid 20-byte write-pro frame;
+    anything else refuses instead of wrapping guessed bytes.
+    Building is pure: sending happens only through the guarded
+    opt-in valve path, never a poll.
+    """
+    if not isinstance(sno, int) or isinstance(sno, bool) or not 0 <= sno <= 0xFF:
+        raise ValueError(f"H5901 gateway sno must be an int in 0..255, got {sno!r}")
+    if len(origin_frame) != 20 or origin_frame[0] != PRO_WRITE:
+        raise ValueError(
+            "H5901 gateway wrapper origin must be a 20-byte write-pro frame"
+        )
+    checksum = 0
+    for byte in origin_frame[:19]:
+        checksum ^= byte
+    if checksum != origin_frame[19]:
+        raise ValueError("H5901 gateway wrapper origin failed XOR validation")
+    return build_frame(PRO_WRITE, 0x70, bytes([sno]) + origin_frame[1:17])
+
+
+def build_h5901_gateway_valve_frame(
+    sno: int, on: bool, minutes: int = 0, seconds: int = 0
+) -> bytes:
+    """Traced valve toggle (Controller4ToggleValve) SNO-wrapped.
+
+    ``H5901Model`` wraps exactly this controller in
+    Convert2GWController.  Duration encoding is the traced
+    ``minutes * 60 + seconds`` little-endian value; no
+    seconds-versus-minutes meaning is inferred beyond the
+    builder arithmetic.  Pure builder -- see the guarded path.
+    """
+    from .apk_trace_protocol import build_h5901_valve_frame
+
+    return build_h5901_gateway_wrapped_frame(
+        sno, build_h5901_valve_frame(on, minutes=minutes, seconds=seconds)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class H5901GatewayAck:
+    """EE 71 gateway command acknowledgement (identity only).
+
+    ``H5901GWBleManager.i`` checks the SNO and that the echoed
+    command matches the origin controller (pro 0x33), then
+    synthesises a zero-filled reply for the origin controller.
+    That optimistic callback is NOT valve-state proof and is
+    never published as one here; fresh AA 04 status is the
+    readback.  The multi-command variant echoes 0x36 with a
+    result byte and is reported distinctly.
+    """
+
+    sno: int
+    echoed_command: int
+    multi_result: bool | None = None
+
+
+def parse_h5901_gateway_ack(
+    frame: bytes, *, expected_sno: int, origin_command: int
+) -> H5901GatewayAck:
+    """Validate an EE 71 ack for one single gateway command.
+
+    Stricter than the APK (which does not check the XOR on this
+    path): length, EE 71 header, XOR, SNO identity and echoed
+    origin command must all match, else GatewayReadError.
+    """
+    if len(frame) != 20 or frame[0] != 0xEE or frame[1] != 0x71:
+        raise GatewayReadError("H5901 gateway ack must be a 20-byte EE 71 frame")
+    checksum = 0
+    for byte in frame[:19]:
+        checksum ^= byte
+    if checksum != frame[19]:
+        raise GatewayReadError("H5901 gateway ack failed XOR validation")
+    valid = frame[2:19]
+    if valid[0] != expected_sno:
+        raise GatewayReadError(
+            f"H5901 gateway ack sno {valid[0]} does not match "
+            f"expected sno {expected_sno}"
+        )
+    if valid[1] == 0x36 and origin_command != 0x36:
+        # Multi-command result form, not this single command's ack.
+        raise GatewayReadError(
+            "H5901 gateway ack is the multi-command (0x36) result "
+            "form, not a single-command acknowledgement"
+        )
+    if valid[1] != origin_command:
+        raise GatewayReadError(
+            f"H5901 gateway ack echoes command {valid[1]}, not the "
+            f"origin command {origin_command}"
+        )
+    return H5901GatewayAck(sno=valid[0], echoed_command=valid[1])
+
+
+@dataclass(frozen=True, slots=True)
+class H5901Descriptor:
+    platform: str  # "sensor" or "binary_sensor"
+    unique_suffix: str
+    name: str
+    value_key: str
+    device_class: str | None = None
+    unit: str | None = None
+    diagnostic: bool = True
+    measurement: bool = False
+
+
+def h5901_descriptors(
+    status: H5901GatewayStatus | None,
+) -> tuple[H5901Descriptor, ...]:
+    """Entity descriptors for one parsed H5901 status.
+
+    Created only from a reply that actually arrived.  An offline
+    reply yields only the online binary (False) plus the status
+    diagnostic -- battery/valve/etc. stay unknown, never closed.
+    """
+    if status is None or status.interpretation != "gateway_status":
+        return ()
+    sno = status.sno
+    label = f"H5901 {sno}"
+    out = [
+        H5901Descriptor(
+            "sensor", f"h5901_{sno}_status", f"{label} Status",
+            "interpretation",
+        ),
+        H5901Descriptor(
+            "binary_sensor", f"h5901_{sno}_online", f"{label} Online",
+            "online", device_class="connectivity",
+        ),
+    ]
+    if status.online:
+        out += [
+            H5901Descriptor(
+                "binary_sensor", f"h5901_{sno}_valve_open",
+                f"{label} Valve Open (reported)", "valve_state",
+                diagnostic=False,
+            ),
+            H5901Descriptor(
+                "sensor", f"h5901_{sno}_battery", f"{label} Battery",
+                "battery_percent", device_class="battery", unit="%",
+                diagnostic=False, measurement=True,
+            ),
+            H5901Descriptor(
+                "sensor", f"h5901_{sno}_signal", f"{label} Signal",
+                "signal",
+            ),
+            H5901Descriptor(
+                "sensor", f"h5901_{sno}_run_mode", f"{label} Run Mode",
+                "run_mode",
+            ),
+            H5901Descriptor(
+                "sensor", f"h5901_{sno}_error_state",
+                f"{label} Error State (raw)", "error_state_raw",
+            ),
+        ]
+        if status.remaining_raw is not None:
+            out.append(H5901Descriptor(
+                "sensor", f"h5901_{sno}_remaining",
+                f"{label} Remaining (raw)", "remaining_raw",
+            ))
+        for key, name in (
+            ("long_battery_life", "Long Battery Life"),
+            ("device_switch_remind", "Device Switch Remind"),
+            ("flow_exception_alarm", "Flow Exception Alarm"),
+            ("low_power_remind", "Low Power Remind"),
+            ("smart_water_enable", "Smart Water Enable"),
+            ("gateway_warning_enable", "Gateway Warning Enable"),
+            ("plan_pause_enable", "Plan Pause Enable"),
+        ):
+            out.append(H5901Descriptor(
+                "binary_sensor", f"h5901_{sno}_{key}", f"{label} {name}", key,
+            ))
+    return tuple(out)
+
+
+def h5901_value(status: H5901GatewayStatus | None, value_key: str):
+    """Value for an H5901 descriptor key, or None when unknown."""
+    if status is None:
+        return None
+    return getattr(status, value_key, None)
 
 
 def dispatch_gateway_info_reply(
@@ -619,20 +949,30 @@ def dispatch_gateway_info_reply(
             ),
         )
     if device_type == 5:
-        # The layout check proves the traced H5901IotStatus parser
-        # must not be applied to gateway valid bytes (sno lives at
-        # raw[2] there, at valid[0] here); the reply stays
-        # uninterpreted and no valve is operated.  See
-        # gateway_blocked.py for the full fail-safe checklist.
-        check = h5901_gateway_reply_layout_check(valid)
+        if model != H5901_GATEWAY_MODEL:
+            # The traced H5901 gateway caller runs over H5044 only;
+            # on any other gateway this reply has no traced parser
+            # route and stays uninterpreted (echo + raw hex only).
+            return GatewayInfoResult(
+                sno, device_type, sku, "uninterpreted",
+                raw_valid_bytes=valid,
+                uninterpreted_reason=(
+                    f"H5901 gateway status parser (H5901Utils.D) is "
+                    f"traced only via the H5044 caller "
+                    f"(H5901GWBleManager/H5044GWBleComm); gateway "
+                    f"{model} has no traced H5901 route, reply kept "
+                    "uninterpreted and no valve is operated"
+                ),
+                h5901_status=H5901GatewayStatus(
+                    sno=sno, device_type=5, raw_valid_hex=valid.hex(),
+                    interpretation="uninterpreted",
+                ),
+            )
         return GatewayInfoResult(
-            sno, device_type, sku, "uninterpreted", raw_valid_bytes=valid,
-            uninterpreted_reason=(
-                "H5901 gateway status reply layout vs the traced "
-                "H5901IotStatus raw layout is unproven; reply kept "
-                f"uninterpreted and no valve is operated ({check.reason})"
+            sno, device_type, sku, "h5901_status",
+            h5901_status=parse_h5901_gateway_status(
+                valid, expected_sno=sno
             ),
-            h5901_status=parse_h5901_gateway_status(valid),
         )
     return GatewayInfoResult(
         sno, device_type, sku, "uninterpreted", raw_valid_bytes=valid,

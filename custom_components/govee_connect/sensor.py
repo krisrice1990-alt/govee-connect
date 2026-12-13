@@ -14,9 +14,14 @@ from .coordinator import GoveeBLECoordinator
 from .gateway_coordinator import GoveeGatewayCoordinator
 from .gateway_protocol import (
     GatewayLeakDescriptor,
+    H5901Descriptor,
     gateway_leak_descriptors,
     gateway_leak_value,
+    h5901_descriptors,
+    h5901_value,
 )
+from .h5610_protocol import H5610Advertisement
+from .h5151_protocol import H5151Descriptor, h5151_descriptors, h5151_value
 from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
 from .sensor_family_protocol import (
     FAMILY_SENSOR_MODELS,
@@ -36,6 +41,7 @@ from .sensor_protocol import (
     PASSIVE_DUAL_PROBE_SENSOR_MODELS,
     PASSIVE_ENCRYPTED_EVENT_SENSOR_MODELS,
     PASSIVE_MULTI_SENSOR_MODELS,
+    PASSIVE_H5610_SENSOR_MODELS,
     PASSIVE_PROBE_SENSOR_MODELS,
     PASSIVE_SIX_PROBE_SENSOR_MODELS,
     ProbeAdvertisement,
@@ -58,23 +64,30 @@ async def async_setup_entry(
         async_setup_cloud_platform("sensor", hass, entry, async_add_entities)
         return
     coordinator = entry.runtime_data
+    from .h5199_coordinator import H5199Coordinator
+    if isinstance(coordinator, H5199Coordinator):
+        from .h5199_entities import sensor_entities
+        async_add_entities(sensor_entities(coordinator))
+        return
     if isinstance(coordinator, GoveeGatewayCoordinator):
         # Gateway sub-device entities are created as their readings
         # actually arrive over the gateway session (H5107 status /
         # H5109-H5310 pool via the family descriptors, H5058/H5059 /
         # H5830 leak via the gateway leak descriptors), one per
-        # sub-device/field, never speculatively.  H5901 publishes
-        # only a diagnostic uninterpreted-status entity (sno/type
-        # echo + raw hex; valve state unknown, no valve control
-        # through a gateway -- see h5901_valve.py).  Unknown types
-        # publish no reading and get no entities.
+        # sub-device/field, never speculatively.  H5901 (via
+        # H5044) publishes parsed status entities (H5901Utils.D:
+        # online/valve-reported/battery/signal/...; offline means
+        # unknown, never closed); on a non-H5044 route it stays a
+        # diagnostic uninterpreted entity.  No valve control
+        # entity exists.  H5151 publishes gateway-info diagnostics.
+        # Unknown types publish no reading and get no entities.
         added: set[str] = set()
 
         def add_gateway_entities() -> None:
             data = coordinator.data
             if data is None:
                 return
-            new: list[GoveeGatewayFamilySensor | GoveeGatewayLeakSensor | GoveeGatewayH5901Sensor] = []
+            new: list = []
             for leaf_model, state in sorted(data.family_states.items()):
                 for descriptor in family_entity_descriptors(state):
                     if descriptor.platform != "sensor":
@@ -99,11 +112,35 @@ async def async_setup_entry(
                         GoveeGatewayLeakSensor(coordinator, sno, descriptor)
                     )
             for sno in sorted(data.h5901_statuses):
-                key = f"h5901:{sno}"
+                status = data.h5901_statuses[sno]
+                descriptors = [
+                    d for d in h5901_descriptors(status)
+                    if d.platform == "sensor"
+                ]
+                if not descriptors:
+                    key = f"h5901:{sno}"
+                    if key not in added:
+                        added.add(key)
+                        new.append(GoveeGatewayH5901Sensor(coordinator, sno))
+                    continue
+                for descriptor in descriptors:
+                    key = f"h5901:{descriptor.unique_suffix}"
+                    if key in added:
+                        continue
+                    added.add(key)
+                    new.append(
+                        GoveeGatewayH5901FieldSensor(
+                            coordinator, sno, descriptor
+                        )
+                    )
+            for descriptor in h5151_descriptors(data.h5151_info):
+                if descriptor.platform != "sensor":
+                    continue
+                key = f"h5151:{descriptor.unique_suffix}"
                 if key in added:
                     continue
                 added.add(key)
-                new.append(GoveeGatewayH5901Sensor(coordinator, sno))
+                new.append(GoveeGatewayH5151Sensor(coordinator, descriptor))
             if new:
                 async_add_entities(new)
 
@@ -171,6 +208,16 @@ async def async_setup_entry(
             async_add_entities([GoveePassiveDualProbeTemperatureSensor(coordinator, 1), GoveePassiveDualProbeTemperatureSensor(coordinator, 2), GoveePassiveDualProbeHumiditySensor(coordinator), GoveePassiveDualProbeBatterySensor(coordinator)])
         elif coordinator.model in PASSIVE_SIX_PROBE_SENSOR_MODELS:
             async_add_entities([GoveeSixProbeTemperatureSensor(coordinator, probe) for probe in range(1, 7)] + [GoveeSixProbeBatterySensor(coordinator)])
+        elif coordinator.model in PASSIVE_H5610_SENSOR_MODELS:
+            # All six probe slots up front (H5055 pattern); a slot is
+            # unavailable until its rotating pair reports it connected.
+            entities = []
+            for probe in range(1, 7):
+                entities.append(GoveeH5610ProbeTemperatureSensor(coordinator, probe))
+                entities.append(GoveeH5610ProbeHighAlarmSensor(coordinator, probe))
+                entities.append(GoveeH5610ProbeLowAlarmSensor(coordinator, probe))
+            entities.append(GoveeH5610BatterySensor(coordinator))
+            async_add_entities(entities)
         elif coordinator.model in PASSIVE_MULTI_SENSOR_MODELS:
             async_add_entities([
                 GoveeMultiSensorTemperature(coordinator, role)
@@ -499,6 +546,118 @@ class GoveeSixProbeBatterySensor(_GoveePassiveClimateSensor):
         return data.battery_pct if isinstance(data, SixProbeAdvertisement) else None
 
 
+class _GoveeH5610ProbeSensor(GoveePassiveSensorEntity, SensorEntity):
+    """H5610 probe entity: exact beta/APK advertisement layout,
+    advertisement-only, not hardware-verified (h5610_protocol)."""
+
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = "°C"
+    _field = "temperature_c"
+
+    def __init__(
+        self, coordinator: GoveePassiveSensorCoordinator, probe: int,
+        suffix: str, label: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self._probe = probe
+        self._attr_name = f"Probe {probe} {label}"
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}"
+            f"_h5610_probe_{probe}_{suffix}"
+        )
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def _reading(self):
+        data = self.coordinator.data
+        return data.reading(self._probe) if isinstance(
+            data, H5610Advertisement
+        ) else None
+
+    @property
+    def available(self) -> bool:
+        reading = self._reading
+        return (
+            super().available
+            and reading is not None
+            and reading.connected
+            and getattr(reading, self._field) is not None
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        reading = self._reading
+        if reading is None or not reading.connected:
+            return None
+        return getattr(reading, self._field)
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        data = self.coordinator.data
+        return {
+            "experimental": True,
+            "hardware_proven": False,
+            "evidence": "homebridge-govee 11.41.1-beta.17 + APK "
+                        "H5610 advertisement parser; wire values are "
+                        "Celsius regardless of the display-unit flag",
+            "display_unit": (
+                "fahrenheit" if isinstance(data, H5610Advertisement)
+                and data.display_fahrenheit else "celsius"
+            ),
+        }
+
+
+class GoveeH5610ProbeTemperatureSensor(_GoveeH5610ProbeSensor):
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _field = "temperature_c"
+
+    def __init__(self, coordinator: GoveePassiveSensorCoordinator, probe: int) -> None:
+        super().__init__(coordinator, probe, "temperature", "Temperature")
+
+
+class GoveeH5610ProbeHighAlarmSensor(_GoveeH5610ProbeSensor):
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _field = "high_alarm_c"
+
+    def __init__(self, coordinator: GoveePassiveSensorCoordinator, probe: int) -> None:
+        super().__init__(
+            coordinator, probe, "high_alarm", "High Temperature Alarm"
+        )
+
+
+class GoveeH5610ProbeLowAlarmSensor(_GoveeH5610ProbeSensor):
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _field = "low_alarm_c"
+
+    def __init__(self, coordinator: GoveePassiveSensorCoordinator, probe: int) -> None:
+        super().__init__(
+            coordinator, probe, "low_alarm", "Low Temperature Alarm"
+        )
+
+
+class GoveeH5610BatterySensor(_GoveePassiveClimateSensor):
+    _attr_name = "Base Battery"
+    _attr_device_class = SensorDeviceClass.BATTERY
+    _attr_native_unit_of_measurement = "%"
+
+    def __init__(self, coordinator: GoveePassiveSensorCoordinator) -> None:
+        super().__init__(coordinator, "h5610_battery")
+
+    @property
+    def available(self) -> bool:
+        data = self.coordinator.data
+        return (
+            super().available
+            and isinstance(data, H5610Advertisement)
+            and data.battery_pct is not None
+        )
+
+    @property
+    def native_value(self) -> int | None:
+        data = self.coordinator.data
+        return data.battery_pct if isinstance(data, H5610Advertisement) else None
+
+
 class _GoveeMultiSensorEntity(GoveePassiveSensorEntity, SensorEntity):
     _attr_state_class = SensorStateClass.MEASUREMENT
 
@@ -714,14 +873,12 @@ class GoveeGatewayLeakSensor(GoveePassiveSensorEntity, SensorEntity):
 
 
 class GoveeGatewayH5901Sensor(GoveePassiveSensorEntity, SensorEntity):
-    """Diagnostic H5901 gateway status: reply received, uninterpreted.
+    """Diagnostic H5901 status on a non-H5044 route: uninterpreted.
 
-    Created only when an enumerated type-5 sub-device actually
-    answers the AA 04 status read.  The value is the interpretation
-    boundary itself ("uninterpreted"); sno/type echo and the raw
-    valid bytes are attributes.  Online/battery/signal/valve state
-    are unknown -- no traced layout reads them from a gateway
-    reply -- and no valve control is offered through a gateway.
+    The traced H5901Utils.D parser route is H5044-only, so a
+    type-5 reply via another gateway publishes only sno/type echo
+    + raw hex; online/battery/signal/valve state are unknown and
+    no valve control is offered.
     """
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -765,3 +922,102 @@ class GoveeGatewayH5901Sensor(GoveePassiveSensorEntity, SensorEntity):
             "valve_state": "unknown",
             "experimental": True,
         }
+
+
+class GoveeGatewayH5901FieldSensor(GoveePassiveSensorEntity, SensorEntity):
+    """One parsed H5901 gateway-status field (H5901Utils.D).
+
+    Created only when a status reply actually arrived via an
+    H5044 gateway.  Offline/failed/removed leaves are unavailable
+    with unknown values -- never a stale or fabricated closed.
+    """
+
+    def __init__(
+        self,
+        coordinator: GoveeGatewayCoordinator,
+        sno: int,
+        descriptor: H5901Descriptor,
+    ) -> None:
+        super().__init__(coordinator)
+        self._sno = sno
+        self.descriptor = descriptor
+        self._attr_name = f"{descriptor.name} (experimental)"
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}"
+            f"_{descriptor.unique_suffix}"
+        )
+        self._attr_device_info = coordinator.device_info
+        if descriptor.device_class in _SENSOR_DEVICE_CLASSES:
+            self._attr_device_class = _SENSOR_DEVICE_CLASSES[
+                descriptor.device_class
+            ]
+        if descriptor.unit is not None:
+            self._attr_native_unit_of_measurement = descriptor.unit
+        if descriptor.diagnostic:
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        if descriptor.measurement:
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and not self.coordinator.is_unreadable(self._sno)
+            and self.native_value is not None
+        )
+
+    @property
+    def native_value(self):
+        if self.coordinator.is_unreadable(self._sno):
+            return None
+        return h5901_value(
+            self.coordinator.h5901_status(self._sno),
+            self.descriptor.value_key,
+        )
+
+    @property
+    def extra_state_attributes(self):
+        status = self.coordinator.h5901_status(self._sno)
+        if status is None:
+            return None
+        return {
+            "sno": status.sno,
+            "device_type": status.device_type,
+            "raw_valid_hex": status.raw_valid_hex,
+            "experimental": True,
+        }
+
+
+class GoveeGatewayH5151Sensor(GoveePassiveSensorEntity, SensorEntity):
+    """One H5151 gateway-info diagnostic (raw version/MAC hex).
+
+    Version/MAC formatting is not in evidence, so the value is
+    the raw valid-byte hex, labelled raw -- never an invented
+    dotted version or MAC string.
+    """
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self,
+        coordinator: GoveeGatewayCoordinator,
+        descriptor: H5151Descriptor,
+    ) -> None:
+        super().__init__(coordinator)
+        self.descriptor = descriptor
+        self._attr_name = f"{descriptor.name} (experimental)"
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}"
+            f"_{descriptor.unique_suffix}"
+        )
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.native_value is not None
+
+    @property
+    def native_value(self):
+        return h5151_value(
+            self.coordinator.h5151_info, self.descriptor.value_key
+        )

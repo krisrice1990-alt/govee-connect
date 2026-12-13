@@ -297,9 +297,102 @@ class _NotificationMixin(_CoordinatorBase):
                 observed.extend(static_values)
         return tuple(observed)
 
+    def _handle_r16d0_notification(self, frame: bytes) -> bool:
+        """Apply one complete R16D0 AC status burst, observed fields only."""
+        assembler = self._r16d0_assembler
+        if assembler is None:
+            self._record_packet(
+                "rx", frame, outcome="rejected",
+                reason="unsolicited_bulk_status", parser="r16d0_ac",
+            )
+            return True
+        if self._bulk_query_deadline is not None and time.monotonic() >= self._bulk_query_deadline:
+            self._r16d0_assembler = None
+            self._record_packet(
+                "rx", frame, outcome="rejected",
+                reason="expired_bulk_status", parser="r16d0_ac",
+            )
+            return True
+        status = assembler.feed(frame)
+        if assembler.failed:
+            self._record_packet(
+                "rx", frame, outcome="rejected",
+                reason="r16d0_burst_failed", parser="r16d0_ac",
+            )
+            return True
+        self._record_packet(
+            "rx", frame,
+            outcome="parsed" if status is not None else "rejected",
+            reason="r16d0_status" if status is not None else "r16d0_fragment",
+            parser="r16d0_ac",
+        )
+        if status is None:
+            if assembler.complete:
+                # Complete burst whose TLV stream failed the read:
+                # apply nothing, as the app does.
+                self._r16d0_assembler = None
+            return True
+        if status.is_on is not None and self.profile.can_read(ReadDomain.POWER):
+            if self._accept_expected("is_on", status.is_on):
+                self.is_on = status.is_on
+                self._mark_received(StatusDomain.POWER, "is_on")
+        if status.brightness_pct is not None and self.profile.can_read(
+            ReadDomain.BRIGHTNESS
+        ):
+            if self._accept_expected("brightness_pct", status.brightness_pct):
+                self.brightness_pct = status.brightness_pct
+                self._mark_received(StatusDomain.BRIGHTNESS, "brightness_pct")
+        if "segments" in status.observed and self.profile.can_read(
+            ReadDomain.SEGMENTS
+        ):
+            colours = list(self.segment_colors)
+            brightness = list(self.segment_brightness)
+            for index, colour in enumerate(status.segment_colors):
+                if colour is not None:
+                    colours[index] = colour
+            for index, level in enumerate(status.segment_brightness):
+                if level is not None:
+                    brightness[index] = level
+            self.segment_colors = colours
+            self.segment_brightness = brightness
+            self.segment_brightness_readable = True
+            self.segment_state_source = "observed"
+            from datetime import datetime
+
+            self.segment_state_observed_at = (
+                datetime.now().astimezone().isoformat()
+            )
+            self._segment_groups_observed = {1, 2}
+            self._mark_received(
+                StatusDomain.SEGMENTS, "segment_colors", "segment_brightness"
+            )
+            if len(set(colours)) == 1:
+                # Uniform segments are the whole-device colour; a
+                # differing set never invents one.
+                self.color_mode = ParsedMode.COLOUR
+                if self._accept_expected("rgb_color", colours[0]):
+                    self.rgb_color = colours[0]
+                    self.rgb_color_source = "observed"
+                self._mark_received(StatusDomain.COLOUR_MODE, "color_mode")
+        if status.gradual is not None and "gradual" in self.profile.boolean_controls:
+            self.boolean_control_state["gradual"] = status.gradual
+            self.static_gradual = status.gradual
+            self._mark_received(StatusDomain.OTHER, "boolean_gradual")
+        if "mode" in status.observed:
+            # gradual_14 mode value kept raw in the parser; no
+            # colour/Kelvin is invented from it here.
+            self._mark_received(StatusDomain.COLOUR_MODE, "color_mode")
+        self._bulk_query_incomplete = False
+        self._r16d0_assembler = None
+        self._mark_received(StatusDomain.OTHER, "bulk_status")
+        self.async_set_updated_data(self.data or {})
+        return True
+
     def _handle_bulk_notification(self, frame: bytes) -> bool:
         if not is_bulk_status_frame(frame, self.profile):
             return False
+        if self.profile.bulk_status_grammar == "R16D0":
+            return self._handle_r16d0_notification(frame)
         collector = self._bulk_collector
         if collector is None:
             self._record_packet("rx", frame, outcome="rejected", reason="unsolicited_bulk_status", parser="h60a_bulk")
@@ -381,7 +474,12 @@ class _NotificationMixin(_CoordinatorBase):
         def before_write() -> None:
             nonlocal attempted
             attempted = True
-            self._bulk_collector = BulkStatusCollector()
+            if self.profile.bulk_status_grammar == "R16D0":
+                from .r16d0_protocol import R16D0StatusAssembler
+
+                self._r16d0_assembler = R16D0StatusAssembler()
+            else:
+                self._bulk_collector = BulkStatusCollector()
             self._bulk_query_deadline = deadline
             self._bulk_query_incomplete = True
 
@@ -399,6 +497,7 @@ class _NotificationMixin(_CoordinatorBase):
         finally:
             if attempted and self._client is client and self._notification_token is token:
                 self._bulk_collector = None
+                self._r16d0_assembler = None
                 self._bulk_query_deadline = None
                 self._bulk_query_incomplete = not succeeded
 

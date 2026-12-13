@@ -42,6 +42,11 @@ async def async_setup_entry(
         from .cloud_entities import async_setup_cloud_platform
         async_setup_cloud_platform("number", hass, entry, async_add_entities)
         return
+    from .h5199_coordinator import H5199Coordinator
+    if isinstance(entry.runtime_data, H5199Coordinator):
+        from .h5199_entities import number_entities
+        async_add_entities(number_entities(entry.runtime_data))
+        return
     from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
     if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
         from .sensor_settings_entities import sensor_setting_number_entities

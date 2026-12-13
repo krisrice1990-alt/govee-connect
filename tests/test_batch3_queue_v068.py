@@ -84,15 +84,17 @@ class CoverageBuilderTests(unittest.TestCase):
         from collections import Counter
         self.assertEqual(Counter(r["implementation_bucket"]
                                  for r in rows.values()), Counter({
-            # Batch-1 grammar ports moved H1771/H1AB2/H705A/H607C
-            # catalogue-basic -> explicit (378->374, 62->66).
-            "CATALOGUE_BASIC_BLE": 374, "EXPLICIT_BLE_LIGHT": 66,
-            "WIRED_PLUG_OR_APPLIANCE": 65, "WIRED_PASSIVE_SENSOR": 43,
+            # Merged investigation batches: explicit 66->93
+            # (R16D0 + 26 batch-5 rows), wired passive 43->44
+            # (H5610), plug/appliance 65->69 (batch-5 appliances),
+            # no-registry 97->65.
+            "CATALOGUE_BASIC_BLE": 374, "EXPLICIT_BLE_LIGHT": 93,
+            "WIRED_PLUG_OR_APPLIANCE": 69, "WIRED_PASSIVE_SENSOR": 44,
             "DISPUTED_SENSOR_MAPPING": 1,
-            "GATEWAY_IMPLEMENTED_REVIEW_BLOCKED": 3,
+            "GATEWAY_IMPLEMENTED_REVIEW_BLOCKED": 4, "WIRED_MEAT_BLE": 2,
             "GATEWAY_LEAF_IMPLEMENTED_REVIEW_BLOCKED": 5,
-            "PURE_GRAMMAR_ONLY": 6, "LAN_DECLARATION_ONLY": 5,
-            "NO_DEDICATED_LOCAL_REGISTRY": 97}))
+            "PURE_GRAMMAR_ONLY": 5, "LAN_DECLARATION_ONLY": 5,
+            "NO_DEDICATED_LOCAL_REGISTRY": 63}))
         # Supplemental exact-SKU row present and wired as appliance.
         self.assertEqual(rows["H713D"]["implementation_bucket"],
                          "WIRED_PLUG_OR_APPLIANCE")
@@ -107,7 +109,7 @@ class CoverageBuilderTests(unittest.TestCase):
         # Blocked stays blocked, not completed.
         self.assertEqual(rows["H5901"]["implementation_bucket"],
                          "PURE_GRAMMAR_ONLY")
-        self.assertIn("failure safety", rows["H5901"]["remaining_work"])
+        self.assertIn("fail-safe", rows["H5901"]["remaining_work"])
 
 
 if __name__ == "__main__":

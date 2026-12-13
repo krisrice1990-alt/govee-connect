@@ -76,6 +76,7 @@ from .h6102_protocol import H6102_PACTS
 from .schema_compat import vol
 from .sensor_family_protocol import sensor_gap_model_from_ble_name
 from .sensor_protocol import PASSIVE_SENSOR_MODELS, sensor_model_from_ble_name
+from .h5199_ble_protocol import MODELS as H5199_MODELS, model_from_ble_name as h5199_model_from_ble_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -334,6 +335,8 @@ def _connection_preference_field(current: Any) -> Any:
 
 _MANUAL_ADDRESS_PATTERN = re.compile(r"^[0-9A-F]{12}$")
 _H5055_SERVICE_UUID = "00005550-0000-1000-8000-00805f9b34fb"
+# H5610 scan-prefix service UUID 0x1056 (APK BbqConstant.j0).
+_H5610_SERVICE_UUID = "00001056-0000-1000-8000-00805f9b34fb"
 
 
 def _normalize_manual_address(address: str) -> str:
@@ -358,19 +361,23 @@ def _advertised_model(name: str | None, service_uuids: Any = ()) -> str | None:
         # Refuse explicitly; never let a catalogue light profile or a
         # sibling sensor layout claim the advertisement.
         return None
+    h5199_model = h5199_model_from_ble_name(name)
+    if h5199_model is not None:
+        # Dedicated local BLE stack traced in the APK investigation;
+        # exact model token only, never a sibling layout.  H5196/H5199
+        # are no longer sensor-gap models, so the guard above passes.
+        return h5199_model
     plug_match = plug_advertisement_match(name, service_uuids or ())
     if plug_match.status == "matched":
         return plug_match.model
     if plug_match.status in {"conflict", "unsupported"}:
         return None
+    uuids = {uuid.lower() for uuid in (service_uuids or ())}
     return (
         model_from_ble_name(name or "")
         or sensor_model_from_ble_name(name or "")
-        or (
-            "H5055"
-            if _H5055_SERVICE_UUID in {uuid.lower() for uuid in (service_uuids or ())}
-            else None
-        )
+        or ("H5055" if _H5055_SERVICE_UUID in uuids else None)
+        or ("H5610" if _H5610_SERVICE_UUID in uuids else None)
     )
 
 
@@ -840,6 +847,7 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
         }
         if (
             is_appliance_model(selected_model)
+            or selected_model in H5199_MODELS
             or sensor_model_from_ble_name(selected_model) is not None
             or not MODEL_PROFILES[selected_model].state_readable
         ):
@@ -860,11 +868,11 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
     def _show_user_form(
         self, *, errors: dict[str, str] | None = None, step_id: str = "user"
     ) -> ConfigFlowResult:
-        # Gateway models H5042/H5043/H5044 are manual-entry only: their
+        # Gateway models (H5042/H5043/H5044/H5151) are manual-entry only: their
         # advertised BLE name is unproven, so Bluetooth discovery still
         # refuses them and only an explicit address + model creates a
         # gateway entry (validated by connecting and enumerating).
-        models = [*MODEL_PROFILES.keys(), *sorted(APPLIANCE_MODELS), *sorted(PASSIVE_SENSOR_MODELS), *sorted(GATEWAY_MODELS)]
+        models = [*MODEL_PROFILES.keys(), *sorted(APPLIANCE_MODELS), *sorted(PASSIVE_SENSOR_MODELS), *sorted(GATEWAY_MODELS), *sorted(H5199_MODELS)]
         return self.async_show_form(
             step_id=step_id,
             data_schema=vol.Schema(
@@ -883,7 +891,7 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] | None = None,
     ) -> ConfigFlowResult:
         current = entry.data.get(CONF_MODEL)
-        models = [*MODEL_PROFILES.keys(), *sorted(APPLIANCE_MODELS), *sorted(PASSIVE_SENSOR_MODELS), *sorted(GATEWAY_MODELS)]
+        models = [*MODEL_PROFILES.keys(), *sorted(APPLIANCE_MODELS), *sorted(PASSIVE_SENSOR_MODELS), *sorted(GATEWAY_MODELS), *sorted(H5199_MODELS)]
         default = current if isinstance(current, str) and current in models else models[0]
         return self.async_show_form(
             step_id="reconfigure",

@@ -13,15 +13,18 @@ Deliberate non-imports: this module imports nothing from
 ``gateway_protocol.py`` + ``gateway_coordinator.py`` as live importers
 of the grammar module), and it never names a write builder: no write
 frame can reach a device through this code.  ``gateway_protocol.py``
-uses only the H5901 layout check from here, inside the read-only
-dispatch path that already keeps H5901 replies uninterpreted.
+no longer needs the H5901 layout check: dispatch parses type-5
+replies via H5044 with H5901Utils.D and keeps them uninterpreted
+on any other gateway route.
 
 Contents:
 
-* ``GATEWAY_BLOCKED_RECORDS`` — H5040 / H5041 / R5044 / H5151 (no
-  traced sub-device info-read controller, so no gateway entry) and
-  H5054 (433 MHz RF-only leaf; the unblocker is SDR hardware this
-  integration does not drive — no SDR capture was performed here).
+* ``GATEWAY_BLOCKED_RECORDS`` — H5040 / H5041 / R5044 (no traced
+  sub-device info-read controller, so no gateway entry), H5151
+  (gateway-info acquisition wired over its legacy GATT session;
+  the sub-device channel remains blocked) and H5054 (433 MHz
+  RF-only leaf; the unblocker is SDR hardware this integration
+  does not drive — no SDR capture was performed here).
 * ``GATEWAY_UNPROVEN_ASPECTS`` — the three cross-cutting gaps that
   stay unproven even for the live gateways H5042/H5043/H5044: 0xAC
   continuation framing, the advertised gateway name, and
@@ -29,15 +32,12 @@ Contents:
 * ``H5901_FAIL_SAFE_PROOF`` — the exact proof checklist that must
   all be satisfied before any H5901 valve wiring; plus
   ``refuse_h5901_valve_write``, which always refuses.
-* ``h5901_gateway_reply_layout_check`` — the interpretation boundary
-  for an H5901 AA 04 gateway status reply: the only field
-  interpretable under the shared gateway convention is the sno echo
-  (valid[0]); everything else stays uninterpreted because the traced
-  ``H5901IotStatus`` raw layout reads sno at raw[2], battery at
-  raw[5] and signal at raw[8], while every traced gateway AA 04
-  reply puts sno at valid[0] and device type at valid[1].  Feeding
-  gateway valid bytes to that parser misreads the sno — so the
-  mapping is unproven, not merely unimplemented.
+* ``h5901_gateway_reply_layout_check`` — why the raw
+  ``H5901IotStatus`` layout must never be applied to gateway
+  valid bytes (sno at raw[2] there, valid[0] here).  The actual
+  gateway parser is ``H5901Utils.D``, implemented in
+  ``gateway_protocol.parse_h5901_gateway_status`` (investigation
+  packet 2026-12-13).
 """
 
 from __future__ import annotations
@@ -138,26 +138,29 @@ GATEWAY_BLOCKED_RECORDS: dict[str, GatewayBlockedRecord] = {
     ),
     "H5151": GatewayBlockedRecord(
         "H5151",
-        "gateway-entry",
-        "Bluetooth Wi-Fi gateway (APK h5151 BleConstants command "
-        "bytes, ble/controller version/MAC/light controllers, "
-        "leak/thermo sub-device UI, 7.6.21); no sub-device info-read "
-        "controller traced — the command-byte values themselves are "
-        "not recorded in the supplied evidence, so no frame is built "
-        "from them here",
-        "gateway entry/discovery identity, GATT UUIDs, sub-device "
-        "enumeration and leak/thermo info-read layout",
+        "gateway-subdevice",
+        "Bluetooth Wi-Fi gateway, goods 65 pact (1,1).  Legacy GATT "
+        "session traced (service 494e5445-...-4857, write ...-2011, "
+        "notify ...-2012; other.GwBleComm 1910/2b11 is a different "
+        "gateway's route) and gateway-info acquisition wired "
+        "read-only (indicator 33, software 12, hardware 11, Wi-Fi "
+        "software 14, Wi-Fi hardware 13, Wi-Fi MAC 15; the "
+        "compose's leading sync-time WRITE is never sent; EE 17 "
+        "Wi-Fi notify parsed).  BleConstants exact values recorded "
+        "in h5151_protocol.py",
+        "sub-device enumeration and leak/thermo info-read layout: "
+        "Controller4SubDeviceUuids writes a caller-supplied "
+        "count+address list (multi-write cmd 4), it does not "
+        "enumerate children; threshold lists configure; "
+        "BleProtocolUtils.parseVersion/parseWifiMac formatting "
+        "(version/MAC publish as raw hex); advertised name",
         "H5151 BLE capture outside binding with bound leak/thermo "
         "sub-devices: advertisement, GATT UUIDs, frames, firmware",
-        "that capture, tracing the H5151 sub-device info-read "
-        "controller and its reply layout in the APK; re-checked "
-        "batch C against all local evidence (uncle 5b22814 + "
-        "Cannot-Do sets, APK "
-        "scope inventory membership only, every tree under "
-        "govee-review): the BleConstants command-byte values "
-        "appear nowhere in supplied evidence and no caller "
-        "sending them outside binding is traced, so no frame is "
-        "built from them",
+        "that capture, tracing an H5151 sub-device info-read "
+        "controller and its reply layout in the APK.  Gateway-info "
+        "acquisition itself is wired (investigation batch 4); "
+        "this record covers only the remaining sub-device route, "
+        "so a gateway entry is no longer refused",
     ),
     "H5054": GatewayBlockedRecord(
         "H5054",
@@ -199,8 +202,8 @@ def gateway_entry_refusal(model: str) -> str | None:
     """Why a gateway entry for *model* is refused, or None.
 
     Returns a refusal reason only for the blocked gateway-entry
-    models (H5040/H5041/R5044/H5151).  None means this table does
-    not refuse the model: H5042/H5043/H5044 have a live entry, and
+    models (H5040/H5041/R5044).  None means this table does
+    not refuse the model: H5042/H5043/H5044/H5151 have a live entry, and
     anything else (including the H5054 RF leaf) is not a gateway
     entry at all.
     """
@@ -345,8 +348,11 @@ H5901_FAIL_SAFE_PROOF: tuple[H5901FailSafeProof, ...] = (
         "and executed by the valve",
         "without an acknowledgement the integration cannot know a "
         "close took effect, so it cannot report watering as stopped",
-        "gateway/direct-BLE capture of the app closing the valve, "
-        "showing the exact close frame and its reply",
+        "the close frame and EE 71 ack shape are traced "
+        "(2026-12-13) but the app ack callback synthesises a zero "
+        "reply, so physical execution proof still needs a capture "
+        "of the app closing the valve with fresh status readback "
+        "showing the valve bit clear",
     ),
     H5901FailSafeProof(
         "duration-bound",
@@ -368,15 +374,20 @@ H5901_FAIL_SAFE_PROOF: tuple[H5901FailSafeProof, ...] = (
     ),
     H5901FailSafeProof(
         "gateway-reply-mapping",
-        "the mapping from the gateway AA 04 [sno] status reply for "
-        "sub-device type 5 onto the traced H5901IotStatus raw layout "
-        "(sno raw[2], online raw[4]==0, battery raw[5], signal "
-        "raw[8])",
-        "without the mapping, no field of the status reply may be "
-        "read as online/battery/signal/valve state — see "
-        "h5901_gateway_reply_layout_check",
-        "gateway BLE capture of the app reading H5901 status outside "
-        "binding, with the reply bytes aligned to the IoT layout",
+        "the gateway AA 04 [sno] status reply layout for "
+        "sub-device type 5",
+        "without the layout, no field of the status reply may be "
+        "read as online/battery/signal/valve state; the raw "
+        "H5901IotStatus layout must not be applied to gateway "
+        "valid bytes (see h5901_gateway_reply_layout_check)",
+        "traced 2026-12-13: H5901GWBleManager.i parses AA 04 / "
+        "EE 32 / EE 34 with H5901Utils.D (sno valid[0], type 5, "
+        "offline valid[2]!=0, battery valid[3], signal valid[6], "
+        "valve bit valid[15] bit0); implemented in "
+        "gateway_protocol.parse_h5901_gateway_status.  The SNO "
+        "write wrapper (Convert2GWController, 33 70) and EE 71 "
+        "ack shape are likewise traced; the ack is not state proof",
+        status="traced",
     ),
 )
 
@@ -389,10 +400,15 @@ def refuse_h5901_valve_write() -> None:
     """Always refuse: operating the H5901 valve is not permitted.
 
     Raises :class:`H5901ValveRefused` listing every still-unproven
-    fail-safe item.  This is the guard any future valve path must
-    call until each item in ``H5901_FAIL_SAFE_PROOF`` is proven.
+    fail-safe item.  This is the default-refuse guard: the only
+    valve path that may proceed is the explicitly opted-in
+    guarded controller (h5901_valve.GuardedH5901Valve via the
+    H5044 gateway coordinator), never a poll or an entity.
     """
-    items = ", ".join(item.item for item in H5901_FAIL_SAFE_PROOF)
+    items = ", ".join(
+        item.item for item in H5901_FAIL_SAFE_PROOF
+        if item.status == "unproven"
+    )
     raise H5901ValveRefused(
         "H5901 valve operation refused: fail-safe behaviour is "
         f"unproven ({items}); the valve must not be operated before "
@@ -425,26 +441,28 @@ class H5901GatewayReplyInterpretation:
 
 H5901_GATEWAY_REPLY_INTERPRETATION = H5901GatewayReplyInterpretation(
     interpretable=(
-        "sno echo at valid[0] only — the coordinator matches it to "
-        "the requested sno, which is the shared gateway AA 04 reply "
-        "convention (H5107 status, pool, and leak replies all put "
-        "sno at valid[0] and device type at valid[1])",
+        "via an H5044 gateway, the full H5901Utils.D layout: sno "
+        "valid[0], type 5 valid[1], online valid[2]==0 (nonzero = "
+        "offline/unknown, never closed), battery valid[3], signal "
+        "valid[6], timestamp valid[7:11] big-endian, flags "
+        "valid[11], error valid[12], remaining valid[13:15] "
+        "little-endian (FFFF unknown), valve bit valid[15] bit0, "
+        "run mode/plan-pause/gateway-warning bits, pause duration "
+        "valid[16]",
     ),
     uninterpreted=(
-        "online",
-        "battery_percent",
-        "signal",
-        "valve state",
+        "valid[4]/valid[5] (not read by H5901Utils.D)",
         "water amount",
         "water flow",
+        "any field on a non-H5044 gateway route (no traced caller)",
+        "physical valve position (a reported bit is not proof)",
     ),
     provenance=(
-        "gateway AA 04 [sno] status read is evidenced "
-        "(GwReadStatusController, read command 4, payload [sno]); "
-        "the traced H5901IotStatus raw layout (gwcommon/"
-        "H5901IotHandler) reads sno at raw[2], online at raw[4]==0, "
-        "battery at raw[5], signal at raw[8]; no capture maps the "
-        "gateway reply onto that layout"
+        "investigation packet 2026-12-13: GwReadStatusController "
+        "(AA 04 [sno]), H5901GWBleManager.i handles AA 04 and "
+        "EE 32/EE 34 then calls H5901Utils.D over the H5044 GATT "
+        "session (1910/2b11/2b10); the raw H5901IotStatus layout "
+        "(sno raw[2]) is a different, unrelated parser"
     ),
 )
 
@@ -461,11 +479,10 @@ def h5901_gateway_reply_layout_check(valid: bytes) -> H5901GatewayReplyCheck:
     reply for sub-device type 5.  Returns the sno echo (valid[0])
     and the verdict that the traced H5901IotStatus layout is NOT
     compatible with these bytes: that parser reads sno at raw[2],
-    while every traced gateway AA 04 reply puts sno at valid[0]
-    and device type at valid[1].  Feeding gateway valid bytes to
-    the IoT parser therefore misreads the sno, so no field of the
-    reply may be interpreted through it.  Raises ValueError unless
-    *valid* is exactly the 17 gateway valid bytes.
+    while gateway replies put sno at valid[0] and device type at
+    valid[1].  The correct gateway parser is H5901Utils.D
+    (gateway_protocol.parse_h5901_gateway_status).  Raises
+    ValueError unless *valid* is exactly the 17 gateway valid bytes.
     """
     if len(valid) != 17:
         raise ValueError(
@@ -477,10 +494,10 @@ def h5901_gateway_reply_layout_check(valid: bytes) -> H5901GatewayReplyCheck:
         reason=(
             "H5901IotStatus reads sno at raw[2], battery at raw[5], "
             "signal at raw[8]; gateway AA 04 replies put sno at "
-            "valid[0] and device type at valid[1] (H5107/pool/leak "
-            "convention), so the IoT layout cannot be applied to "
-            "gateway valid bytes — the mapping is unproven and the "
-            "reply stays uninterpreted"
+            "valid[0] and device type at valid[1], so the IoT "
+            "layout cannot be applied to gateway valid bytes — "
+            "use H5901Utils.D (gateway_protocol."
+            "parse_h5901_gateway_status) via the H5044 route"
         ),
     )
 
@@ -488,58 +505,26 @@ def h5901_gateway_reply_layout_check(valid: bytes) -> H5901GatewayReplyCheck:
 # ---------------------------------------------------------------------------
 # H5040/H5054 cloud-push shape (parser only; no transport, no entity)
 #
-# Batch C re-check of all local evidence: H5040 sub-device state
-# reaches the app via cloud push only, and the one traced shape is
-# com.govee.gateway.push.H5054Msg with fields device/sku/message/
-# warnTime (docs/LOCAL-SUPPORT-INVENTORY.md).  This tree's cloud
-# machinery is Developer-API polling only (cloud_api.py): there is
-# no push receiver, no account-password/BFF lane (API-key-only
-# rule), and the Developer-API bodyAppearedEvent for leak SKUs is
-# a dead stub that never delivers leak state.  The parser below
-# therefore preserves the traced fields verbatim and reports leak
-# state as unknown: the ``message`` field's values/semantics are
-# not traced, so no wet/dry meaning is invented, and no entity is
-# created from it.  It exists so a future evidenced push transport
-# has an honest, tested starting point instead of a guessed one.
+# Alert-type semantics live in h5054_alert.py (investigation
+# 2026-12-13: Type Leaked/BatteryLow/MsForceBind, classification
+# by type never by message text, no dry/recovery state).  This
+# module re-exports the parser for existing callers.  There is
+# still no push receiver, no account-password/BFF lane
+# (API-key-only rule), and no local RF acquisition, so no entity
+# is created from it.
 # ---------------------------------------------------------------------------
 
+try:
+    from .h5054_alert import H5054CloudPush, parse_h5054_cloud_push  # noqa: E402,F401
+except ImportError:  # standalone file-path load (tests/tools)
+    import importlib.util as _ilu
+    import pathlib as _pathlib
+    import sys as _sys
 
-@dataclass(frozen=True, slots=True)
-class H5054CloudPush:
-    """Traced H5054Msg cloud-push fields, preserved verbatim."""
-
-    device: str
-    sku: str
-    message: object  # semantics untraced; preserved, never interpreted
-    warn_time: object  # format untraced; preserved verbatim
-    # Always None: no traced evidence maps this push to wet/dry.
-    leak_state: None = None
-    experimental: bool = True
-
-
-def parse_h5054_cloud_push(payload: object) -> H5054CloudPush:
-    """Parse an H5054Msg-shaped mapping; refuse anything else.
-
-    Requires exactly the traced field names with string device/sku
-    naming an H5054; ``message``/``warnTime`` are preserved as-is.
-    Raises ValueError on any other shape -- a guessed push layout
-    must never publish a leak state.
-    """
-    if not isinstance(payload, dict):
-        raise ValueError("H5054 cloud push must be a mapping")
-    if set(payload) != {"device", "sku", "message", "warnTime"}:
-        raise ValueError(
-            "H5054 cloud push fields must be exactly "
-            "device/sku/message/warnTime (traced H5054Msg shape)"
-        )
-    device, sku = payload["device"], payload["sku"]
-    if not isinstance(device, str) or not device:
-        raise ValueError("H5054 cloud push device must be a string")
-    if not isinstance(sku, str) or sku.strip().upper() != "H5054":
-        raise ValueError("H5054 cloud push sku must be H5054")
-    return H5054CloudPush(
-        device=device,
-        sku="H5054",
-        message=payload["message"],
-        warn_time=payload["warnTime"],
-    )
+    _spec = _ilu.spec_from_file_location(
+        "h5054_alert", _pathlib.Path(__file__).with_name("h5054_alert.py"))
+    _mod = _ilu.module_from_spec(_spec)
+    _sys.modules.setdefault("h5054_alert", _mod)
+    _spec.loader.exec_module(_mod)
+    H5054CloudPush = _mod.H5054CloudPush
+    parse_h5054_cloud_push = _mod.parse_h5054_cloud_push

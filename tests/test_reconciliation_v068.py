@@ -25,7 +25,7 @@ class ReconciliationTests(unittest.TestCase):
             + counts["no_live_local_path"]["value"],
             known,
         )
-        self.assertEqual(known, 576)
+        self.assertEqual(known, 607)
         self.assertEqual(
             counts["apk_catalogue_reported_only"]["apk_union_skus"], 664
         )
@@ -46,8 +46,8 @@ class ReconciliationTests(unittest.TestCase):
         support = (DOCS / "SUPPORT.md").read_text()
         self.assertIn("One model is hardware-verified", support)
         self.assertIn("H613E (RGB + 5000 K)", support)
-        self.assertIn("577 known model tokens", support)
-        self.assertIn("183 evidenced-wired live models", support)
+        self.assertIn("608 known model tokens", support)
+        self.assertIn("218 evidenced-wired live models", support)
         self.assertIn("374 catalogue-derived basic light profiles", support)
         self.assertIn("speculative H6181-family", support)
 

@@ -187,18 +187,23 @@ class BatchARecordTests(unittest.TestCase):
         for model in ("H5192", "H5194", "H5196", "H5199",
                       "H5610", "H5210", "H5129"):
             record = routes.BLOCKED_ROUTE_RECORDS[model]
-            self.assertFalse(record.completed, model)
+            # H5610 completed batch 1; H5196/H5199 local BLE batch 2.
+            self.assertEqual(
+                record.completed,
+                model in ("H5610", "H5196", "H5199"), model)
             expected = (
-                routes.SOURCES_CHECKED_BATCHA_FINAL
-                if model in ("H5196", "H5199", "H5610", "H5210")
+                routes.SOURCES_CHECKED_INVESTIGATION_BATCH2
+                if model in ("H5192", "H5196", "H5199")
+                else routes.SOURCES_CHECKED_BATCHA_FINAL
+                if model in ("H5610", "H5210")
                 else routes.SOURCES_CHECKED_BATCHA
             )
             self.assertEqual(record.sources_checked, expected, model)
         h5192 = routes.BLOCKED_ROUTE_RECORDS["H5192"]
-        self.assertIn("meat_probe_protocol.py", h5192.next_unblocker)
-        self.assertIn("AWS IoT account transport", h5192.next_unblocker)
+        self.assertIn("MQTT bootstrap/session/envelope", h5192.next_unblocker)
+        self.assertIn("account_mqtt", h5192.next_unblocker)
         h5610 = routes.BLOCKED_ROUTE_RECORDS["H5610"]
-        self.assertIn("company id", h5610.missing_serializer)
+        self.assertIn("11.41.1-beta.17", h5610.evidenced)
         h5129 = routes.BLOCKED_ROUTE_RECORDS["H5129"]
         self.assertIn("unverified diagnostic", h5129.evidenced)
         self.assertIn("no motion coverage is claimed", h5129.next_unblocker)

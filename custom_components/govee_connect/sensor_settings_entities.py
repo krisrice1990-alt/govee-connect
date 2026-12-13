@@ -101,6 +101,9 @@ class GoveeSensorSettingNumber(_SettingsEntity, NumberEntity):
             if self._key == "radar_sensitivity":
                 await self.coordinator.async_set_h5127_radar_sensitivity(
                     int(value))
+            elif self._key.startswith("te_range_"):
+                await self.coordinator.async_set_h5127_te_range_field(
+                    self._key, int(value))
             else:
                 await self.coordinator.async_set_h5127_config_param(
                     self._key, int(value))
@@ -144,18 +147,26 @@ def sensor_setting_number_entities(coordinator):
     if coordinator.model != "H5127":
         return []
     # Raw wire ranges only: no unit/UI range is traced for these.
+    # Config triple and te-range fields are unsigned BE16
+    # (H5127ParseUtils, investigation 2026-12-13).
     return [
         GoveeSensorSettingNumber(
             coordinator, "radar_sensitivity", "Radar Sensitivity", 0, 255),
         GoveeSensorSettingNumber(
             coordinator, "check_distance", "Check Distance (raw)",
-            -32768, 32767),
+            0, 65535),
         GoveeSensorSettingNumber(
             coordinator, "no_human_judge_time",
-            "No-Human Judge Time (raw)", -32768, 32767),
+            "No-Human Judge Time (raw)", 0, 65535),
         GoveeSensorSettingNumber(
             coordinator, "has_human_judge_time",
-            "Has-Human Judge Time (raw)", -32768, 32767),
+            "Has-Human Judge Time (raw)", 0, 65535),
+        GoveeSensorSettingNumber(
+            coordinator, "te_range_field_1",
+            "Target Exclusion Range Field 1 (raw)", 0, 65535),
+        GoveeSensorSettingNumber(
+            coordinator, "te_range_field_2",
+            "Target Exclusion Range Field 2 (raw)", 0, 65535),
     ]
 
 

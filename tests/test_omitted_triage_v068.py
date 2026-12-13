@@ -78,7 +78,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 PKG = ROOT / "custom_components" / "govee_connect"
 PKG_NAME = "gcwd"
 
-# The 82 still-blocked omitted SKUs (see the count correction above).
+# The historical 82 omitted SKUs (see the count correction above).
+# Batch 5 (2026-12-13): 33 exact rows in govee-ble-local 1.10.0,
+# 30 wired, so the still-blocked visible set is 52.
 EXPECTED_BLOCKED_82: frozenset[str] = frozenset({
     "B7080", "B7081", "B7082",
     "H1141", "H1161", "H1162", "H1163", "H1167", "H1168", "H1370",
@@ -94,6 +96,17 @@ EXPECTED_BLOCKED_82: frozenset[str] = frozenset({
     "R2A81", "R3A51", "R60B3", "R617G", "R618D", "R6842", "R6861",
     "R707B", "R707C",
 })
+
+WIRED_BATCH5_30: frozenset[str] = frozenset({
+    "B7080", "B7081", "B7082", "H1162", "H1163", "H1167", "H1168",
+    "H14B1", "H3010", "H3011", "H3012", "H3013", "H3700", "H617G",
+    "R1401", "R14A1", "R14B1", "R14C0", "R14C1", "R14C2", "R1501",
+    "R1741", "R2A80", "R2A81", "R617G", "R618D", "R6842", "R6861",
+    "R707B", "R707C",
+})
+# R16D0 wired by investigation batch 1 on top of batch 5's 30.
+EXPECTED_STILL_BLOCKED_51 = (
+    EXPECTED_BLOCKED_82 - WIRED_BATCH5_30 - {"R16D0"})
 
 # Pinned dependency rows (Galorhallen/govee-local-api develop @
 # 18aa5338fe3a, SUPPORTED_DEVICES.md): (features, segments, temp range).
@@ -295,27 +308,52 @@ def _make_lan(sku):
 class WorkerDTriageRecordTests(unittest.TestCase):
     def test_record_is_exactly_the_82_remaining_omitted_skus(self):
         # The count correction: 89 omitted rows - 7 LAN-routed omitted
-        # SKUs = 82, not Batch 4's "79" (H60B3/H6861/H6871 are
-        # QUALIFY-track, never omitted).
-        self.assertEqual(len(const.WORKERD_OMITTED_STILL_BLOCKED), 82)
-        self.assertEqual(set(const.WORKERD_OMITTED_STILL_BLOCKED), set(EXPECTED_BLOCKED_82))
+        # SKUs = 82 historical, not Batch 4's "79" (H60B3/H6861/H6871
+        # are QUALIFY-track, never omitted).  Merged still-blocked
+        # record is 51 after batch 5 (30) + R16D0 (batch 1).
+        self.assertEqual(len(EXPECTED_BLOCKED_82), 82)
+        self.assertEqual(len(const.WORKERD_OMITTED_STILL_BLOCKED), 51)
+        self.assertEqual(set(const.WORKERD_OMITTED_STILL_BLOCKED),
+                         set(EXPECTED_STILL_BLOCKED_51))
+
+    def test_record_is_exactly_the_51_still_blocked_omitted_skus(self):
+        # 82 historical omitted - 30 wired batch 5 - R16D0 batch 1
+        # = 51 (49 unmatched + H613G/H6192 exact-unwired).
+        self.assertEqual(len(EXPECTED_BLOCKED_82), 82)
+        self.assertEqual(len(WIRED_BATCH5_30), 30)
+        self.assertEqual(len(const.WORKERD_OMITTED_STILL_BLOCKED), 51)
+        self.assertEqual(set(const.WORKERD_OMITTED_STILL_BLOCKED),
+                         set(EXPECTED_STILL_BLOCKED_51))
 
     def test_no_blocked_sku_is_lan_routed_or_has_a_light_profile(self):
-        for sku in EXPECTED_BLOCKED_82:
+        for sku in EXPECTED_STILL_BLOCKED_51:
             with self.subTest(sku=sku):
                 self.assertNotIn(sku, const.BATCH4_LAN_ROUTED_SKUS, sku)
                 self.assertNotIn(sku, const.MODEL_PROFILES, sku)
 
     def test_leads_are_recorded_not_wired(self):
-        # Exactly two leads, both inside the blocked set, neither wired.
-        self.assertEqual(set(const.WORKERD_OMITTED_LEADS), {"R16D0", "H1162"})
-        for sku in ("R16D0", "H1162"):
+        # Merged leads: H613G/H6192 secret-key exact rows and R1250
+        # unmatched stay still-blocked; H1162 power-only appliance
+        # wired batch 5 (Music Sync Box functions remain a lead).
+        # R16D0 lead was wired by investigation batch 1.
+        self.assertEqual(set(const.WORKERD_OMITTED_LEADS),
+                         {"H613G", "H6192", "R1250", "H1162"})
+        for sku in ("H613G", "H6192", "R1250"):
             self.assertIn(sku, const.WORKERD_OMITTED_STILL_BLOCKED, sku)
             self.assertNotIn(sku, const.BATCH4_LAN_ROUTED_SKUS, sku)
             self.assertNotIn(sku, const.MODEL_PROFILES, sku)
-        # R16D0 is not aliased to this tree's H6076 profile, and the
-        # H1162 family has no light profile to alias to.
-        self.assertNotIn("R16D0", const.MODEL_PROFILES)
+        self.assertNotIn("H1162", const.WORKERD_OMITTED_STILL_BLOCKED)
+        self.assertNotIn("H1162", const.BATCH4_LAN_ROUTED_SKUS)
+        # R16D0 has its own profile now, never the H6076 alias, and
+        # is neither a lead nor still-blocked.
+        self.assertNotIn("R16D0", const.WORKERD_OMITTED_LEADS)
+        self.assertNotIn("R16D0", const.WORKERD_OMITTED_STILL_BLOCKED)
+        self.assertIn("R16D0", const.MODEL_PROFILES)
+        self.assertIsNot(const.MODEL_PROFILES["R16D0"],
+                         const.MODEL_PROFILES["H6076"])
+        # H1162 family: power-only appliance, no light profile.
+        self.assertNotIn("H1162", const.MODEL_PROFILES)
+        self.assertIn("H1162", const.SIMPLE_POWER_APPLIANCE_MODELS)
 
 
 class WorkerDLanNegativeTests(unittest.TestCase):

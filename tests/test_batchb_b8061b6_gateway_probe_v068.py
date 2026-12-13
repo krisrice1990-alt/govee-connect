@@ -238,7 +238,10 @@ class BlockedScopeTests(unittest.TestCase):
         for model in SCOPE:
             with self.subTest(model=model):
                 record = routes.BLOCKED_ROUTE_RECORDS[model]
-                self.assertFalse(record.completed)
+                # H5610 completed batch 1; H5196/H5199 batch 2.
+                self.assertEqual(
+                    record.completed,
+                    model in ("H5610", "H5196", "H5199"), model)
                 self.assertTrue(record.next_unblocker.strip())
                 self.assertTrue(record.missing_capture.strip())
 
@@ -262,19 +265,26 @@ class BlockedScopeTests(unittest.TestCase):
             sensor_family.require_live_acquisition("H5026", "contact_motion")
 
     def test_gateway_four_still_refused_no_alias(self):
-        for model in ("H5040", "H5041", "R5044", "H5151"):
+        for model in ("H5040", "H5041", "R5044"):
             self.assertIsNotNone(gateway_blocked.gateway_entry_refusal(model))
             boundary = sensor_family.source_only_boundary(model, "gateway")
             self.assertFalse(boundary.live_acquisition)
+        # H5151 gateway-info entry wired; sub-device boundary remains.
+        self.assertIsNone(gateway_blocked.gateway_entry_refusal("H5151"))
+        boundary = sensor_family.source_only_boundary("H5151", "gateway")
+        self.assertFalse(boundary.live_acquisition)
         self.assertIn("NOT protocol evidence",
                       routes.BLOCKED_ROUTE_RECORDS["R5044"].evidenced)
 
     def test_probe_models_no_parser_invented(self):
-        for model in ("H5196", "H5199", "H5210", "H5610"):
+        for model in ("H5196", "H5199", "H5210"):
             self.assertNotIn(model, sensor_protocol.PASSIVE_SENSOR_MODELS)
-        self.assertIn("company id",
+        # H5610 parser is exact-evidence wired (batch 1), not invented.
+        self.assertIn("H5610", sensor_protocol.PASSIVE_SENSOR_MODELS)
+        self.assertTrue(routes.BLOCKED_ROUTE_RECORDS["H5610"].completed)
+        self.assertIn("none for the advertisement route",
                       routes.BLOCKED_ROUTE_RECORDS["H5610"].missing_serializer)
-        self.assertIn("register map",
+        self.assertIn("hardware acceptance",
                       routes.BLOCKED_ROUTE_RECORDS["H5196"].next_unblocker)
         self.assertEqual(routes.BLOCKED_ROUTE_RECORDS["H5210"].next_unblocker,
                          "that capture")

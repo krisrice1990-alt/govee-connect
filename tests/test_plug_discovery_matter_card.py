@@ -122,7 +122,8 @@ class H5089EntityTests(unittest.TestCase):
     def test_h5089_entity_keys(self):
         self.assertEqual(
             plug.plug_entity_keys("H5089"),
-            ("outlet_0", "outlet_1", "total", "night_light", "child_lock"),
+            ("outlet_0", "outlet_1", "total", "night_light",
+             "night_light_colour", "child_lock"),
         )
         self.assertEqual(plug.plug_entity_keys("H5080"), ("outlet_0",))
         self.assertEqual(plug.plug_entity_keys("H5082"), ("outlet_0", "outlet_1"))

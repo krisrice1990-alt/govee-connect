@@ -381,7 +381,7 @@ class Batch4RefusalTests(unittest.TestCase):
     # the sensor gap registry / the plug table, and must keep raising
     # instead of silently routing somewhere.
     REFUSED_ROUTE_SKUS = (
-        "H5081", "H5054", "H5192", "H5194", "H5196", "H5199", "H5610",
+        "H5081", "H5054", "H5192", "H5194",  # H5610 wired batch 1
         "H5210", "H5023", "H5024", "H5026",
     )
 
@@ -399,7 +399,8 @@ class Batch4RefusalTests(unittest.TestCase):
         )
 
     def test_sensor_gap_models_still_boundary_registered(self):
-        for sku in ("H5192", "H5194", "H5196", "H5199", "H5610", "H5210",
+        # H5610 wired batch 1; H5196/H5199 wired batch 2.
+        for sku in ("H5192", "H5194", "H5210",
                     "H5023", "H5024", "H5026", "H5054"):
             with self.subTest(sku=sku):
                 self.assertIn(sku, sensor_family.SENSOR_GAP_MODELS, sku)

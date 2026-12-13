@@ -32,8 +32,9 @@ Implemented, because the APK gives an exact layout:
 Deliberately NOT implemented here (see inventory-sensors-lan.md): leak
 detectors H5054/H5058/H5059/H5830 (gateway sub-devices, no BLE
 advertisement parser in the APK evidence), H5210 (catalogue only),
-H5192/H5194/H5196/H5199/H5610 meat thermometers (no broadcast parser
-found), H5023/H5024/H5026 (discontinued, no layout extracted), and any
+H5192/H5194 meat thermometers (no broadcast parser found;
+H5610 wired batch 1 h5610_protocol.py, H5196/H5199 local BLE
+batch 2 h5199_ble_protocol.py), H5023/H5024/H5026 (discontinued, no layout extracted), and any
 button model beyond H5122/H5125/H5126/H5130 (none exists in the APK
 catalogue; those are already parsed as encrypted events).
 """
@@ -1216,7 +1217,7 @@ def family_state_value(state: FamilySensorState | None, value_key: tuple[object,
 #   -86), 20-byte ``BleUtils.generate20Bytes`` envelope with XOR
 #   checksum at [19], reply valid bytes are frame[2:19] (17 bytes;
 #   warning parsers read the first 7).
-# * No gateway (H5040/H5041/R5044/H5151) config entry, discovery
+# * No gateway (H5040/H5041/R5044) config entry, discovery
 #   matcher or coordinator exists in this integration, and no GATT
 #   service/characteristic UUID literal appears in the
 #   h5042/h5043/gwcommon packages (the app's shared BLE manager owns
@@ -1366,20 +1367,6 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         "motion in dark/light, light-sensor on/off, repeated "
         "triggers, with hardware/firmware versions",
     ),
-    ("H5089", "night_light_colour"): SourceOnlyBoundary(
-        "H5089", "night_light_colour",
-        "night-light switch/value traced from targeted smali "
-        "(33 1B 01 01 <on> / 01 02 <value>, read AA 1B 01) and "
-        "implemented in plug_protocol; wake/sleep 0x29/0x28 "
-        "enable toggles wired experimental as read-merge-write "
-        "preserving untraced fields; steady RGB colour layout is "
-        "not in the extract (lasswellt RGB is account/AWS)",
-        "the steady night-light RGB colour payload and the "
-        "wake/sleep extra/repeat/wake_time field semantics",
-        "BLE capture of the app colouring the H5089 night light "
-        "and setting wake/sleep timers: exact write frames + "
-        "replies, plug firmware version",
-    ),
     # --- sensor/gateway gaps with no live local path (2026-12-13) ---
     # Each entry is the evidenced reason no parser/transport is wired;
     # none of these models may fall through to a catalogue light profile
@@ -1438,9 +1425,10 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
              "advertisement parser in 7.6.21; type-4 sub-leak dispatch "
              "exists through a manually-added H5044 gateway entry "
              "(ParseUtils4H5044SubLeak, gateway_coordinator.py)",
-             "a bound H5044 gateway entry for the type-4 route, or an "
-             "H5151 gateway entry/coordinator, its sub-device channel "
-             "layout and sno enumeration for the H5151 route; account "
+             "a bound H5044 gateway entry for the type-4 route, or "
+             "the H5151 sub-device channel layout and sno "
+             "enumeration (its gateway-info entry exists, the "
+             "sub-device route does not); account "
              "lane out of scope",
              "H5151 gateway BLE capture reading a bound H5830 "
              "(GATT UUIDs, frames, dry/wet/level trips, firmware), or "
@@ -1455,8 +1443,9 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         # entry (gateway_coordinator.py, manual address + model).
         # Their remaining gaps live in
         # gateway_protocol.GATEWAY_REMAINING_GAPS, not in this
-        # no-live-path registry.  H5040/H5041/R5044/H5151 stay
-        # blocked: no traced sub-device info-read controller.
+        # no-live-path registry.  H5040/H5041/R5044 stay blocked;
+        # H5151 has a live gateway-info entry and remains here
+        # only for its untraced sub-device route.
         for model, evidenced, missing, capture in (
             ("H5040",
              "Wi-Fi gateway for 433 MHz sub-devices (APK com.govee."
@@ -1479,12 +1468,16 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
              "distinct from H5044",
              "advertisement + gateway BLE capture on an R5044"),
             ("H5151",
-             "Bluetooth Wi-Fi gateway (APK h5151 BleConstants command "
-             "bytes, ble/controller version/MAC/light controllers, "
-             "leak/thermo sub-device UI); no sub-device info-read "
-             "controller traced",
-             "gateway entry/discovery identity, GATT UUIDs, sub-device "
-             "enumeration and leak/thermo info-read layout",
+             "Bluetooth Wi-Fi gateway, goods 65 pact (1,1).  Legacy "
+             "GATT session (494e5445-...-4857/2011/2012) and "
+             "gateway-info reads wired read-only in "
+             "gateway_coordinator.py (indicator/versions/Wi-Fi MAC, "
+             "EE 17 Wi-Fi notify); no sub-device info-read "
+             "controller traced (UUID-list controller writes a "
+             "supplied list, does not enumerate)",
+             "sub-device enumeration and leak/thermo info-read layout: "
+             "advertised identity, parseVersion/"
+             "parseWifiMac formatting (raw hex published)",
              "H5151 BLE capture outside binding with bound leak/thermo "
              "sub-devices: advertisement, GATT UUIDs, frames, firmware"),
         )
@@ -1528,37 +1521,24 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
              "as H5192",
              "as H5192, on an H5194"),
             ("H5196",
-             "Wi-Fi meat thermometer, catalogue only in evidence; no "
-             "broadcast parser, no cloud dump, no register map; "
-             "govee-ble has no H5196; same product family as H5192/"
-             "H5194 (Wi-Fi base + wireless probes) but no per-SKU "
-             "transport proof",
-             "per-SKU AWS IoT register map (as lasswellt #174/#197 "
-             "did for H5192/H5194) or a Developer-API capability/"
-             "state dump",
-             "Developer-API dump and/or AWS IoT capture with known "
-             "probe temperatures, as lasswellt #174 did for H5192"),
+             "local BLE meat thermometer (1 probe, goods 169): "
+             "dedicated pact_h5199 stack recovered in the uncle APK "
+             "investigation 2026-12-13 -- 21-controller register "
+             "map, GATT 1910/2b11/2b10/2b12, AA03 heartbeat body "
+             "parser; wired experimental in h5199_ble_protocol / "
+             "h5199_coordinator / h5199_entities, "
+             "hardware-unverified",
+             "hardware acceptance only (advertised identity, "
+             "session, steady polling on real firmware); volume/"
+             "auto-reduce firmware gates do not pass for this SKU",
+             "real-device BLE session confirming heartbeat/settings "
+             "reads and write ack/readback"),
             ("H5199",
-             "Wi-Fi meat thermometer (2 probes, Wi-Fi + Bluetooth "
-             "base per its manual); APK UI resources only, no "
-             "broadcast parser traced, no cloud dump, no register "
-             "map; govee-ble has no H5199",
+             "local BLE meat thermometer (2 probes, goods 155): "
+             "same recovered pact_h5199 stack as H5196, preset "
+             "probes 1+2; wired experimental, hardware-unverified",
              "as H5196",
              "as H5196, on an H5199"),
-            ("H5610",
-             "Wi-Fi meat thermometer; readings ARE decoded from its "
-             "Bluetooth signal by homebridge-govee (issue #1425, "
-             "beta 11.41.1-beta.17: one temperature tile per probe "
-             "plus a base battery tile; a probe's tile appears the "
-             "first time that probe is plugged in); exact BLE "
-             "advertisement byte layout not yet retrieved -- the "
-             "homebridge H5610 commit diff was not indexed/retrievable "
-             "in this session",
-             "the exact BLE advertisement layout (company id, "
-             "offsets, scale, battery byte) from the homebridge-govee "
-             "H5610 commit (11.41.1-beta.17)",
-             "the homebridge-govee H5610 commit diff, or a raw "
-             "advertisement capture with known probe temperatures"),
         )
     },
     **{
@@ -1599,25 +1579,23 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
     },
     ("H5901", "water_timer"): SourceOnlyBoundary(
         "H5901", "water_timer",
-        "pure APK grammar traced (apk_trace_protocol.py): IoT status "
-        "parser, direct-BLE read builders, gateway status read and "
-        "direct-BLE valve frame. A gateway entry exists "
-        "(H5042/H5043/H5044, gateway_coordinator.py); batch C "
-        "publishes a diagnostic uninterpreted-status entity from "
-        "the AA 04 reply (sno/type echo + raw hex, valve state "
-        "unknown) and codes the guarded experimental direct-BLE "
-        "valve controller (h5901_valve.py, opt-in, bounded, "
-        "readback-verified envelope only) with no live session "
-        "supplying it; valve writes through a gateway are "
-        "refused (no sno-addressed gateway valve frame traced)",
-        "the mapping from the AA 04 gateway status reply to the "
-        "traced H5901IotStatus raw layout, a direct-BLE session "
-        "proof, a Developer-API capability dump, and fail-safe valve "
-        "behaviour proof; the valve must not be operated before "
-        "fail-safe behaviour is established (a stuck-open valve floods)",
-        "gateway/direct-BLE capture of the app reading H5901 status "
-        "outside binding, plus hardware fail-safe evidence (power/"
-        "connection loss valve state) before any control wiring",
+        "gateway route traced and wired (investigation batch 4): "
+        "H5901GWBleManager over H5044, Convert2GWController SNO "
+        "wrapper (33 70) around Controller4ToggleValve, AA 04 "
+        "[sno] status parsed by H5901Utils.D (offline unknown, "
+        "never closed; valve bit valid[15] bit0), EE 32/EE 34 "
+        "reports, EE 71 ack identity only.  Status entities "
+        "publish via the gateway entry; valve writes only "
+        "through the guarded opt-in default-refuse coordinator "
+        "path, no entity/service.  Direct-BLE grammar remains "
+        "pure (apk_trace_protocol.py)",
+        "direct-BLE session proof, gateway-capture confirmation, "
+        "physical fail-safe behaviour "
+        "(power-loss/disconnect valve state, duration "
+        "enforcement, close execution beyond the synthesised "
+        "EE 71 callback), a Developer-API capability dump",
+        "hardware fail-safe observations plus a gateway capture "
+        "confirming the traced frames on real firmware",
     ),
     ("H5210", "climate"): SourceOnlyBoundary(
         "H5210", "climate",
@@ -1636,6 +1614,18 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         "temperature/humidity/battery and firmware/hardware versions",
     ),
 }
+
+
+# Investigation batch 2: H5196/H5199 local BLE acquisition is wired
+# (experimental, hardware-unverified), so their boundaries record
+# live acquisition instead of refusing it.
+for _wired in ("H5196", "H5199"):
+    _b = SOURCE_ONLY_BOUNDARIES[(_wired, "meat_probe")]
+    SOURCE_ONLY_BOUNDARIES[(_wired, "meat_probe")] = SourceOnlyBoundary(
+        _b.model, _b.feature, _b.evidenced, _b.missing,
+        _b.capture_needed, live_acquisition=True,
+    )
+del _wired, _b
 
 
 def source_only_boundary(model: str, feature: str) -> SourceOnlyBoundary | None:
@@ -1662,9 +1652,13 @@ def require_live_acquisition(model: str, feature: str) -> None:
 
 SENSOR_GAP_MODELS = frozenset(
     model for model, _feature in SOURCE_ONLY_BOUNDARIES
-) - {"H5089", "H5107", "H5109", "H5310", "H5127", "H5129"}
-"""Models that must not get a local entry at all (boundary-registered).
+) - {"H5089", "H5107", "H5109", "H5310", "H5127", "H5129",
+     "H5196", "H5199"}  # H5196/H5199: local BLE wired (batch 2)
+"""Models whose advertisement must not create a local entry.
 
+H5151/H5901 stay in this set for discovery only: their live route
+is a manual gateway entry (H5151 gateway-info; H5901 as an H5044
+sub-device), never an advertisement-claimed entry.
 Excluded: H5107/H5127/H5129/H5089 have a live advertisement or switch
 path (only the named extra feature is source-only), and H5109/H5310
 keep their existing passive entry whose pool frames are ingest-only

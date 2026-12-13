@@ -176,7 +176,7 @@ class H5107Tests(unittest.TestCase):
 
 
 class GenericLightTests(unittest.TestCase):
-    def test_recount_374_generic_440_total(self):
+    def test_recount_374_generic_466_total(self):
         legacy = _tuple_strings(CONST["_LEGACY_GENERIC_RGB_MODELS"])
         homebridge = _tuple_strings(
             CONST["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"])
@@ -209,11 +209,18 @@ class GenericLightTests(unittest.TestCase):
             "H618A", "H619A", "H605C", "H8604", "H6093",
             "H6138", "H6139", "H6159", "H6182",
             "H1771", "H1AB2", "H705A", "H607C",
+            "R16D0",  # investigation batch 1 exact-row profile
+            # Batch 5 omitted-investigation rows (26).
+            "R1501", "R14C2", "R14C0", "R14A1", "R14C1", "R1401",
+            "R14B1", "H14B1", "R6842", "R617G", "H617G", "R618D",
+            "R1741", "R6861", "R2A80", "R2A81", "B7080", "B7081",
+            "B7082", "R707B", "R707C", "H3700", "H3010", "H3011",
+            "H3012", "H3013",
         })
         self.assertFalse(subscript & generic)
         # + H1232/H1252 ceiling profiles.
         self.assertEqual(
-            len(explicit) + len(generic) + len(subscript) + 2, 440)
+            len(explicit) + len(generic) + len(subscript) + 2, 467)
         self.assertIn("H6138", subscript)
         for model in ("H6138", "H6139", "H6159", "H6182"):
             self.assertNotIn(model, generic)

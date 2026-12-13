@@ -14,6 +14,23 @@ import re
 import struct
 from collections.abc import Mapping
 
+try:
+    from .h5610_protocol import h5610_name_matches, parse_h5610_advertisement
+except ImportError:  # loaded by file path in offline tests
+    import importlib.util as _ilu
+    import pathlib as _pathlib
+    import sys as _sys
+
+    _spec = _ilu.spec_from_file_location(
+        "h5610_protocol_standalone",
+        _pathlib.Path(__file__).with_name("h5610_protocol.py"),
+    )
+    _h5610 = _ilu.module_from_spec(_spec)
+    _sys.modules[_spec.name] = _h5610
+    _spec.loader.exec_module(_h5610)
+    h5610_name_matches = _h5610.h5610_name_matches
+    parse_h5610_advertisement = _h5610.parse_h5610_advertisement
+
 
 
 _MODEL_RE = re.compile(r"H[0-9A-F]{4}", re.IGNORECASE)
@@ -36,11 +53,15 @@ PASSIVE_ENVIRONMENT_SENSOR_MODELS = frozenset({"H5106", "H5140"})
 # advertisement layout, dispatched live like H5112.
 PASSIVE_DUAL_PROBE_SENSOR_MODELS = frozenset({"H5112", "R5112"})
 PASSIVE_SIX_PROBE_SENSOR_MODELS = frozenset({"H5055"})
+# H5610 six-probe thermometer (investigation batch 1): exact
+# homebridge-govee 11.41.1-beta.17 + APK advertisement layout in
+# h5610_protocol.py; advertisement-only, not hardware-verified.
+PASSIVE_H5610_SENSOR_MODELS = frozenset({"H5610"})
 PASSIVE_MULTI_SENSOR_MODELS = frozenset({"H5178"})
 PASSIVE_PRESENCE_SENSOR_MODELS = frozenset({"H5127"})
 PASSIVE_ENCRYPTED_EVENT_SENSOR_MODELS = frozenset({"H5121", "H5122", "H5123", "H5124", "H5125", "H5126", "H5130"})
 PASSIVE_FAMILY_SENSOR_MODELS = frozenset({"H5107", "H5109", "H5310"})
-PASSIVE_SENSOR_MODELS = PASSIVE_CLIMATE_SENSOR_MODELS | PASSIVE_PROBE_SENSOR_MODELS | PASSIVE_ENVIRONMENT_SENSOR_MODELS | PASSIVE_DUAL_PROBE_SENSOR_MODELS | PASSIVE_SIX_PROBE_SENSOR_MODELS | PASSIVE_MULTI_SENSOR_MODELS | PASSIVE_PRESENCE_SENSOR_MODELS | PASSIVE_ENCRYPTED_EVENT_SENSOR_MODELS | PASSIVE_FAMILY_SENSOR_MODELS
+PASSIVE_SENSOR_MODELS = PASSIVE_CLIMATE_SENSOR_MODELS | PASSIVE_PROBE_SENSOR_MODELS | PASSIVE_ENVIRONMENT_SENSOR_MODELS | PASSIVE_DUAL_PROBE_SENSOR_MODELS | PASSIVE_SIX_PROBE_SENSOR_MODELS | PASSIVE_H5610_SENSOR_MODELS | PASSIVE_MULTI_SENSOR_MODELS | PASSIVE_PRESENCE_SENSOR_MODELS | PASSIVE_ENCRYPTED_EVENT_SENSOR_MODELS | PASSIVE_FAMILY_SENSOR_MODELS
 # Models whose useful payload arrives in the BLE scan response; these need
 # ACTIVE scanning or they may produce no readings at all (code review P2).
 ACTIVE_SCAN_MODELS = frozenset({"H5074", "H5075", "H5129", "H5179", "H5130"})
@@ -49,7 +70,7 @@ ACTIVE_SCAN_MODELS = frozenset({"H5074", "H5075", "H5129", "H5179", "H5130"})
 # being broadcast, before it is treated as stale and dropped.
 PROBE_FRESHNESS_SECONDS = 600.0
 
-_PROBE_COUNT = {"H5181": 1, "H5182": 2, "H5183": 1, "H5184": 4, "H5185": 2, "H5191": 1, "H5198": 4}
+_PROBE_COUNT = {"H5181": 1, "H5182": 2, "H5183": 1, "H5184": 4, "H5185": 2, "H5191": 1, "H5198": 4, "H5610": 6}
 _FOUR_PROBE_IDS = {1: (1, 2), 65: (1, 2), 129: (1, 2), 193: (1, 2), 2: (3, 4), 66: (3, 4), 130: (3, 4), 194: (3, 4)}
 
 
@@ -240,6 +261,10 @@ def sensor_model_from_ble_name(name: str | None) -> str | None:
     if not name:
         return None
     normalized = name.upper()
+    if "5610" in normalized:
+        # Bounded identity only (GVH5610_ is the evidenced APK
+        # normalisation); a bare substring never claims H5610.
+        return "H5610" if h5610_name_matches(name) else None
     if "R5112" in normalized:
         return "R5112"
     # The H5140's own reference advertisement is named ``GV5140xxxx``.
@@ -494,10 +519,11 @@ def parse_encrypted_event_advertisement(name: str | None, manufacturer_data: Map
     return None
 
 
-def parse_passive_sensor_advertisement(name: str | None, manufacturer_data: Mapping[int, bytes], service_uuids: tuple[str, ...] = ()) -> ClimateAdvertisement | ProbeAdvertisement | EnvironmentAdvertisement | PresenceAdvertisement | DualProbeAdvertisement | SixProbeAdvertisement | MultiSensorAdvertisement | EncryptedEventAdvertisement | None:
+def parse_passive_sensor_advertisement(name: str | None, manufacturer_data: Mapping[int, bytes], service_uuids: tuple[str, ...] = ()):
     """Decode any currently supported advertisement-only Govee sensor family."""
     return (
-        parse_climate_advertisement(name, manufacturer_data)
+        parse_h5610_advertisement(name, dict(manufacturer_data), service_uuids)
+        or parse_climate_advertisement(name, manufacturer_data)
         or parse_probe_advertisement(name, manufacturer_data)
         or parse_environment_advertisement(name, manufacturer_data)
         or parse_presence_advertisement(name, manufacturer_data)

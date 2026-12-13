@@ -471,6 +471,11 @@ async def async_setup_entry(
         from .cloud_entities import async_setup_cloud_platform
         async_setup_cloud_platform("switch", hass, entry, async_add_entities)
         return
+    from .h5199_coordinator import H5199Coordinator
+    if isinstance(entry.runtime_data, H5199Coordinator):
+        from .h5199_entities import switch_entities
+        async_add_entities(switch_entities(entry.runtime_data))
+        return
     from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
     if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
         # Batch B (b8061b6 B4): this was two branches, the second

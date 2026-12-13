@@ -218,7 +218,7 @@ class H1880R16D0StillBlockedTests(unittest.TestCase):
         record = routes.BLOCKED_ROUTE_RECORDS["H1880"]
         self.assertFalse(record.completed)
         self.assertIn("official WLAN guide", record.evidenced)
-        self.assertIn("batch B", record.evidenced)
+        self.assertIn("batch 3", record.evidenced)  # codec implemented, transport blocked
         self.assertIn("capture", record.next_unblocker)
         with self.assertRaises(community.InsufficientEvidenceError):
             community.require_evidenced("H1880")
@@ -226,11 +226,11 @@ class H1880R16D0StillBlockedTests(unittest.TestCase):
         self.assertIsNone(cloud_api.cloud_only_route_note("H1880"))
 
     def test_r16d0_lead_only_no_alias(self):
+        # Wired investigation batch 1; still no LAN row/alias.
         record = routes.BLOCKED_ROUTE_RECORDS["R16D0"]
-        self.assertFalse(record.completed)
+        self.assertTrue(record.completed)
         self.assertIn("(2,1)", record.evidenced)
-        self.assertIn("devices.yaml", record.missing_caller)
-        self.assertIn("no alias", record.next_unblocker)
+        self.assertIn("scene catalogue", record.missing_caller)
         self.assertNotIn('"R16D0": (0x', CONST_TEXT)  # no LAN row
         self.assertIsNone(cloud_api.cloud_only_route_note("R16D0"))
 

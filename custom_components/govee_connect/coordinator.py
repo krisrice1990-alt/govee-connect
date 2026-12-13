@@ -289,6 +289,7 @@ class GoveeBLECoordinator(
         self.low_blue_light: LowBlueLightState | None = None
         self.power_on_behaviour: str | None = None
         self._bulk_collector: BulkStatusCollector | None = None
+        self._r16d0_assembler: Any = None
         self._bulk_query_deadline: float | None = None
         self._bulk_query_incomplete = False
         self.configured_strings: int | None = None
@@ -864,10 +865,16 @@ class GoveeBLECoordinator(
             self._require_not_shutdown()
             self._require_not_dreamview_claimed()
             self._reset_disconnect_timer()
+            # R16D0 exact row: encryption none, account lock false --
+            # plaintext session regardless of a generic advertised
+            # encryption capability flag.
+            r16d0_plaintext = self.model == "R16D0"
             await self._encryption.async_select(
                 client,
-                advertised=self._advertised_encryption,
-                plaintext_evidence=self._advertised_plaintext and not self._advertised_encryption,
+                advertised=False if r16d0_plaintext else self._advertised_encryption,
+                plaintext_evidence=True
+                if r16d0_plaintext
+                else self._advertised_plaintext and not self._advertised_encryption,
             )
             self._require_not_shutdown()
             self._require_not_dreamview_claimed()
@@ -1018,6 +1025,7 @@ class GoveeBLECoordinator(
         self._segment_query_incomplete = False
         self._bulk_query_incomplete = False
         self._bulk_collector = None
+        self._r16d0_assembler = None
         self._bulk_query_deadline = None
         self._segment_groups_observed.clear()
         self._segment_query_colors = self._segment_query_brightness = None
@@ -1378,7 +1386,12 @@ class GoveeBLECoordinator(
             }
             if query_power and profile.can_read(ReadDomain.POWER):
                 queries.append((build_power_query(self.model, profile=profile), ReadDomain.POWER, ("is_on",)))
-            if query_brightness and profile.can_read(ReadDomain.BRIGHTNESS):
+            # R16D0 acquisition is the AC status read (colour groups +
+            # gradual, with power/brightness TLVs) plus the AA01
+            # heartbeat above; AA04/AA05/AA A5/AA A3 are never
+            # substituted for the row's status read.
+            r16d0_ac = profile.bulk_status_grammar == "R16D0"
+            if query_brightness and not r16d0_ac and profile.can_read(ReadDomain.BRIGHTNESS):
                 queries.append(
                     (
                         build_brightness_query(self.model, profile=profile),
@@ -1443,8 +1456,21 @@ class GoveeBLECoordinator(
                         tuple(f"relative_brightness_{zone}" for zone in self.profile.video_brightness_zones),
                     )
                 )
+            if r16d0_ac and not query_color_mode and (
+                query_brightness or query_segments
+            ):
+                # Segment/brightness refresh without a colour-mode
+                # request still takes the one AC status read.
+                queries.append(
+                    (
+                        build_colour_mode_query(self.model, profile=profile),
+                        ReadDomain.COLOUR_MODE,
+                        ("color_mode", "segment_colors", "segment_brightness"),
+                    )
+                )
             if (
-                profile.can_read(ReadDomain.SEGMENTS)
+                not r16d0_ac
+                and profile.can_read(ReadDomain.SEGMENTS)
                 and profile.supports_segments
                 and (not self.profile.configured_string_counts or self._configured_strings_confirmed)
                 and (query_segments if query_segments is not None else full_query)
@@ -1481,7 +1507,12 @@ class GoveeBLECoordinator(
                         (build_h6199_control_query(control), ReadDomain.OTHER, (control,))
                         for control in H6199_NATIVE_CONTROLS
                     )
-            if full_query and profile.boolean_controls and profile.setting_grammar != "H60A6":
+            if (
+                full_query
+                and not r16d0_ac
+                and profile.boolean_controls
+                and profile.setting_grammar != "H60A6"
+            ):
                 from .generated_protocol_adapter import build_boolean_control_query
 
                 boolean_queries: dict[bytes, tuple[str, ...]] = {}

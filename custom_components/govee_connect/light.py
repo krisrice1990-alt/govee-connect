@@ -79,6 +79,7 @@ from .effect_storage import (
     EffectVersionConflictError,
     LibrarySnapshot,
 )
+from .appliance_entity import GoveeApplianceEntity
 from .entity import GoveeBLEEntity
 from .generated_protocol_adapter import build_brightness, build_power, require_profile_packet
 from .light_commands import build_color_rgb, build_color_temp, kelvin_companion_rgb, normalize_kelvin
@@ -863,6 +864,16 @@ async def async_setup_entry(
         from .cloud_entities import async_setup_cloud_platform
         async_setup_cloud_platform("light", hass, config_entry, async_add_entities)
         return
+    from .appliance_coordinator import GoveeApplianceCoordinator
+    if isinstance(config_entry.runtime_data, GoveeApplianceCoordinator):
+        # Only the H5089 night light is a light; every other
+        # appliance/plug entry gets no light entity.
+        if config_entry.runtime_data.model == "H5089":
+            async_add_entities(
+                [GoveePlugNightLightColour(config_entry.runtime_data)])
+        else:
+            async_add_entities([])
+        return
     if "lan_ip" in config_entry.data:
         from .lan_light import GoveeSegmentLight
 
@@ -882,6 +893,62 @@ async def async_setup_entry(
             )
         ]
     )
+
+
+class GoveePlugNightLightColour(GoveeApplianceEntity, LightEntity):
+    """H5089 steady night-light RGB (LightRgbController route).
+
+    On/off is the night-light switch state (``33 1B 01 01``);
+    colour is the steady RGB frame ``3A 1B 05 0D RR GG BB 0000``
+    with state taken only from the ``AA 1B 05`` readback.  The
+    night-light value byte has no evidenced unit, so it stays on
+    its number entity and is not presented as brightness.  No
+    colour-temperature mode is exposed: the frame carries a
+    big-endian Kelvin field, but no Kelvin range is evidenced.
+    Experimental: app-traced, hardware-unproven.
+    """
+
+    _attr_name = "Night light colour"
+    _attr_supported_color_modes = {ColorMode.RGB}
+    _attr_color_mode = ColorMode.RGB
+
+    def __init__(self, coordinator: Any) -> None:
+        super().__init__(coordinator, suffix="plug_night_light_colour")
+
+    @property
+    def is_on(self) -> bool | None:
+        state = (self.coordinator.data or {}).get("plug_night_light")
+        return state.on if state is not None else None
+
+    @property
+    def rgb_color(self) -> tuple[int, int, int] | None:
+        colour = (self.coordinator.data or {}).get(
+            "plug_night_light_colour")
+        return colour.rgb if colour is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        colour = (self.coordinator.data or {}).get(
+            "plug_night_light_colour")
+        return {
+            "experimental": True,
+            "hardware_proven": False,
+            "submode": colour.submode_name if colour else None,
+            "kelvin_readback": colour.kelvin if colour else None,
+        }
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        rgb = kwargs.get(ATTR_RGB_COLOR)
+        if rgb is not None:
+            await self.coordinator.async_set_plug_night_light_colour(
+                tuple(int(channel) for channel in rgb))
+            if self.is_on is False:
+                await self.coordinator.async_set_plug_night_light(True)
+        else:
+            await self.coordinator.async_set_plug_night_light(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_plug_night_light(False)
 
 
 class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, LightEntity):
