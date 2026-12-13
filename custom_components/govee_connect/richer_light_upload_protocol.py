@@ -52,11 +52,13 @@ Recovered callers implemented:
 Music: selectors are recovered for H1771
 (``H1771MusicMode`` modes 4/174/52/72/81/73, selector
 ``33 05 13 mode sensitivity``) and H1AB2 (``MusicModeNewH1AB123``
-plain and mode-3 / mode-4-6 extended selectors).  The companion
-upload controller (MultipleController4Music) and most companion
-body codecs are NOT in the packet, and the uncle report explicitly
-does not validate music uploads, so companion upload is refused
-here; a selector is built only when the caller states the
+plain and mode-3 / mode-4-6 extended selectors).  The generic
+companion envelope (MultipleController4Music, V2 two-comm-byte
+form) and 19 concrete effect serializers are now traced in
+apk_traced_controllers (f175b9e supplement, review N2), but the
+H1771/H1AB2 companion body codecs / effect-class selection are
+still not in evidence, so companion upload for these two
+grammars is refused here; a selector is built only when the caller states the
 companion is already uploaded / selector-only is the caller's
 evidenced branch.  H705A/H607C music, DreamView, configured-string
 / IC recalibration and H607C common-effect zone wrapping
@@ -654,13 +656,14 @@ def build_music_selector(grammar: str, mode: int, sensitivity: int, *,
     """Evidenced music selector only; companion upload is refused.
 
     ``companion_state`` must be ``"already_uploaded"`` (the caller's
-    selector-only branch); anything else would need the unevidenced
-    MultipleController4Music companion upload.
+    selector-only branch); anything else would need the H1771/H1AB2
+    companion body codec, which is not in evidence (the generic
+    MultipleController4Music envelope alone does not supply it).
     """
     if companion_state != "already_uploaded":
         raise ValueError(
-            "music companion upload is not evidenced in the packet "
-            "(MultipleController4Music absent); refusing to invent it")
+            "H1771/H1AB2 music companion body codec is not evidenced; "
+            "refusing to invent it")
     _byte(sensitivity, "music sensitivity")
     if grammar == "H1771":
         if mode not in H1771_MUSIC_MODES:

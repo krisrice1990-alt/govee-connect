@@ -35,8 +35,12 @@ time of the real successful status acquisition (never invented
 for cached status), queueing for the gateway lock is bounded,
 and an opted-in close for a known identity is attempted even
 when telemetry is offline/missing -- closing is the safe
-direction.  The wire duration is device minutes; the
-seconds-facing API converts and refuses non-whole minutes.
+direction, but only for that exact identity: both directions
+revalidate gateway/SNO/leaf identity under the lock at
+execution (N1), so a queued command never retargets a
+replacement leaf at the same sno.  The wire duration is
+device minutes; the seconds-facing API converts and refuses
+non-whole minutes.
 
 H5151 runs its legacy GATT session (494e5445-...-4857/2011/2012)
 and the read-only gateway-info compose (indicator/versions/Wi-Fi
@@ -213,6 +217,15 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         # across commands; a replacement leaf at the same sno is
         # a different identity and gets its own guard.
         self._h5901_guards: dict[tuple, GuardedH5901Valve] = {}
+        # (exact identity, absent-slot allowed) for the one valve
+        # command currently holding the gateway lock, set only
+        # after under-lock identity revalidation (N1).  The guard
+        # send callback consults it at write time so a leaf
+        # replaced/removed after revalidation (e.g. during
+        # connect) is never written to.  Absent-slot is allowed
+        # only for a same-identity offline close whose leaf was
+        # already unenumerated when the command was issued.
+        self._h5901_authorized: tuple[tuple, bool] | None = None
         self._h5151_info: H5151GatewayInfo | None = None
         self._h5151_wifi_connected: bool | None = None
         # Last EE 71 ack identity (diagnostic only, never state).
@@ -291,6 +304,18 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             None,
         )
 
+    def _h5901_slot_record(self, sno: int):
+        """Enumerated record occupying sno, any type, or None.
+
+        N1: a queued valve command must distinguish "slot now
+        holds a different leaf (any type)" from "slot is absent";
+        looking only for a type-5 record conflates a different-
+        type replacement with removal/offline.
+        """
+        return next(
+            (r for r in self._sub_devices if r.sno == sno), None
+        )
+
     def _h5901_identity(self, record) -> tuple:
         """Exact guard identity: gateway + sno + leaf identity."""
         return (
@@ -301,12 +326,50 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             getattr(record, "identifier", ""),
         )
 
+    def _h5901_check_write_identity(
+        self, identity: tuple, sno: int
+    ) -> None:
+        """Refuse a valve write whose slot no longer holds identity.
+
+        Write-time backstop for N1, checked in the guard send
+        callback immediately before the frame reaches the
+        transport (covers replacement/removal during connect or
+        readback, and the guard's fail-safe/retry close): a slot
+        positively occupied by a different leaf (same or
+        different type, or a changed gateway address/model) is
+        never written to.  An absent slot is allowed only when
+        the in-flight command was authorized as a same-identity
+        offline close (leaf already unenumerated at issue);
+        removal after issue refuses.
+        """
+        slot = self._h5901_slot_record(sno)
+        if slot is not None:
+            if self._h5901_identity(slot) != identity:
+                raise GatewaySessionError(
+                    f"H5901 valve refused: sno {sno} now holds a "
+                    "different leaf identity; refusing to operate "
+                    "the replacement; valve state is unknown"
+                )
+            return
+        authorized = getattr(self, "_h5901_authorized", None)
+        if (
+            authorized is not None
+            and authorized[0] == identity
+            and not authorized[1]
+        ):
+            raise GatewaySessionError(
+                f"H5901 valve refused: sno {sno} leaf was "
+                "removed after the command was issued; "
+                "valve state is unknown"
+            )
+
     def _h5901_guard_for(self, identity: tuple, sno: int) -> GuardedH5901Valve:
         """Persistent guard for one exact identity (created once)."""
         self._ensure_state()
         guard = self._h5901_guards.get(identity)
         if guard is None:
             async def _send(frame: bytes) -> None:
+                self._h5901_check_write_identity(identity, sno)
                 await self._write_guarded_h5901(frame, sno=sno)
 
             async def _read_status(frame: bytes) -> bytes:
@@ -320,12 +383,19 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             self._h5901_guards[identity] = guard
         return guard
 
-    def _h5901_known_guard(self, sno: int) -> GuardedH5901Valve | None:
-        """Most recent persistent guard for sno, if ever opted in."""
+    def _h5901_known_guard(
+        self, sno: int
+    ) -> tuple[tuple, GuardedH5901Valve] | None:
+        """(Exact identity, guard) most recently opted in for sno.
+
+        N1: the caller must carry the expected leaf identity, not
+        just the numeric slot, so a queued offline close can be
+        revalidated against the slot's current occupant.
+        """
         self._ensure_state()
         for identity in reversed(list(self._h5901_guards)):
             if identity[2] == sno:
-                return self._h5901_guards[identity]
+                return identity, self._h5901_guards[identity]
         return None
 
     def _record_h5901_status(
@@ -367,7 +437,15 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         under the gateway lock after a bounded queue wait; aged
         or unknown status refuses before any frame.  Close is
         the safe direction: for a known opted-in identity it is
-        attempted despite missing/offline/aged telemetry.  The
+        attempted despite missing/offline/aged telemetry.  Both
+        directions revalidate the exact gateway/SNO/leaf identity
+        under the lock at execution time (N1): a replacement leaf
+        at the same sno (same or different type) or a leaf
+        removed while queued refuses with state unknown and no
+        frame, never silently retargeting the slot's new
+        occupant; only a same-identity close whose leaf was
+        already unenumerated at issue may proceed with the slot
+        absent.  The
         guard persists per exact identity, so a second open
         while a previous open is pending is refused by the same
         guard that sent the first.  Any uncertain command or
@@ -393,19 +471,35 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             # queueing or touching the transport.
             h5901_duration_minutes(duration_seconds)
         record = self._h5901_record(sno)
+        # Whether the exact leaf was enumerated at issue.  A
+        # close issued against an enumerated leaf must still
+        # find that exact leaf at execution; only a close issued
+        # while the known leaf was already unenumerated may
+        # proceed with the slot absent (offline close).
+        enumerated_at_issue = record is not None
         if record is not None:
             identity = self._h5901_identity(record)
             valve = self._h5901_guard_for(identity, sno)
-        elif not on and (known := self._h5901_known_guard(sno)) is not None:
-            # Known opted-in identity, currently unenumerated:
-            # the safe close direction is still attempted.
-            identity = None
-            valve = known
+        elif (
+            not on
+            and self._h5901_slot_record(sno) is None
+            and (known := self._h5901_known_guard(sno)) is not None
+        ):
+            # Known opted-in identity, currently unenumerated
+            # (slot positively empty, not occupied by another
+            # leaf): the safe close direction is still attempted,
+            # carrying the exact expected identity for under-lock
+            # revalidation.
+            identity, valve = known
         else:
             raise GatewaySessionError(
                 f"H5901 valve refused: sno {sno} is not an enumerated "
                 "type-5 sub-device on this gateway"
-                + ("" if on else " and no opted-in guard is known for it")
+                + (
+                    "" if on else
+                    " and no same-identity opted-in guard is known "
+                    "for an empty slot"
+                )
             )
         # Bounded queue for the gateway lock; on expiry (or
         # cancellation while queued) no frame has been sent.
@@ -421,16 +515,41 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
                 "no frame was sent"
             ) from exc
         try:
+            # Revalidate exact identity under the lock for BOTH
+            # directions (N1): enumeration may have changed while
+            # queued, and a close must never retarget a
+            # replacement leaf at the same sno.  A slot occupied
+            # by any different identity (same/different type, or
+            # changed gateway address/model) refuses; a leaf that
+            # was enumerated at issue and has since been removed
+            # refuses; only a same-identity offline close issued
+            # with the slot already empty may proceed absent.
+            # Refusal publishes state unknown, sends no frame,
+            # and retains the guard/pending-open deadline.
+            slot = self._h5901_slot_record(sno)
+            if slot is not None and self._h5901_identity(slot) != identity:
+                self._invalidate_sno(sno)
+                self._unreadable.add(sno)
+                self.async_set_updated_data(self._snapshot())
+                raise GatewaySessionError(
+                    f"H5901 valve refused: sno {sno} identity "
+                    "changed while queued; refusing to operate "
+                    "the replacement leaf; no frame was sent; "
+                    "valve state is unknown"
+                )
+            if slot is None and enumerated_at_issue:
+                self._invalidate_sno(sno)
+                self._unreadable.add(sno)
+                self.async_set_updated_data(self._snapshot())
+                raise GatewaySessionError(
+                    f"H5901 valve refused: sno {sno} identity "
+                    "vanished while queued; no frame was sent; "
+                    "valve state is unknown"
+                )
+            # Authorize the write-time identity backstop for this
+            # command only (cleared in the finally below).
+            self._h5901_authorized = (identity, not enumerated_at_issue)
             if on:
-                # Revalidate under the lock: enumeration, identity
-                # and status may have changed while queued.
-                current = self._h5901_record(sno)
-                if current is None or self._h5901_identity(current) != identity:
-                    raise GatewaySessionError(
-                        f"H5901 valve refused: sno {sno} identity "
-                        "changed or vanished while queued; "
-                        "no frame was sent"
-                    )
                 status = self.h5901_status(sno)
                 acquired_at = self._h5901_status_at.get(sno)
                 age = (
@@ -505,6 +624,11 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             self.async_set_updated_data(self._snapshot())
             return result
         finally:
+            # The write-time authorization dies with the command;
+            # the persistent guard/deadline do not.
+            authorized = getattr(self, "_h5901_authorized", None)
+            if authorized is not None and authorized[0] == identity:
+                self._h5901_authorized = None
             self._lock.release()
 
     def is_unreadable(self, sno: int) -> bool:

@@ -665,6 +665,12 @@ class ModelProfile:
     native_zones: tuple[tuple[str, int, int], ...] = ()
     supports_segment_writes: bool = False
     supports_segment_brightness: bool = False
+    # Exact uneven segment-brightness groups where the evidenced row
+    # names them (R2A80/R2A81: 3/4/3/4 over 14 segments).  Empty
+    # means no exact grouping is evidenced; segment_group_size then
+    # remains the read-page approximation only and no grouping
+    # semantics are invented from it.
+    segment_brightness_groups: tuple[tuple[int, ...], ...] = ()
     supports_segment_color_temperature: bool = False
     segment_kelvin_renders_device_rgb: bool = False
     connection_idle_timeout: float | None = None
@@ -776,6 +782,16 @@ class ModelProfile:
                 raise ValueError("native zones must be (name, segments, ICs) rows")
             if sum(zone[1] for zone in self.native_zones) != self.segment_count:
                 raise ValueError("native zone segments must sum to segment_count")
+        if self.segment_brightness_groups:
+            flat = [seg for group in self.segment_brightness_groups
+                    for seg in group]
+            if (not self.supports_segment_brightness
+                    or flat != list(range(self.segment_count))
+                    or any(not group
+                           for group in self.segment_brightness_groups)):
+                raise ValueError(
+                    "segment brightness groups must partition "
+                    "0..segment_count-1 in order")
         if self.video_revision_policy not in (None, "H6199"):
             raise ValueError("unknown video revision policy")
         if type(self.video_saturation_min) is not int or not 0 <= self.video_saturation_min <= 100:
@@ -2692,7 +2708,11 @@ def _omitted_qualification(sku: str) -> str:
         f"experimental: govee-ble-local 1.10.0 generated route "
         f"({tier}, goods{row.goods_type} {row.family}, pacts "
         f"{'/'.join(f'{a},{b}' for a, b in row.pacts)}); "
-        "hardware-unproven; no status/scenes/music claimed")
+        "hardware-unproven; no scenes/music claimed"
+        + ("; gradual switch wired experimental (33 A3 write + "
+           "AA A3 readback), other status not claimed"
+           if sku in {"R2A80", "R2A81"}
+           else "; no status claimed"))
     return f"{text}; {row.partial}" if row.partial else text
 
 
@@ -2940,6 +2960,16 @@ MODEL_PROFILES["R2A80"] = ModelProfile(
     "R2A80 Govee Light",
     support_quality=SupportQuality.EXPERIMENTAL,
     command_grammar="H617A",
+    # Gradual only: exact row capability "gradual" (goods327
+    # pact_h6099) + traced GradualChangeBleWifiController
+    # (33 A3 write, AA A3 read, valid[0]).  status_grammar exists
+    # solely so that boolean readback parses; read_domains stays
+    # empty, so no power/brightness/segment status is claimed.
+    # Exact-pact restriction strips both (F3).
+    status_grammar="H617A",
+    boolean_controls=frozenset({"gradual"}),
+    segment_brightness_groups=((0, 1, 2), (3, 4, 5, 6),
+                               (7, 8, 9), (10, 11, 12, 13)),
     command_operations=frozenset({"power", "brightness", "static"}),
     supports_rgb=True,
     supports_color_temperature=True,
@@ -2961,6 +2991,16 @@ MODEL_PROFILES["R2A81"] = ModelProfile(
     "R2A81 Govee Light",
     support_quality=SupportQuality.EXPERIMENTAL,
     command_grammar="H617A",
+    # Gradual only: exact row capability "gradual" (goods327
+    # pact_h6099) + traced GradualChangeBleWifiController
+    # (33 A3 write, AA A3 read, valid[0]).  status_grammar exists
+    # solely so that boolean readback parses; read_domains stays
+    # empty, so no power/brightness/segment status is claimed.
+    # Exact-pact restriction strips both (F3).
+    status_grammar="H617A",
+    boolean_controls=frozenset({"gradual"}),
+    segment_brightness_groups=((0, 1, 2), (3, 4, 5, 6),
+                               (7, 8, 9), (10, 11, 12, 13)),
     command_operations=frozenset({"power", "brightness", "static"}),
     supports_rgb=True,
     supports_color_temperature=True,
@@ -4846,6 +4886,7 @@ def _restricted_exact_profile(profile: ModelProfile, row) -> ModelProfile:
         supports_color_temperature=False,
         supports_segment_writes=False,
         supports_segment_brightness=False,
+        segment_brightness_groups=(),
         supports_segment_color_temperature=False,
         supports_custom_effects=False,
         supports_scenes=False,

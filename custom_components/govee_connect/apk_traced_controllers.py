@@ -1,15 +1,22 @@
 """APK-traced controller serializers (7.6.21 classes10, batch-queue).
 
 Evidence: the supplied readable traces in
-``apk-traces/controllers-7.6.21`` + ``comm-7.6.21`` (616 files).
-Every builder below names its traced class; payload layouts are
-copied from those classes' ``q()``/constructor byte arrays, and
-parsers from their ``parseValidBytes``.  Nothing here invents a
-per-SKU caller: these are the exact generic controller frames the
-APK sends once a caller has selected the controller.  Which SKUs
-select which controller is *not* in the supplied traces (no caller
-classes were supplied), so no SKU is claimed here -- see
-:data:`QUEUE_REGISTRY` for the per-item caller blockers.  Wiring a
+``apk-traces/controllers-7.6.21`` + ``comm-7.6.21``, plus the
+f175b9e review supplement (evidence ZIP SHA-256
+440be2fb8b92da705eb61c2db65c525c71babb554278d2a1ab088bbc7e7fb91d):
+``DiyProtocol``, ``DiyConfig`` (classes11), ``MultipleDiyV3Controller``,
+``MultipleDiyInScenesController``, ``AbsNewMusicEffect`` and its
+concrete subclasses.  Every builder below names its traced class;
+payload layouts are copied from those classes' ``q()``/constructor
+byte arrays / ``toBytes()``, and parsers from their
+``parseValidBytes`` / ``parseBytes``.  This corrects review N2:
+the earlier "missing source" blockers for
+``MultiDiyGraffitiController.getCommandType`` (it returns 03),
+``DiyProtocol.toBytes``, the V7 controllers and the music effect
+serializers were false.  Nothing here invents a per-SKU caller
+beyond the traced ``DiyConfig`` goods/model version selection:
+no SKU coverage is claimed here -- see :data:`QUEUE_REGISTRY` for
+the per-item caller blockers that genuinely remain.  Wiring a
 frame into a profile/coordinator requires that exact caller
 evidence and is deliberately not done in this module.
 
@@ -28,12 +35,25 @@ from .omitted_investigation import OMITTED_UNMATCHED_49
 from .richer_light_upload_protocol import multi_v1_frames
 
 __all__ = [
+    "DIY_CONFIG_GOODS_RULES",
+    "DIY_CONFIG_MODEL_RULES",
+    "DIY_CONFIG_UNRESOLVED_GOODS_KEYS",
+    "DIY_TEMPLATE_CONTROLLERS",
     "DIY_UPLOAD_ROUTES",
+    "MUSIC_EFFECT_CLASSES",
+    "MUSIC_EFFECT_CODE_LISTS",
+    "NEW_MUSIC_DISPATCH",
+    "MusicEffectClass",
     "QUEUE_REGISTRY",
     "R2A80_SEGMENT_GROUPS",
     "QueueItem",
     "build_auto_time",
     "build_delay_close",
+    "build_diy_protocol_upload_frames",
+    "build_diy_template_frames",
+    "build_diy_v7_frames",
+    "build_multiple_diy_in_scenes_frames",
+    "build_new_music_upload_frames",
     "build_diy_upload_frames",
     "build_energy_saving",
     "build_gradual_change",
@@ -52,6 +72,21 @@ __all__ = [
     "build_wake_up",
     "build_without_interrupt",
     "build_worry_free_at_night",
+    "dangyang_music_bytes",
+    "default_music_colours",
+    "diy_config_version",
+    "diy_protocol_bytes",
+    "diy_protocol_legacy_bytes",
+    "diy_v7_ack_index",
+    "h6057_music_bytes",
+    "multi_v2_frames",
+    "music_effect_bytes",
+    "only_colours_music_bytes",
+    "parse_dangyang_music_bytes",
+    "parse_diy_protocol_bytes",
+    "parse_h6057_music_bytes",
+    "parse_only_colours_music_bytes",
+    "reassemble_multi_v2",
     "frame20",
     "multi_music_payload",
     "parse_auto_time",
@@ -398,19 +433,318 @@ def build_multi_music_frames(sub_mode: int,
     return multi_v1_frames(multi_music_payload(sub_mode, colours), 65)
 
 
-def build_music_companion_frames(effect_bytes: bytes) -> tuple[bytes, ...]:
-    """``MultipleController4Music`` companion upload: A3, command 65.
+def multi_v2_frames(payload: bytes, comm_bytes: bytes) -> tuple[bytes, ...]:
+    """``MultipleControllerCommV1.makeSendBytesV2(A3, commBytes, payload)``.
 
-    The controller wraps caller-supplied ``effect.toBytes()``
-    (``AbsNewMusicEffect`` was not supplied, so the effect payload
-    serializer remains the blocker for H1771/H1AB2); sensitivity is
-    stored on the controller but is *not* in the wire payload.
-    This removes the previous "companion upload absent" blocker at
-    the envelope level only.
+    First frame ``A3 00 01 <count> <commBytes...> <payload...>``
+    carrying ``15 - len(commBytes)`` payload bytes, then 17-byte
+    chunks indexed 1.., always ending with an 0xFF frame carrying
+    the last chunk (empty for short payloads).  ``makeSendBytesV1``
+    is this with a single comm byte; the V2 controller form passes
+    two (command + ``p()``).
     """
+    if not isinstance(payload, (bytes, bytearray)):
+        raise ValueError("upload payload must be bytes")
+    payload = bytes(payload)
+    comm_bytes = bytes(comm_bytes)
+    if not 1 <= len(comm_bytes) <= 14:
+        raise ValueError("comm bytes must be 1..14 bytes")
+    for byte in comm_bytes:
+        _byte(byte, "comm byte")
+    first_capacity = 15 - len(comm_bytes)
+    chunks = [payload[first_capacity + i:first_capacity + i + 17]
+              for i in range(0, max(0, len(payload) - first_capacity), 17)]
+    count = max(2, 1 + len(chunks))
+    if count > 0xFF:
+        raise ValueError("upload payload exceeds A3 frame-count byte")
+    frames = [frame20(0xA3, 0, bytes((1, count)) + comm_bytes
+                      + payload[:first_capacity])]
+    if not chunks:
+        frames.append(frame20(0xA3, 0xFF, b""))
+    else:
+        frames.extend(frame20(0xA3, i + 1, chunk)
+                      for i, chunk in enumerate(chunks[:-1]))
+        frames.append(frame20(0xA3, 0xFF, chunks[-1]))
+    return tuple(frames)
+
+
+def reassemble_multi_v2(frames, comm_bytes: bytes) -> bytes:
+    """Validate a complete :func:`multi_v2_frames` sequence.
+
+    Returns the payload (final chunk zero-padded, as on the wire).
+    """
+    frames = tuple(frames)
+    comm_bytes = bytes(comm_bytes)
+    if len(frames) < 2:
+        raise ValueError("not a complete A3 multi-frame upload")
+    for frame in frames:
+        if len(frame) != 20 or frame[0] != 0xA3:
+            raise ValueError("A3 upload frame header mismatch")
+        checksum = 0
+        for byte in frame:
+            checksum ^= byte
+        if checksum != 0:
+            raise ValueError("A3 upload frame checksum mismatch")
+    first = frames[0]
+    if (first[1] != 0 or first[2] != 1 or first[3] != len(frames)
+            or first[4:4 + len(comm_bytes)] != comm_bytes):
+        raise ValueError("A3 upload header does not match comm bytes/count")
+    for index, frame in enumerate(frames[1:], 1):
+        expected = 0xFF if index == len(frames) - 1 else index
+        if frame[1] != expected:
+            raise ValueError("A3 upload frame index out of sequence")
+    return first[4 + len(comm_bytes):19] + b"".join(
+        f[2:19] for f in frames[1:])
+
+
+def build_music_companion_frames(music_code: int,
+                                 effect_bytes: bytes) -> tuple[bytes, ...]:
+    """``MultipleController4Music`` companion upload (device-resident).
+
+    The controller extends ``AbsMultipleControllerV2``: command 65,
+    ``p()`` is the music code, and
+    ``MultipleBleBytes.getMultipleWriteBytesV2`` packetizes with
+    **two** comm bytes ``[65, musicCode]`` -- so the first frame is
+    ``A3 00 01 <count> 41 <musicCode> <13 payload bytes>``.  (The
+    previous single-comm-byte form in this module was wrong.)
+    Sensitivity is stored on the controller / reported in the
+    result event but is *not* in the wire payload.  Ack is
+    ``value[3] == 0`` (``AbsMultipleControllerV2.j``).
+    ``music_code`` is taken modulo 256 exactly as the Java
+    ``(byte) this.h`` cast does (e.g. -114 -> 0x8E).
+    """
+    if type(music_code) is not int:
+        raise ValueError("music code must be an int")
     if not effect_bytes:
         raise ValueError("music companion effect bytes must not be empty")
-    return multi_v1_frames(bytes(effect_bytes), 65)
+    return multi_v2_frames(bytes(effect_bytes),
+                           bytes((65, music_code & 0xFF)))
+
+
+# --- AbsNewMusicEffect concrete serializers (supplement) -------------
+
+def default_music_colours() -> tuple[tuple[int, int, int], ...]:
+    """``AbsNewMusicEffect.makeDefColors``: the 7 default colours."""
+    return ((255, 0, 0), (255, 127, 0), (255, 255, 0), (0, 255, 0),
+            (0, 0, 255), (0, 255, 255), (139, 0, 255))
+
+
+def _music_colours(colours) -> tuple[tuple[int, int, int], ...]:
+    colours = tuple(tuple(c) for c in colours)
+    if not colours:
+        # AbsNewMusicEffect.isInvalid: empty colours / code 0 invalid.
+        raise ValueError("music effect needs at least one colour")
+    if len(colours) > 0xFF:
+        raise ValueError("music colour count exceeds one byte")
+    for rgb in colours:
+        if len(rgb) != 3:
+            raise ValueError("music colour must be an RGB triple")
+        for channel in rgb:
+            _byte(channel, "music colour")
+    return colours
+
+
+def _colours_bytes(colours) -> bytes:
+    colours = _music_colours(colours)
+    return bytes((len(colours),)) + b"".join(bytes(c) for c in colours)
+
+
+def _parse_colours(data: bytes) -> tuple[tuple[tuple[int, int, int], ...], int]:
+    if not data:
+        raise ValueError("music effect bytes are empty")
+    count = data[0]
+    if count == 0 or len(data) < 1 + 3 * count:
+        raise ValueError("music colour list does not match its count")
+    colours = tuple(tuple(data[1 + 3 * i:4 + 3 * i])  # type: ignore[misc]
+                    for i in range(count))
+    return colours, 1 + 3 * count
+
+
+def only_colours_music_bytes(colours) -> bytes:
+    """``AbsMusic4OnlyColors4H6078`` / ``...4H705a`` ``toBytes``.
+
+    ``[count, RGB...]``.  Concrete subclasses: H6078 family,
+    H705A family, and (via the H705a base) H7033/H7037 classes in
+    :data:`MUSIC_EFFECT_CLASSES`.
+    """
+    return _colours_bytes(colours)
+
+
+def parse_only_colours_music_bytes(data: bytes):
+    """Inverse of :func:`only_colours_music_bytes` (exact length)."""
+    colours, at = _parse_colours(bytes(data))
+    if at != len(data):
+        raise ValueError("only-colours music effect has trailing bytes")
+    return colours
+
+
+def h6057_music_bytes(colours, *, sub_effect: int = 1,
+                      dream_effect: int = 0, direction: int = 0) -> bytes:
+    """``AbsNewMusicEffect4H6057.toBytes``.
+
+    ``[count, RGB..., subEffect, dreamEffect, direction]``;
+    defaults are the traced field defaults (soft=1, dream off,
+    direction up=0).  Per-class ``makeDefParams`` overrides are in
+    :data:`MUSIC_EFFECT_CLASSES` notes.
+    """
+    return (_colours_bytes(colours)
+            + bytes((_byte(sub_effect, "H6057 sub-effect"),
+                     _byte(dream_effect, "H6057 dream effect"),
+                     _byte(direction, "H6057 direction"))))
+
+
+def parse_h6057_music_bytes(data: bytes):
+    """``(colours, sub_effect, dream_effect, direction)``."""
+    data = bytes(data)
+    colours, at = _parse_colours(data)
+    if len(data) != at + 3:
+        raise ValueError("H6057 music effect must end with 3 field bytes")
+    return colours, data[at], data[at + 1], data[at + 2]
+
+
+def dangyang_music_bytes(colours, *, direction: int = 0,
+                         centre: tuple[int, int] = (3, 8),
+                         shape: int = 0) -> bytes:
+    """``DangYangMusic4H610B.toBytes`` (music code 58, H610B).
+
+    ``[count, RGB..., direction]`` plus ``[x, y, shape]`` only
+    when direction is 4 or 5 (``hadCenterPoint``/``hadShape``).
+    Defaults are ``makeDefParams``: direction 0, CENTER (3, 8),
+    shape 0 (rect).  Note the traced ``parseBytes`` always reads
+    the 3 trailing fields, so it cannot parse the short form it
+    itself emits for other directions; the parser below accepts
+    both emitted forms and says so.
+    """
+    body = _colours_bytes(colours) + bytes((_byte(direction, "direction"),))
+    if direction in (4, 5):
+        if len(centre) != 2:
+            raise ValueError("DangYang centre must be an (x, y) pair")
+        body += bytes((_byte(centre[0], "centre x"),
+                       _byte(centre[1], "centre y"),
+                       _byte(shape, "shape")))
+    return body
+
+
+def parse_dangyang_music_bytes(data: bytes):
+    """``(colours, direction, centre_or_None, shape_or_None)``."""
+    data = bytes(data)
+    colours, at = _parse_colours(data)
+    if len(data) == at + 1:
+        direction = data[at]
+        if direction in (4, 5):
+            raise ValueError("DangYang direction 4/5 requires centre+shape")
+        return colours, direction, None, None
+    if len(data) == at + 4:
+        return colours, data[at], (data[at + 1], data[at + 2]), data[at + 3]
+    raise ValueError("DangYang music effect has wrong trailing length")
+
+
+@dataclass(frozen=True, slots=True)
+class MusicEffectClass:
+    """One concrete ``AbsNewMusicEffect`` subclass in the supplement."""
+
+    class_name: str
+    family: str  # serializer family: only_colours | h6057 | dangyang
+    music_code: int  # signed, as getMusicCode() returns it
+    default_note: str = ""
+
+
+#: Every concrete subclass supplied in the f175b9e supplement.
+#: Serializer existence is not per-SKU selection proof: which SKU
+#: offers which class is decided by caller/catalogue code that was
+#: not supplied (see QUEUE_REGISTRY).
+MUSIC_EFFECT_CLASSES: tuple[MusicEffectClass, ...] = (
+    MusicEffectClass("H6057MusicYueDong", "h6057", 51, "dream_effect=1"),
+    MusicEffectClass("H6057MusicJieZou", "h6057", 56, "sub_effect=1"),
+    MusicEffectClass("H6057MusicNengLiang", "h6057", 57, "sub_effect=1"),
+    MusicEffectClass("H6057MusicPinPu", "h6057", 84, "dream_effect=1"),
+    MusicEffectClass("H6057MusicCaiHui", "h6057", 85, "dream_effect=0"),
+    MusicEffectClass("H6057MusicGuangBo", "h6057", 99,
+                     "dream_effect=1, direction=0"),
+    MusicEffectClass("H6057MusicPuGongYing", "h6057", 100,
+                     "dream_effect=1, direction=0"),
+    MusicEffectClass("YueDongMusic4H6078", "only_colours", 72),
+    MusicEffectClass("PinPuMusic4H6078", "only_colours", 84),
+    MusicEffectClass("CaiHuiMusic4H6078", "only_colours", 85),
+    MusicEffectClass("JiaoTiMusic4H6078", "only_colours", 98),
+    MusicEffectClass("LiuShaMusic4H6078", "only_colours", 105),
+    MusicEffectClass("CuiCanMusic4H705a", "only_colours", 49),
+    MusicEffectClass("LiuYingMusic4H705a", "only_colours", 81),
+    MusicEffectClass("TanQiuMusicH7033", "only_colours", 91),
+    MusicEffectClass("JianShanMusicH7033", "only_colours", 92),
+    MusicEffectClass("ShanShuoMusicH7037", "only_colours", -113),
+    MusicEffectClass("ChuanSuoMusicH7037", "only_colours", -114),
+    MusicEffectClass("DangYangMusic4H610B", "dangyang", 58,
+                     "direction=0, centre=(3,8), shape=0"),
+)
+
+#: ``AbsNewMusicEffect`` static code lists (selection leads only).
+MUSIC_EFFECT_CODE_LISTS: dict[str, tuple[int, ...]] = {
+    "rgb": (48, 49),
+    "rgbic": (50, 51, 52, 53, 54, 55),
+    "h6062": (50, 52, 53, 55, 68, 69, 70, 71, 72, 49, 48),
+    "h6072": (77, 78, 79, 80, 50, 81),
+    "h7041": (50, 51),
+    "h7033": (89, 72, 90, 91, 92, 93, 52),
+    "h705edf": (49, 71, 72, 81, 113),
+}
+
+#: ``AbsNewMusicEffect.getLocalNewMusicEffect`` dispatch:
+#: music code -> effect class name.  ``None`` serializer means the
+#: class itself was not supplied, so its ``toBytes`` is still the
+#: exact missing artifact for that code -- not a capture.
+NEW_MUSIC_DISPATCH: dict[int, str] = {
+    48: "RgbMusicZhanFang", 49: "RgbMusicCuiCan",
+    50: "RgbicMusicFenLi", 51: "RgbicMusicYueDong",
+    52: "RgbicMusicGangQinJian", 53: "RgbicMusicDuiJi",
+    54: "RgbicMusicHaiLang", 55: "RgbicMusicZhouYe",
+    68: "RgbMusicRhythmH6062", 83: "LiuGuangMusic",
+    114: "RgbMusicRhythmH6079", 115: "RgbMusicChuDong",
+    124: "RgbicMusicManYan", 125: "RgbicMusicCaiQiang",
+    128: "H61D3MusicWave", 129: "H61D3MusicSoundWave",
+    144: "H61D3MusicHuoJv",
+    **{code: "RgbMusicOnlyColor" for code in
+       (69, 70, 71, 72, 77, 78, 79, 80, 81, 112, 116, 131, 132, 133)},
+}
+
+
+def music_effect_bytes(class_name: str, colours, **fields) -> bytes:
+    """Serialize one supplied concrete music class by name.
+
+    Extra keyword fields go to the family serializer (H6057:
+    sub_effect/dream_effect/direction; DangYang:
+    direction/centre/shape).  Unknown class names are refused:
+    their ``toBytes`` was not supplied.
+    """
+    for entry in MUSIC_EFFECT_CLASSES:
+        if entry.class_name == class_name:
+            if entry.family == "only_colours":
+                if fields:
+                    raise ValueError(f"{class_name} takes colours only")
+                return only_colours_music_bytes(colours)
+            if entry.family == "h6057":
+                return h6057_music_bytes(colours, **fields)
+            return dangyang_music_bytes(colours, **fields)
+    raise ValueError(
+        f"{class_name} serializer was not supplied; refusing to guess")
+
+
+def build_new_music_upload_frames(class_name: str, colours,
+                                  **fields) -> tuple[bytes, ...]:
+    """Serializer + ``MultipleController4Music`` envelope for a class.
+
+    This is the complete device-resident upload the APK builds
+    once a caller has selected the effect class; it does not by
+    itself prove any SKU offers that class, and no selector frame
+    is added (the selector caller was not supplied).
+    """
+    for entry in MUSIC_EFFECT_CLASSES:
+        if entry.class_name == class_name:
+            return build_music_companion_frames(
+                entry.music_code,
+                music_effect_bytes(class_name, colours, **fields))
+    raise ValueError(
+        f"{class_name} serializer was not supplied; refusing to guess")
 
 
 # --- Richer DIY uploads ----------------------------------------------
@@ -466,6 +800,251 @@ def reassemble_legacy_multi_frames(frames, command: int = 2) -> bytes:
     return b"".join(f[3:19] for f in frames[1:-1])
 
 
+def _diy_colours(colours) -> tuple[tuple[int, int, int], ...]:
+    colours = tuple(tuple(c) for c in colours)
+    if len(colours) > 85:
+        raise ValueError("DIY RGB byte length exceeds one byte")
+    for rgb in colours:
+        if len(rgb) != 3:
+            raise ValueError("DIY colour must be an RGB triple")
+        for channel in rgb:
+            _byte(channel, "DIY colour")
+    return colours
+
+
+def _diy_mix(mix_pairs) -> tuple[tuple[int, int], ...]:
+    pairs = tuple(tuple(pair) for pair in mix_pairs)
+    if len(pairs) > 127:
+        raise ValueError("DIY mix-pair byte length exceeds one byte")
+    for pair in pairs:
+        if len(pair) != 2:
+            raise ValueError("DIY mix entry must be a pair")
+        for value in pair:
+            _byte(value, "DIY mix value")
+    return pairs
+
+
+def diy_protocol_bytes(effect: int, sub_effect: int, speed: int,
+                       colours=(), mix_pairs=()) -> bytes:
+    """``DiyProtocol.toBytes`` (classes10, supplement).
+
+    ``[effect, subEffect, speed, rgbByteLen, RGB...,
+    mixByteLen, mixPairs...]`` -- with the traced quirk that the
+    mix-length slot is always allocated: with no mix pairs the
+    payload ends in a reserved ``00`` byte (total
+    ``5 + 3*len(colours)``), it is not truncated.
+    """
+    colours = _diy_colours(colours)
+    pairs = _diy_mix(mix_pairs)
+    body = (bytes((_byte(effect, "DIY effect"),
+                   _byte(sub_effect, "DIY sub-effect"),
+                   _byte(speed, "DIY speed"), 3 * len(colours)))
+            + b"".join(bytes(c) for c in colours)
+            + bytes((2 * len(pairs),))
+            + b"".join(bytes(pair) for pair in pairs))
+    return body
+
+
+def parse_diy_protocol_bytes(data: bytes):
+    """``(effect, sub_effect, speed, colours, mix_pairs)``.
+
+    Accepts the reserved trailing zero mix-length slot exactly as
+    ``toBytes`` emits it; a missing slot is refused.
+    """
+    data = bytes(data)
+    if len(data) < 5:
+        raise ValueError("DiyProtocol payload too short")
+    rgb_len = data[3]
+    if rgb_len % 3 or len(data) < 5 + rgb_len:
+        raise ValueError("DiyProtocol RGB length invalid")
+    colours = tuple(tuple(data[4 + 3 * i:7 + 3 * i])  # type: ignore[misc]
+                    for i in range(rgb_len // 3))
+    mix_len = data[4 + rgb_len]
+    rest = data[5 + rgb_len:]
+    if mix_len % 2 or len(rest) != mix_len:
+        raise ValueError("DiyProtocol mix length invalid")
+    pairs = tuple((rest[2 * i], rest[2 * i + 1])
+                  for i in range(mix_len // 2))
+    return data[0], data[1], data[2], colours, pairs
+
+
+def diy_protocol_legacy_bytes(diy_code: int, effect: int,
+                              sub_effect: int, speed: int,
+                              colours=(), mix_pairs=()) -> bytes:
+    """``AbsMultipleController4Diy(DiyProtocol)`` payload (V0Old).
+
+    Same fields as :func:`diy_protocol_bytes` but prefixed with
+    the diy code byte: ``[diyCode, effect, subEffect, speed,
+    rgbByteLen, RGB..., mixByteLen, pairs...]``, again with the
+    reserved zero mix-length slot when there are no pairs.
+    """
+    return bytes((_byte(diy_code, "DIY code"),)) + diy_protocol_bytes(
+        effect, sub_effect, speed, colours, mix_pairs)
+
+
+# --- DiyConfig version selection (classes11, supplement) -------------
+#
+# DiyConfig.Config.a(info): goods-type map first, then model map,
+# else 0.  Version 1 selects DiyControllerNoEventV0Old, anything
+# else DiyControllerNoEventV0 (Companion.b/c/d/e).  Rule names
+# below are this module's labels for the traced predicates over
+# Info4BleIotDevice fields: F()/E() are passed in as f_value /
+# e_value (their semantic names are not in the supplement), S() is
+# the model string, k() the goods type, Z() the OTA type -- the
+# OtaType/NewRgb2TLUtil predicates over Z()/S()/F()/E() were not
+# supplied, so callers state those booleans explicitly.
+# Six goods keys are AbsGroupFactor constants whose values were
+# not supplied (DIY_CONFIG_UNRESOLVED_GOODS_KEYS); a goods type
+# equal to one of them would take that rule instead of the
+# model/default rule returned here, so treat a default result for
+# an unlisted goods type as provisional, never as proof.
+
+DIY_CONFIG_UNRESOLVED_GOODS_KEYS: tuple[str, ...] = (
+    "AbsGroupFactor.B1", "AbsGroupFactor.z1", "AbsGroupFactor.j2",
+    "AbsGroupFactor.f11z2", "AbsGroupFactor.f8w2",
+    "AbsGroupFactor.c1",
+)
+
+#: goods type -> rule.  Goods 6 is put twice in the APK static
+#: init; the second put (H6194/FRK rule) wins, as in a HashMap.
+DIY_CONFIG_GOODS_RULES: dict[int, str] = {
+    17: "f_eq_10_old_else", 18: "f_eq_10_old_else",
+    70: "modern", 73: "modern", 71: "modern", 74: "modern",
+    75: "modern", 83: "modern", 204: "modern", 207: "modern",
+    234: "modern", 175: "modern", 193: "modern",
+    274: "modern", 275: "modern",
+    19: "f_ge_2_modern_else_old", 11: "f_ge_2_modern_else_old",
+    21: "f_ge_2_modern_else_old",
+    13: "f_le_1_old_else_modern", 24: "f_le_1_old_else_modern",
+    25: "f1_e1_old_else_modern", 23: "f1_e1_old_else_modern",
+    6: "h6194_frk_modern_else_old",
+    2: "frk_or_bk_modern_else_old",
+    20: "not_h6001_old_else_modern",
+    1: "f_gt_1_modern_else_old",
+    40: "new_rgb2tl_ble_iot_old_else_modern",
+    12: "old", 16: "old",
+    39: "new_rgb2tl_old_else_modern",
+}
+
+#: model -> rule.  The H6138..H6141 list models take the
+#: f_eq_10 rule, except H614A/H614B/H614E which are re-put with
+#: the Telink rule later in the static init (HashMap overwrite).
+DIY_CONFIG_MODEL_RULES: dict[str, str] = {
+    **{model: "f_eq_10_old_else" for model in (
+        "H6138", "H6139", "H613B", "H613D", "H613A", "H613C",
+        "H613E", "H613F", "H6141",
+        "H6125", "H6126", "H6127", "H6161", "H6116", "H6145",
+        "H6146", "H6147", "H6171", "H6102")},
+    **{model: "telink_old_else_modern" for model in (
+        "H614A", "H614B", "H614E", "H6109", "H6159", "H6110",
+        "H6119")},
+    **{model: "old" for model in (
+        "H6185", "H6107", "H6105", "H6129", "H6188", "H6160",
+        "H6114", "H6113", "H6181", "H6182", "H6104")},
+    **{model: "f_ge_2_modern_else_old" for model in (
+        "H6163", "H6117", "H61A8")},
+}
+
+
+def _diy_config_rule(rule: str, *, model: str | None,
+                     f_value: int | None, e_value: int | None,
+                     is_telink_ota: bool | None,
+                     is_frk_ota_v1: bool | None,
+                     is_bk_ota_v1: bool | None,
+                     is_new_rgb2tl: bool | None,
+                     is_new_rgb2tl_ble_iot: bool | None) -> int:
+    def need(value, name):
+        if value is None:
+            raise ValueError(
+                f"DiyConfig rule {rule} needs {name} stated explicitly")
+        return value
+
+    if rule == "modern":
+        return 0
+    if rule == "old":
+        return 1
+    if rule == "f_eq_10_old_else":
+        return 0 if need(f_value, "F() value") == 10 else 1
+    if rule == "f_ge_2_modern_else_old":
+        return 0 if need(f_value, "F() value") >= 2 else 1
+    if rule == "f_le_1_old_else_modern":
+        return 1 if need(f_value, "F() value") <= 1 else 0
+    if rule == "f_gt_1_modern_else_old":
+        return 0 if need(f_value, "F() value") > 1 else 1
+    if rule == "f1_e1_old_else_modern":
+        return 1 if (need(f_value, "F() value") == 1
+                     and need(e_value, "E() value") == 1) else 0
+    if rule == "telink_old_else_modern":
+        return 1 if need(is_telink_ota, "OtaType.isTelinkOta(Z())") else 0
+    if rule == "frk_or_bk_modern_else_old":
+        return 0 if (need(is_frk_ota_v1, "OtaType.isFRKOtaV1(Z())")
+                     or need(is_bk_ota_v1, "OtaType.isBKOtaV1(Z())")) else 1
+    if rule == "h6194_frk_modern_else_old":
+        return 0 if (model == "H6194"
+                     and need(is_frk_ota_v1, "OtaType.isFRKOtaV1(Z())")) else 1
+    if rule == "not_h6001_old_else_modern":
+        return 1 if model != "H6001" else 0
+    if rule == "new_rgb2tl_old_else_modern":
+        return 1 if need(is_new_rgb2tl, "NewRgb2TLUtil.isNewRgb2TL") else 0
+    if rule == "new_rgb2tl_ble_iot_old_else_modern":
+        return 1 if need(is_new_rgb2tl_ble_iot,
+                         "NewRgb2TLUtil.isNewRgb2TL4BleIot") else 0
+    raise ValueError(f"unknown DiyConfig rule {rule!r}")
+
+
+def diy_config_version(goods_type: int | None = None,
+                       model: str | None = None, *,
+                       f_value: int | None = None,
+                       e_value: int | None = None,
+                       is_telink_ota: bool | None = None,
+                       is_frk_ota_v1: bool | None = None,
+                       is_bk_ota_v1: bool | None = None,
+                       is_new_rgb2tl: bool | None = None,
+                       is_new_rgb2tl_ble_iot: bool | None = None) -> int:
+    """``DiyConfig.Config.a``: 1 = V0Old envelope, 0 = V0 envelope.
+
+    Goods map wins over model map, exactly as traced; unlisted
+    goods+model default to 0 (subject to the unresolved
+    AbsGroupFactor keys noted above).  Predicate inputs the rule
+    needs must be stated -- they are never guessed.
+    """
+    rule = None
+    if goods_type is not None:
+        rule = DIY_CONFIG_GOODS_RULES.get(goods_type)
+    if rule is None and model is not None:
+        rule = DIY_CONFIG_MODEL_RULES.get(model)
+    if rule is None:
+        return 0
+    return _diy_config_rule(
+        rule, model=model, f_value=f_value, e_value=e_value,
+        is_telink_ota=is_telink_ota, is_frk_ota_v1=is_frk_ota_v1,
+        is_bk_ota_v1=is_bk_ota_v1, is_new_rgb2tl=is_new_rgb2tl,
+        is_new_rgb2tl_ble_iot=is_new_rgb2tl_ble_iot)
+
+
+def build_diy_protocol_upload_frames(version: int, diy_code: int,
+                                     effect: int, sub_effect: int,
+                                     speed: int, colours=(),
+                                     mix_pairs=()) -> tuple[bytes, ...]:
+    """``DiyConfig.Companion.b``: DiyProtocol -> V0Old or V0 frames.
+
+    Version 1: legacy A1 packetizer, command 2
+    (``MultipleDiyController``), payload prefixed with the diy
+    code.  Otherwise: A3 multi-frame, command 4
+    (``MultipleDiyControllerV1``), ``DiyProtocol.toBytes`` payload.
+    No FE prefix / 120 ms delay here -- those belong to the
+    Share0x00/AdvancedMix overloads (Companion.d/e), whose payload
+    serializers were not supplied.
+    """
+    if version == 1:
+        payload = diy_protocol_legacy_bytes(
+            diy_code, effect, sub_effect, speed, colours, mix_pairs)
+        return build_legacy_multi_frames(payload, 2)
+    payload = diy_protocol_bytes(effect, sub_effect, speed,
+                                 colours, mix_pairs)
+    return multi_v1_frames(payload, 4)
+
+
 @dataclass(frozen=True, slots=True)
 class DiyUploadRoute:
     """One traced ``DiyControllerNoEventVx`` envelope."""
@@ -477,54 +1056,149 @@ class DiyUploadRoute:
     blocker: str = ""
 
 
-#: Envelopes traced in controllers-7.6.21.  Payload serializers
-#: (DiyProtocol.toBytes, graffiti effect bytes) were not supplied,
-#: so every route still needs its exact payload caller per SKU.
+#: Envelopes traced in controllers-7.6.21 + the f175b9e supplement.
+#: ``command=None`` now means only that the command byte is chosen
+#: by a caller/subclass at runtime (named in ``blocker``) -- the
+#: parameterised builders below emit those envelopes once the
+#: caller states the choice.  No route is "class not supplied"
+#: any more (review N2).
 DIY_UPLOAD_ROUTES: tuple[DiyUploadRoute, ...] = (
     DiyUploadRoute("DiyControllerNoEventV0Old", "legacy_a1", 2,
-                   "MultipleDiyController (AbsMultipleController4Diy)"),
+                   "MultipleDiyController; DiyProtocol payload with "
+                   "diy-code prefix (diy_protocol_legacy_bytes) or "
+                   "caller raw bytes"),
     DiyUploadRoute("DiyControllerNoEventV0", "multi_v1_a3", 4,
-                   "MultipleDiyControllerV1"),
-    DiyUploadRoute("DiyControllerNoEventV1", "multi_v1_a3", None,
-                   "MultiDiyGraffitiController (base command not in traces)",
-                   "base MultiDiyGraffitiController.getCommandType body"),
+                   "MultipleDiyControllerV1; DiyProtocol.toBytes "
+                   "(diy_protocol_bytes) or caller raw bytes"),
+    DiyUploadRoute("DiyControllerNoEventV1", "multi_v1_a3", 3,
+                   "MultiDiyGraffitiController.getCommandType()==3; "
+                   "payload is DiyGraffiti.b() effect bytes",
+                   "DiyGraffiti payload serializer + per-SKU selection"),
     DiyUploadRoute("DiyControllerNoEventV2", "multi_v1_a3", None,
-                   "AbsMultipleControllerV14DiyTemplate subclass",
-                   "exact template subclass + command for the SKU"),
+                   "DiyTemplate.a()/b() -> AbsMultipleControllerV14"
+                   "DiyTemplate subclass (see DIY_TEMPLATE_CONTROLLERS)",
+                   "DiyTemplate subclass selection for the SKU"),
     DiyUploadRoute("DiyControllerNoEventV3", "multi_v1_a3", 3,
-                   "MultiDiyGraffitiControllerV2"),
+                   "MultiDiyGraffitiControllerV2; DiyGraffitiV2.g() "
+                   "painted bytes",
+                   "per-SKU selection (payload grammar wired for "
+                   "H607C in richer_light_upload_protocol)"),
     DiyUploadRoute("DiyControllerNoEventV3_1", "multi_v1_a3", 87,
-                   "MultiDiyGraffitiControllerV3"),
+                   "MultiDiyGraffitiControllerV3; DiyGraffitiV2.g() "
+                   "painted bytes",
+                   "per-SKU selection between V3 and V3_1"),
     DiyUploadRoute("DiyControllerNoEventV3_2", "multi_v1_a3", None,
-                   "AbsMultipleControllerV14DiyTemplate",
-                   "exact template subclass + command for the SKU"),
+                   "caller-supplied AbsMultipleControllerV14DiyTemplate "
+                   "subclass (see DIY_TEMPLATE_CONTROLLERS)",
+                   "template subclass selection for the SKU"),
     DiyUploadRoute("DiyControllerNoEventV4", "multi_v1_a3", None,
-                   "AbsMultipleControllerV14DiyTemplate subclass",
-                   "exact template subclass + command for the SKU"),
+                   "DiyStudio.e() -> AbsMultipleControllerV14DiyTemplate "
+                   "subclass (see DIY_TEMPLATE_CONTROLLERS)",
+                   "DiyStudio subclass selection for the SKU"),
     DiyUploadRoute("DiyControllerNoEventV6", "multi_v1_a3", 9,
-                   "MultiDiyGraffitiControllerV1"),
-    DiyUploadRoute("DiyControllerNoEventV7", "absent", None,
-                   "MultipleDiyV3Controller / MultipleDiyInScenesController",
-                   "MultipleDiyV3Controller class (not supplied)"),
+                   "MultiDiyGraffitiControllerV1; DiyGraffitiV3.a() "
+                   "effect bytes",
+                   "DiyGraffitiV3 payload serializer + per-SKU selection"),
+    DiyUploadRoute("DiyControllerNoEventV7", "multi_v1_a3", None,
+                   "MultipleDiyV3Controller (command 91/92) or "
+                   "MultipleDiyInScenesController (other command "
+                   "bytes); DiySendData effect bytes",
+                   "caller-supplied diyCommandType byte for the SKU "
+                   "(build_diy_v7_frames)"),
 )
+
+#: ``AbsMultipleControllerV14DiyTemplate`` subclasses in the traces:
+#: name -> (command, strips_first_payload_byte).  The V2 template
+#: controller's ``g()`` drops payload byte 0 before packetizing.
+DIY_TEMPLATE_CONTROLLERS: dict[str, tuple[int, bool]] = {
+    "MultiDiyTempalteController": (2, False),
+    "MultiDiyTempalteControllerV2": (10, True),
+    "MultiDiyTempalteController4Rgb": (1, False),
+}
 
 
 def build_diy_upload_frames(controller: str, payload: bytes) -> tuple[bytes, ...]:
     """Frames for a traced DIY envelope with a caller payload.
 
-    Refuses routes whose command/packetizer is not traced, rather
+    Refuses only routes whose command byte is a runtime caller
+    choice (use the parameterised builders for those), rather
     than guessing an envelope.
     """
     for route in DIY_UPLOAD_ROUTES:
         if route.controller == controller:
-            if route.command is None or route.packetizer == "absent":
+            if route.command is None:
                 raise ValueError(
-                    f"{controller} envelope is not fully traced: "
+                    f"{controller} command is a caller choice: "
                     f"{route.blocker}")
             if route.packetizer == "legacy_a1":
                 return build_legacy_multi_frames(payload, route.command)
             return multi_v1_frames(payload, route.command)
     raise ValueError(f"unknown DIY controller {controller!r}")
+
+
+def build_diy_template_frames(template_controller: str,
+                              payload: bytes) -> tuple[bytes, ...]:
+    """V2/V3_2/V4 envelope once the template subclass is stated."""
+    if template_controller not in DIY_TEMPLATE_CONTROLLERS:
+        raise ValueError(
+            f"unknown DIY template controller {template_controller!r}")
+    command, strips_first = DIY_TEMPLATE_CONTROLLERS[template_controller]
+    payload = bytes(payload)
+    if strips_first:
+        if not payload:
+            raise ValueError(
+                "MultiDiyTempalteControllerV2 needs a first byte to strip")
+        payload = payload[1:]
+    return multi_v1_frames(payload, command)
+
+
+def diy_v7_ack_index(command: int) -> int:
+    """Reply byte that must be 0 for a V7 upload ack.
+
+    Command 91/92 goes through ``MultipleDiyV3Controller``
+    (``AbsMultipleControllerV3.j``: ``value[3] == 0``); any other
+    command byte goes through ``MultipleDiyInScenesController``
+    (``AbsMultipleControllerV1.j`` with default ``q() == 2``:
+    ``value[2] == 0``).
+    """
+    _byte(command, "V7 diy command type")
+    return 3 if command in (91, 92) else 2
+
+
+def build_diy_v7_frames(payload: bytes,
+                        command: int) -> tuple[bytes, ...]:
+    """``DiyControllerNoEventV7`` envelope for a stated command byte.
+
+    Both branches packetize as A3 ``makeSendBytesV1`` with the
+    caller-supplied diyCommandType as the comm byte; they differ
+    only in controller class / ack byte (see
+    :func:`diy_v7_ack_index`).  Which command byte a SKU uses is
+    caller evidence that must be stated, never inferred.
+    """
+    _byte(command, "V7 diy command type")
+    if not payload:
+        raise ValueError("V7 effect bytes must not be empty")
+    return multi_v1_frames(bytes(payload), command)
+
+
+def build_multiple_diy_in_scenes_frames(payload_source: str,
+                                        payload: bytes
+                                        ) -> tuple[bytes, ...]:
+    """``MultipleDiyInScenesController`` constructor forms.
+
+    ``payload_source`` names the traced constructor: ``graffiti``
+    (DiyGraffiti.b(), command 3), ``graffiti_v3`` (DiyGraffitiV3.a(),
+    command 9), ``diy_protocol`` (DiyProtocol.toBytes, command 4)
+    or ``raw`` (effect bytes, command 9).  The explicit-command
+    constructor is :func:`build_diy_v7_frames`' non-91/92 branch.
+    """
+    commands = {"graffiti": 3, "graffiti_v3": 9,
+                "diy_protocol": 4, "raw": 9}
+    if payload_source not in commands:
+        raise ValueError(f"unknown InScenes payload source {payload_source!r}")
+    if not payload:
+        raise ValueError("InScenes effect bytes must not be empty")
+    return multi_v1_frames(bytes(payload), commands[payload_source])
 
 
 # --- R2A80/R2A81 uneven segment groups --------------------------------
@@ -618,12 +1292,13 @@ QUEUE_REGISTRY: tuple[QueueItem, ...] = (
               "r16d0_protocol; richer walk acquisition unproven",
               "AC status capture from a real R16D0 (pact 2,1) "
               "showing walk/tint TLVs beyond color_group/gradual"),
-    QueueItem("R2A80/R2A81 gradual", "partial",
+    QueueItem("R2A80/R2A81 gradual", "done",
               "gradual serializer traced here (33 A3); uneven groups "
-              "exact in R2A80_SEGMENT_GROUPS; profile wiring is in "
-              "const.py (parallel F3 batch owns exact-pact section)",
-              "exact caller evidence that goods327/pact_h6099 "
-              "selects GradualChangeBleWifiController"),
+              "exact in R2A80_SEGMENT_GROUPS; profile wired in "
+              "const.py (goods327 pact_h6099, pacts 1,1/2,1, "
+              "verified-readback switch; f175b9e queue pass)",
+              "none for gradual; segment-brightness semantics "
+              "beyond validated groups remain unproven"),
     QueueItem("R6842 Kelvin", "blocked",
               "0d_nocct parse, no CT serializer; generic "
               "MultipleColorTemStripController (A3 cmd 64) takes a "
@@ -649,24 +1324,37 @@ QUEUE_REGISTRY: tuple[QueueItem, ...] = (
               "indicator, without-interrupt, worry-free payload, "
               "volume, logo, main-switch, sync-time, sleep, wake, "
               "on/off-memory (65/66), gradual -- byte-exact from "
-              "traced controllers; per-SKU caller wiring blocked "
-              "on caller classes (not supplied)"),
+              "traced controllers; per-SKU caller wiring still "
+              "needs the settings caller classes (checked: not in "
+              "the f175b9e supplement either)"),
     QueueItem("prompt-tone/guide-light", "blocked",
               "command bytes 55/56 + events traced; no controller "
-              "class supplied, payload layout unknown",
-              "PromptTone/GuideLight controller class from APK"),
+              "class in traces or f175b9e supplement (checked), "
+              "payload layout unknown",
+              "PromptTone/GuideLight controller class from the "
+              "full APK decompile (single exact artifact)"),
     QueueItem("device-resident music upload", "partial",
-              "MultiMusicController payload + A3 cmd65 envelope and "
-              "MultipleController4Music companion envelope traced "
-              "here; phone audio excluded",
-              "AbsNewMusicEffect.toBytes serializer + per-SKU "
-              "sub-mode caller"),
+              "MultiMusicController payload + A3 cmd65 envelope, "
+              "MultipleController4Music V2 two-comm-byte envelope "
+              "([65, musicCode]) and all 19 supplied concrete "
+              "AbsNewMusicEffect serializers traced here; phone "
+              "audio excluded; no SKU coverage claimed",
+              "per-SKU effect-class selection + selector caller "
+              "(EventSetMultiMusicEffect handler / catalogue "
+              "mapping); dispatch classes in NEW_MUSIC_DISPATCH "
+              "still need their own toBytes classes"),
     QueueItem("richer DIY upload envelopes", "partial",
-              "legacy A1 packetizer + V0/V3/V3_1/V6 A3 commands "
-              "traced here (DIY_UPLOAD_ROUTES); H705A branch left "
-              "to F5 batch",
-              "DiyProtocol.toBytes / graffiti payload serializer + "
-              "per-SKU controller selection"),
+              "legacy A1 + A3 envelopes for V0Old/V0/V1(cmd3)/V3/"
+              "V3_1/V6, parameterised V2/V3_2/V4 template and V7 "
+              "(91/92 vs InScenes) envelopes, DiyProtocol.toBytes "
+              "+ legacy diy-code form, and DiyConfig goods/model "
+              "version selection traced here (DIY_UPLOAD_ROUTES); "
+              "no SKU coverage claimed",
+              "per-SKU controller/command selection caller "
+              "(DiyTemplate/DiyStudio/DiySendData producers, "
+              "DiyGraffiti/DiyGraffitiV3 payload serializers, "
+              "AbsGroupFactor goods-key values, OtaType/"
+              "NewRgb2TLUtil predicate bodies)"),
     # Group 8 -- unmatched / generic.
     QueueItem("49 unmatched omitted", "blocked",
               f"{len(OMITTED_UNMATCHED_49)} SKUs with no exact "

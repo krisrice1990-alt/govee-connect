@@ -34,8 +34,8 @@ a no-write restricted profile (F3 -- no generic
 power/brightness sibling fallback is evidenced), by-pact
 Kelvin ranges replace the base range, and R1401's firmware
 Kelvin override applies at soft >= 1.00.15.  Scene-capable rows get no scenes (no per-SKU scene
-catalogue in this tree), status/music/effect/gradual routes
-are not claimed, and R/B-prefix advertised names are unproven
+catalogue in this tree), status/music/effect routes
+are not claimed (R2A80/R2A81 gradual excepted, see rows), and R/B-prefix advertised names are unproven
 (manual setup; name resolution only gates on known models).
 """
 
@@ -159,15 +159,20 @@ OMITTED_EXACT_33: dict[str, OmittedRow] = {row.sku: row for row in (
     _row("R2A80", 327, "pact_h6099", ((1, 1), (2, 1)),
          _SEG + ("gradual",), (2700, 6500), segment_count=14,
          segment_group_size=4, segment_color_temp=True,
-         partial="gradual not wired; segment brightness groups "
-                 "[[0,1,2],[3,4,5,6],[7,8,9],[10,11,12,13]] "
-                 "preserved here, group size 4 is read-grouping "
-                 "approximation only; row model H66A0"),
+         partial="gradual switch wired experimental 2026-12-13 "
+                 "(f175b9e queue: row capability + traced "
+                 "GradualChangeBleWifiController 33 A3/AA A3, "
+                 "verified readback, exact-pact gated); segment "
+                 "brightness groups [[0,1,2],[3,4,5,6],[7,8,9],"
+                 "[10,11,12,13]] recorded on the profile, group "
+                 "size 4 remains read-grouping approximation "
+                 "only; row model H66A0"),
     _row("R2A81", 327, "pact_h6099", ((1, 1), (2, 1)),
          _SEG + ("gradual",), (2700, 6500), segment_count=14,
          segment_group_size=4, segment_color_temp=True,
-         partial="gradual not wired; uneven segment brightness "
-                 "groups as R2A80; row model H66A0"),
+         partial="gradual switch wired experimental 2026-12-13 "
+                 "as R2A80; uneven segment brightness groups "
+                 "as R2A80; row model H66A0"),
     # h7080 (pact 2,1 only)
     _row("B7080", 45, "h7080", ((2, 1),), _SEG + ("scenes",),
          (2000, 9000), segment_count=4, segment_group_size=3,

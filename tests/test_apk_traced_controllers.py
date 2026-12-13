@@ -17,12 +17,23 @@ for _name, _path in (("custom_components", _PKG.parent),
 importlib.import_module("custom_components.govee_connect.apk_traced_controllers")
 
 from custom_components.govee_connect.apk_traced_controllers import (
+    DIY_CONFIG_GOODS_RULES,
+    DIY_CONFIG_MODEL_RULES,
+    DIY_TEMPLATE_CONTROLLERS,
     DIY_UPLOAD_ROUTES,
+    MUSIC_EFFECT_CLASSES,
+    MUSIC_EFFECT_CODE_LISTS,
+    NEW_MUSIC_DISPATCH,
     QUEUE_REGISTRY,
     R2A80_SEGMENT_GROUPS,
     build_auto_time,
     build_delay_close,
+    build_diy_protocol_upload_frames,
+    build_diy_template_frames,
     build_diy_upload_frames,
+    build_diy_v7_frames,
+    build_multiple_diy_in_scenes_frames,
+    build_new_music_upload_frames,
     build_energy_saving,
     build_gradual_change,
     build_legacy_multi_frames,
@@ -35,7 +46,22 @@ from custom_components.govee_connect.apk_traced_controllers import (
     build_secret_key_read,
     build_without_interrupt,
     build_worry_free_at_night,
+    dangyang_music_bytes,
+    default_music_colours,
+    diy_config_version,
+    diy_protocol_bytes,
+    diy_protocol_legacy_bytes,
+    diy_v7_ack_index,
     frame20,
+    h6057_music_bytes,
+    multi_v2_frames,
+    music_effect_bytes,
+    only_colours_music_bytes,
+    parse_dangyang_music_bytes,
+    parse_diy_protocol_bytes,
+    parse_h6057_music_bytes,
+    parse_only_colours_music_bytes,
+    reassemble_multi_v2,
     multi_music_payload,
     parse_auto_time,
     parse_delay_close,
@@ -152,10 +178,16 @@ class MusicAndUploadTests(unittest.TestCase):
             multi_music_payload(1, ())
 
     def test_music_companion_envelope(self):
-        frames = build_music_companion_frames(b"\x01\x02\x03")
-        self.assertEqual(frames[0][:5], bytes((0xA3, 0, 1, 2, 65)))
+        # V2 packetizer: two comm bytes [65, musicCode], so only
+        # 13 payload bytes fit the first frame.
+        frames = build_music_companion_frames(85, b"\x01\x02\x03")
+        self.assertEqual(frames[0][:6], bytes((0xA3, 0, 1, 2, 65, 85)))
+        self.assertEqual(frames[0][6:9], b"\x01\x02\x03")
         with self.assertRaises(ValueError):
-            build_music_companion_frames(b"")
+            build_music_companion_frames(85, b"")
+        # Negative music codes cast to a byte exactly as Java does.
+        frames = build_music_companion_frames(-114, b"\x01")
+        self.assertEqual(frames[0][5], 0x8E)
 
     def test_legacy_a1_packetizer_boundaries(self):
         for size in (1, 15, 16, 17, 32, 33):
@@ -181,13 +213,182 @@ class MusicAndUploadTests(unittest.TestCase):
         routes = {r.controller: r for r in DIY_UPLOAD_ROUTES}
         self.assertEqual(routes["DiyControllerNoEventV0Old"].command, 2)
         self.assertEqual(routes["DiyControllerNoEventV0"].command, 4)
+        # N2: MultiDiyGraffitiController.getCommandType() == 3.
+        self.assertEqual(routes["DiyControllerNoEventV1"].command, 3)
         self.assertEqual(routes["DiyControllerNoEventV3"].command, 3)
+        self.assertEqual(routes["DiyControllerNoEventV3_1"].command, 87)
         self.assertEqual(routes["DiyControllerNoEventV6"].command, 9)
-        frames = build_diy_upload_frames("DiyControllerNoEventV3", b"\x01")
-        self.assertEqual(frames[0][4], 3)
-        for blocked in ("DiyControllerNoEventV1", "DiyControllerNoEventV7"):
+        frames = build_diy_upload_frames("DiyControllerNoEventV1",
+                                         b"\x01\x02\x03")
+        self.assertEqual(
+            [f.hex() for f in frames],
+            ["a3000102030102030000000000000000000000a3",
+             "a3ff00000000000000000000000000000000005c"])
+        # Runtime-command routes refuse without the caller choice.
+        for blocked in ("DiyControllerNoEventV2",
+                        "DiyControllerNoEventV3_2",
+                        "DiyControllerNoEventV4",
+                        "DiyControllerNoEventV7"):
             with self.assertRaises(ValueError):
                 build_diy_upload_frames(blocked, b"\x01")
+        for route in DIY_UPLOAD_ROUTES:
+            self.assertNotIn("not supplied", route.blocker)
+            self.assertNotIn("not in traces", route.blocker)
+
+
+class N2DiyProtocolTests(unittest.TestCase):
+    def test_diy_protocol_bytes_golden_and_reserved_slot(self):
+        payload = diy_protocol_bytes(1, 2, 50, ((255, 0, 0), (0, 255, 0)))
+        self.assertEqual(payload.hex(), "01023206ff000000ff0000")
+        # Reserved trailing mix-length slot is present, not truncated.
+        self.assertEqual(payload[-1], 0)
+        mixed = diy_protocol_bytes(1, 2, 50, ((255, 0, 0),),
+                                   ((3, 4), (5, 6)))
+        self.assertEqual(mixed.hex(), "01023203ff00000403040506")
+        self.assertEqual(
+            parse_diy_protocol_bytes(mixed),
+            (1, 2, 50, ((255, 0, 0),), ((3, 4), (5, 6))))
+        self.assertEqual(
+            parse_diy_protocol_bytes(payload),
+            (1, 2, 50, ((255, 0, 0), (0, 255, 0)), ()))
+        with self.assertRaises(ValueError):
+            parse_diy_protocol_bytes(payload[:-1])
+
+    def test_diy_protocol_legacy_prefix_and_upload_branches(self):
+        self.assertEqual(
+            diy_protocol_legacy_bytes(7, 1, 2, 50, ((255, 0, 0),)).hex(),
+            "0701023203ff000000")
+        modern = build_diy_protocol_upload_frames(
+            0, 7, 1, 2, 50, ((255, 0, 0),))
+        self.assertEqual(
+            [f.hex() for f in modern],
+            ["a30001020401023203ff00000000000000000069",
+             "a3ff00000000000000000000000000000000005c"])
+        legacy = build_diy_protocol_upload_frames(
+            1, 7, 1, 2, 50, ((255, 0, 0),))
+        self.assertEqual(
+            [f.hex() for f in legacy],
+            ["a1020001000000000000000000000000000000a2",
+             "a102010701023203ff0000000000000000000068",
+             "a102ff000000000000000000000000000000005c"])
+
+    def test_diy_config_version_selection(self):
+        self.assertEqual(diy_config_version(12), 1)   # goods: old
+        self.assertEqual(diy_config_version(70), 0)   # goods: modern
+        # Goods map beats model map.
+        self.assertEqual(diy_config_version(70, model="H6185"), 0)
+        self.assertEqual(diy_config_version(model="H6185"), 1)
+        # H613E list model: F()==10 modern, else old.
+        self.assertEqual(diy_config_version(model="H613E", f_value=10), 0)
+        self.assertEqual(diy_config_version(model="H613E", f_value=9), 1)
+        # H614A re-put with Telink rule, overriding the list rule.
+        self.assertEqual(
+            diy_config_version(model="H614A", is_telink_ota=True), 1)
+        self.assertEqual(
+            diy_config_version(model="H614A", is_telink_ota=False), 0)
+        # Goods 6 second put wins: H6194 + FRK V1 -> modern.
+        self.assertEqual(diy_config_version(
+            6, model="H6194", is_frk_ota_v1=True), 0)
+        self.assertEqual(diy_config_version(
+            6, model="H6194", is_frk_ota_v1=False), 1)
+        self.assertEqual(diy_config_version(9999, model="H9999"), 0)
+        # Predicate inputs are never guessed.
+        with self.assertRaises(ValueError):
+            diy_config_version(model="H613E")
+        self.assertIn(40, DIY_CONFIG_GOODS_RULES)
+        self.assertIn("H613E", DIY_CONFIG_MODEL_RULES)
+
+    def test_template_and_v7_and_in_scenes_envelopes(self):
+        self.assertEqual(DIY_TEMPLATE_CONTROLLERS, {
+            "MultiDiyTempalteController": (2, False),
+            "MultiDiyTempalteControllerV2": (10, True),
+            "MultiDiyTempalteController4Rgb": (1, False)})
+        frames = build_diy_template_frames(
+            "MultiDiyTempalteControllerV2", b"\x09\x01\x02")
+        self.assertEqual(frames[0][4], 10)
+        self.assertEqual(frames[0][5:7], b"\x01\x02")  # first byte stripped
+        with self.assertRaises(ValueError):
+            build_diy_template_frames("MultiDiyTempalteControllerV2", b"")
+        for command, ack in ((91, 3), (92, 3), (3, 2), (9, 2), (4, 2)):
+            self.assertEqual(diy_v7_ack_index(command), ack)
+            frames = build_diy_v7_frames(b"\x01", command)
+            self.assertEqual(frames[0][4], command)
+        for source, command in (("graffiti", 3), ("graffiti_v3", 9),
+                                ("diy_protocol", 4), ("raw", 9)):
+            frames = build_multiple_diy_in_scenes_frames(source, b"\x01")
+            self.assertEqual(frames[0][4], command)
+        with self.assertRaises(ValueError):
+            build_multiple_diy_in_scenes_frames("unknown", b"\x01")
+
+
+class N2MusicEffectTests(unittest.TestCase):
+    def test_only_colours_and_h6057_serializers(self):
+        colours = ((255, 0, 0), (0, 255, 0))
+        payload = only_colours_music_bytes(colours)
+        self.assertEqual(payload.hex(), "02ff000000ff00")
+        self.assertEqual(parse_only_colours_music_bytes(payload), colours)
+        payload = h6057_music_bytes(((255, 0, 0),))
+        self.assertEqual(payload.hex(), "01ff0000010000")
+        self.assertEqual(parse_h6057_music_bytes(payload),
+                         (((255, 0, 0),), 1, 0, 0))
+        with self.assertRaises(ValueError):
+            only_colours_music_bytes(())
+        self.assertEqual(len(default_music_colours()), 7)
+
+    def test_dangyang_conditional_trailing_fields(self):
+        self.assertEqual(
+            dangyang_music_bytes(((255, 0, 0),)).hex(), "01ff000000")
+        self.assertEqual(
+            dangyang_music_bytes(((255, 0, 0),), direction=4).hex(),
+            "01ff000004030800")
+        self.assertEqual(
+            parse_dangyang_music_bytes(bytes.fromhex("01ff000000")),
+            (((255, 0, 0),), 0, None, None))
+        self.assertEqual(
+            parse_dangyang_music_bytes(bytes.fromhex("01ff000004030800")),
+            (((255, 0, 0),), 4, (3, 8), 0))
+
+    def test_companion_packetizer_boundaries_golden(self):
+        cases = {
+            13: ["a30001024131000102030405060708090a0b0cdc",
+                 "a3ff00000000000000000000000000000000005c"],
+            14: ["a30001024131000102030405060708090a0b0cdc",
+                 "a3ff0d0000000000000000000000000000000051"],
+            30: ["a30001024131000102030405060708090a0b0cdc",
+                 "a3ff0d0e0f101112131415161718191a1b1c1d51"],
+            31: ["a30001034131000102030405060708090a0b0cdd",
+                 "a3010d0e0f101112131415161718191a1b1c1daf",
+                 "a3ff1e0000000000000000000000000000000042"],
+        }
+        for size, expected in cases.items():
+            frames = build_music_companion_frames(49, bytes(range(size)))
+            self.assertEqual([f.hex() for f in frames], expected)
+            recovered = reassemble_multi_v2(frames, bytes((65, 49)))
+            self.assertEqual(recovered[:size], bytes(range(size)))
+        # Single-comm-byte form is makeSendBytesV1.
+        frames = multi_v2_frames(b"\x01", bytes((65,)))
+        self.assertEqual(frames[0][:6], bytes((0xA3, 0, 1, 2, 65, 1)))
+
+    def test_music_class_registry_and_upload(self):
+        self.assertEqual(len(MUSIC_EFFECT_CLASSES), 19)
+        by_name = {c.class_name: c for c in MUSIC_EFFECT_CLASSES}
+        self.assertEqual(by_name["H6057MusicCaiHui"].music_code, 85)
+        self.assertEqual(by_name["ChuanSuoMusicH7037"].music_code, -114)
+        self.assertEqual(by_name["DangYangMusic4H610B"].family, "dangyang")
+        frames = build_new_music_upload_frames(
+            "H6057MusicCaiHui", ((255, 0, 0),), dream_effect=0)
+        self.assertEqual(
+            [f.hex() for f in frames],
+            ["a3000102415501ff00000100000000000000004b",
+             "a3ff00000000000000000000000000000000005c"])
+        self.assertEqual(
+            music_effect_bytes("CuiCanMusic4H705a", ((255, 0, 0),)).hex(),
+            "01ff0000")
+        with self.assertRaises(ValueError):
+            music_effect_bytes("RgbMusicCuiCan", ((255, 0, 0),))
+        self.assertEqual(NEW_MUSIC_DISPATCH[49], "RgbMusicCuiCan")
+        self.assertEqual(MUSIC_EFFECT_CODE_LISTS["h7033"],
+                         (89, 72, 90, 91, 92, 93, 52))
 
 
 class QueueRegistryTests(unittest.TestCase):
@@ -213,6 +414,12 @@ class QueueRegistryTests(unittest.TestCase):
             self.assertEqual(items[name].status, "blocked")
             self.assertTrue(items[name].single_artifact)
         self.assertEqual(len(OMITTED_UNMATCHED_49), 49)
+        music = items["device-resident music upload"]
+        self.assertNotIn("AbsNewMusicEffect.toBytes serializer +",
+                         music.single_artifact)
+        diy = items["richer DIY upload envelopes"]
+        self.assertNotIn("DiyProtocol.toBytes / graffiti",
+                         diy.single_artifact)
         for item in QUEUE_REGISTRY:
             self.assertIn(item.status, ("done", "blocked", "partial"))
             if item.status != "done":

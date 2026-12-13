@@ -265,6 +265,11 @@ async def async_get_config_entry_diagnostics(
         "supports_white_brightness": coordinator.profile.supports_white_brightness,
         "supports_segments": coordinator.profile.supports_segments,
         "segment_count": coordinator.profile.segment_count,
+        "segment_brightness_groups": [
+            list(group)
+            for group in coordinator.profile.segment_brightness_groups
+        ],
+        "boolean_controls": sorted(coordinator.profile.boolean_controls),
         "physical_ic_count": coordinator.profile.physical_ic_count,
         "physical_ic_count_source": coordinator.physical_ic_count_source,
         "configured_strings": coordinator.configured_strings,
