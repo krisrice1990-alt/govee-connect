@@ -10,16 +10,21 @@ H613E only.  Wiring is not qualification: profiles stay EXPERIMENTAL
 with an explicit speculative ``support_qualification`` and owner
 qualification remains the user's step.
 
-Only the ordinary envelope both hippo grammars and profiles evidence
-is ported: power, percent brightness, 0x15 masked static colour /
+Ported: power, percent brightness, 0x15 masked static colour /
 segment brightness, scene selector, DIY selector, status queries and
-status replies, and command acknowledgements.  Deliberately refused
-(no builder, packet gate rejects): A3 effect/DIY/music companion
-uploads and music selectors (hippo requires an upload before the
-selector and this tree has no codec for these families), native
-zone/source enables, gradual/limit/power-on settings, H705A
-configured-strings and refresh-IC installation writes, H607C
-DreamView, and any factory/reset/safety write.  Catalogue membership
+status replies, command acknowledgements, and the exact native
+setting writes the .ksy files name (gradual, power-on, zone/source
+enable, H705A configured-strings/refresh-IC).  Only settings with an
+evidenced AA readback domain are profile-wired as verified entities
+(gradual H1AB2/H705A/H607C; power-on H1AB2/H607C); the rest are pure
+builders the packet gate admits only where a profile explicitly
+declares them, with no readback claim.  Music palette bodies are
+pure builders/parsers only.  Deliberately refused by the packet
+gate: A3/A1/A4 effect/DIY/music companion upload transport and
+music selectors (activation/default-palette/revision semantics are
+not settled by the speculative bodies), H1AB2 limit (opcode shares
+the gradual flag body; semantics ambiguous), H607C DreamView, and
+any factory/reset/safety write.  Catalogue membership
 alone is not BLE/LAN proof; LAN declarations for H705A/H607C stay in
 the LAN dependency table and are not copied into these BLE profiles.
 """
@@ -49,27 +54,26 @@ SPECS: dict[str, GrammarSpec] = {
     "H1771": GrammarSpec(
         "H1771", 4, 2, False, False,
         frozenset({0x01, 0x04, 0x05, 0xA5}),
-        ("effect_upload", "music", "zone_enable", "power_on_behaviour",
-         "gradual", "bulk_settings", "static_brightness_all"),
+        ("effect_upload", "music_upload_transport", "music_selector",
+         "bulk_settings", "static_brightness_all"),
     ),
     "H1AB2": GrammarSpec(
         "H1AB2", 10, 2, True, False,
         frozenset({0x01, 0x04, 0x05, 0x06, 0x07, 0x20, 0x21, 0x40,
                    0x41, 0xA3, 0xA5}),
-        ("effect_upload", "music", "gradual", "limit",
-         "power_on_behaviour", "inline_diy"),
+        ("effect_upload", "music_upload_transport", "music_selector",
+         "limit", "inline_diy"),
     ),
     "H705A": GrammarSpec(
         "H705A", 27, 4, True, False,
         frozenset({0x01, 0x04, 0x05, 0x06, 0x07, 0x40, 0xA3, 0xA5}),
-        ("effect_upload", "music", "configured_strings", "refresh_ic",
-         "gradual"),
+        ("effect_upload", "music_upload_transport", "music_selector"),
     ),
     "H607C": GrammarSpec(
         "H607C", 13, 2, True, True,
         frozenset({0x01, 0x04, 0x05, 0x06, 0x07, 0x41, 0xA3, 0xA5}),
-        ("effect_upload", "music", "native_zone_enable", "gradual",
-         "power_on_behaviour", "dreamview"),
+        ("effect_upload", "music_upload_transport", "music_selector",
+         "dreamview"),
     ),
 }
 
@@ -84,6 +88,23 @@ DOMAIN_NAMES = {
 # candidate 0x0D static (hw 3.08.01/fw 1.00.09 reports 0x15).
 MODE_NAMES = {0x04: "scene", 0x0A: "diy", 0x0D: "static",
               0x13: "music", 0x15: "static"}
+
+# Exact native setting writes named by the speculative .ksy files.
+# Presence here is a layout, not profile authorization: the packet
+# gate additionally requires the profile to declare the setting
+# (boolean_controls / supports_power_on_behaviour /
+# speculative_setting_writes), so a sibling layout is never inherited.
+SETTING_WRITES: dict[str, frozenset[str]] = {
+    "H1771": frozenset({"gradual", "power_on_behaviour", "zone_enable"}),
+    "H1AB2": frozenset({"gradual", "power_on_behaviour"}),
+    "H705A": frozenset({"gradual", "configured_strings", "refresh_ic"}),
+    "H607C": frozenset({"gradual", "power_on_behaviour", "zone_enable"}),
+}
+ZONE_SOURCES: dict[str, dict[int, str]] = {
+    "H1771": {0: "source_0", 1: "source_1"},
+    "H607C": {0: "pole", 1: "base"},
+}
+POWER_ON_STATES = {"previous": 0, "on": 1, "off": 2}
 
 
 def _xor(frame: bytes) -> int:
@@ -194,6 +215,92 @@ def build_diy(grammar: str, code: int, companion: int = 0) -> bytes:
     return _frame(0x33, 0x05, body + bytes(17 - len(body)))
 
 
+def _bool_byte(value: bool, name: str) -> int:
+    if type(value) is not bool:
+        raise ValueError(f"{name} requires a boolean")
+    return int(value)
+
+
+def build_gradual(grammar: str, enabled: bool) -> bytes:
+    """``33 A3 <0|1>`` gradual/multi-effect flag, zero padded."""
+    spec_for(grammar)
+    if "gradual" not in SETTING_WRITES[grammar]:
+        raise ValueError(f"{grammar} has no gradual setting layout")
+    return _frame(0x33, 0xA3, bytes((_bool_byte(enabled, "gradual"),)) + bytes(16))
+
+
+def build_power_on_behaviour(grammar: str, value: str) -> bytes:
+    """``33 41 02 <0=previous|1=on|2=off>``, zero padded."""
+    spec_for(grammar)
+    if "power_on_behaviour" not in SETTING_WRITES[grammar]:
+        raise ValueError(f"{grammar} has no power-on setting layout")
+    if value not in POWER_ON_STATES:
+        raise ValueError("power-on behaviour must be previous, on or off")
+    return _frame(0x33, 0x41, bytes((0x02, POWER_ON_STATES[value])) + bytes(15))
+
+
+def build_zone_enable(grammar: str, source: int, enabled: bool) -> bytes:
+    """H1771 ``33 36 <source> <0|1>``; H607C ``33 30 <zone> <0|1>``."""
+    spec_for(grammar)
+    if "zone_enable" not in SETTING_WRITES[grammar]:
+        raise ValueError(f"{grammar} has no zone-enable setting layout")
+    if type(source) is not int or source not in ZONE_SOURCES[grammar]:
+        raise ValueError(f"{grammar} zone source must be one of {sorted(ZONE_SOURCES[grammar])}")
+    opcode = 0x36 if grammar == "H1771" else 0x30
+    return _frame(0x33, opcode, bytes((source, _bool_byte(enabled, "zone enable"))) + bytes(15))
+
+
+def build_configured_strings(grammar: str, count: int) -> bytes:
+    """H705A ``33 0F <count 1..9>`` installation write, zero padded."""
+    spec_for(grammar)
+    if "configured_strings" not in SETTING_WRITES[grammar]:
+        raise ValueError(f"{grammar} has no configured-strings layout")
+    if type(count) is not int or not 1 <= count <= 9:
+        raise ValueError("configured string count must be 1..9")
+    return _frame(0x33, 0x0F, bytes((count,)) + bytes(16))
+
+
+def build_refresh_ic(grammar: str) -> bytes:
+    """H705A ``33 42`` refresh-IC installation write, zero body."""
+    spec_for(grammar)
+    if "refresh_ic" not in SETTING_WRITES[grammar]:
+        raise ValueError(f"{grammar} has no refresh-IC layout")
+    return _frame(0x33, 0x42, bytes(17))
+
+
+def build_music_palette_body(grammar: str, mode: int, palette, tail: bytes = b"") -> bytes:
+    """Pure A3/41 music companion body: ``41 <mode> <count> <RGB...> <tail>``.
+
+    This is the counted-palette body the speculative music .ksy files
+    name; it is NOT an upload.  A3 fragmentation/ACK/activation and
+    default palette/tail semantics stay unwired (packet gate refuses
+    upload frames), so no caller may claim music is wired from this.
+    ``tail`` is preserved exactly as supplied; mode-specific tail
+    fields are not invented here.
+    """
+    spec_for(grammar)
+    colours = list(palette)
+    if not 1 <= len(colours) <= 8:
+        raise ValueError("music palette must carry 1..8 colours")
+    if not isinstance(tail, (bytes, bytearray)):
+        raise ValueError("music palette tail must be bytes")
+    return (bytes((0x41, _byte(mode, "music mode"), len(colours)))
+            + b"".join(_rgb(tuple(c)) for c in colours) + bytes(tail))
+
+
+def parse_music_palette_body(grammar: str, body: bytes) -> dict | None:
+    """Inverse of build_music_palette_body; tail returned opaque."""
+    spec_for(grammar)
+    if not isinstance(body, (bytes, bytearray)) or len(body) < 3 or body[0] != 0x41:
+        return None
+    count = body[2]
+    if not 1 <= count <= 8 or len(body) < 3 + 3 * count:
+        return None
+    palette = [tuple(body[3 + 3 * i:6 + 3 * i]) for i in range(count)]
+    return {"mode": body[1], "palette": palette,
+            "tail": bytes(body[3 + 3 * count:])}
+
+
 def build_status_query(grammar: str, domain: str, *, selector: int = 0,
                        segment_group: int | None = None) -> bytes:
     """AA <domain> + body + XOR. Only domains the SKU grammar names."""
@@ -238,13 +345,15 @@ class SpeculativeCommand:
     segment_percent: int | None = None
     music_mode: int | None = None
     music_sensitivity: int | None = None
+    setting_value: int | None = None
+    zone_source: int | None = None
     raw: bytes = b""
 
 
 _REFUSED_OPCODES = {
-    "H1771": {0x36: "zone_enable", 0x41: "power_on_behaviour", 0xA3: "gradual"},
-    "H1AB2": {0x0E: "limit", 0xA3: "gradual"},
-    "H705A": {0x0F: "configured_strings", 0x42: "refresh_ic", 0xA3: "gradual"},
+    "H1771": {},
+    "H1AB2": {0x0E: "limit"},
+    "H705A": {},
     "H607C": {},
 }
 
@@ -265,6 +374,31 @@ def parse_command(grammar: str, frame: bytes) -> SpeculativeCommand | None:
         if frame[2] > 100:
             return None
         return SpeculativeCommand(grammar, "brightness", percent=frame[2], raw=frame)
+    if opcode == 0xA3 and "gradual" in SETTING_WRITES[grammar]:
+        if frame[2] not in (0, 1) or any(frame[3:19]):
+            return None
+        return SpeculativeCommand(grammar, "gradual", setting_value=frame[2], raw=frame)
+    if opcode == 0x41 and "power_on_behaviour" in SETTING_WRITES[grammar]:
+        if frame[2] != 0x02 or frame[3] not in (0, 1, 2) or any(frame[4:19]):
+            return None
+        return SpeculativeCommand(grammar, "power_on_behaviour",
+                                  setting_value=frame[3], raw=frame)
+    if opcode in (0x30, 0x36) and "zone_enable" in SETTING_WRITES[grammar]:
+        expected = 0x36 if grammar == "H1771" else 0x30
+        if opcode != expected or frame[2] not in ZONE_SOURCES[grammar] \
+                or frame[3] not in (0, 1) or any(frame[4:19]):
+            return None
+        return SpeculativeCommand(grammar, "zone_enable", zone_source=frame[2],
+                                  setting_value=frame[3], raw=frame)
+    if opcode == 0x0F and "configured_strings" in SETTING_WRITES[grammar]:
+        if not 1 <= frame[2] <= 9 or any(frame[3:19]):
+            return None
+        return SpeculativeCommand(grammar, "configured_strings",
+                                  setting_value=frame[2], raw=frame)
+    if opcode == 0x42 and "refresh_ic" in SETTING_WRITES[grammar]:
+        if any(frame[2:19]):
+            return None
+        return SpeculativeCommand(grammar, "refresh_ic", raw=frame)
     if opcode != 0x05:
         return None
     sub = frame[2]

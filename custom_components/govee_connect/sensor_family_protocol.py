@@ -1579,11 +1579,15 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
              "as H5023",
              "as H5023, on an H5024"),
             ("H5026",
-             "discontinued smart motion sensor; catalogue/UI only in "
-             "7.6.21, no layout extracted",
-             "advertisement layout, gateway dependence and transport",
-             "raw advertisement capture idle/motion + pairing flow "
-             "evidence"),
+             "smart motion sensor/camera; catalogue/UI only in "
+             "7.6.21, no layout extracted; batch B b8061b6 public "
+             "text: FCC 2AQA6-H5026 Wi-Fi smart motion sensor "
+             "(2402-2480 MHz, Wi-Fi DTS report), sold as Wi-Fi "
+             "security-cam motion alarm with photo capture -- "
+             "transport is Wi-Fi camera, not an evidenced BLE/RF leaf",
+             "local motion/photo protocol, session/auth and serializer",
+             "LAN capture of the app receiving H5026 motion/photos "
+             "locally, or an exact APK caller trace"),
             ("B5023",
              "433 MHz door contact decoded by rtl_433 protocol 192 "
              "alongside H5054; no BLE/cloud path evidenced",

@@ -255,7 +255,11 @@ class H5089NightLightValueTests(unittest.IsolatedAsyncioTestCase):
         coordinator, _ = make("H5089")
         groups = ent_mod.appliance_control_entities(coordinator)
         names = [e._attr_name for e in groups["number"]]
-        self.assertEqual(names, ["Night Light Value"])
+        self.assertEqual(names, [
+            "Night Light Value", "Night Light Wake Hour",
+            "Night Light Wake Minute",
+            "Night Light Wake End Brightness",
+            "Night Light Sleep Start Brightness"])
         entity = _entity(groups, "number", "Night Light Value")
         # Raw signed-byte range of the Controller4NlSwitch payload
         # (Byte.parseByte); the APK extract labels no unit or UI range.

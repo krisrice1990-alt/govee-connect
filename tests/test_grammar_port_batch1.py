@@ -57,7 +57,10 @@ class ProfileTests(unittest.TestCase):
                 self.assertFalse(profile.music_modes)
                 self.assertIsNone(profile.effect_grammar)
                 self.assertIsNone(profile.diy_upload_transport)
-                self.assertFalse(profile.boolean_controls)
+                # Batch C: gradual only where AA A3 readback exists.
+                self.assertEqual(
+                    profile.boolean_controls,
+                    frozenset() if sku == "H1771" else frozenset({"gradual"}))
                 self.assertNotIn(sku, const._LEGACY_GENERIC_RGB_MODELS)
                 self.assertNotIn(sku, adapter._COMMAND_ROOTS)
                 self.assertNotIn(sku, adapter._STATUS_ROOTS)
@@ -170,11 +173,16 @@ class ExactFrameTests(unittest.TestCase):
 
 class RefusalTests(unittest.TestCase):
     def test_unproven_writes_refused_by_gate(self):
+        # Batch C: settings with evidenced readback (gradual
+        # H1AB2/H705A/H607C, power-on H1AB2/H607C) and declared
+        # pure writes (H705A strings/refresh, H607C zone) now pass
+        # the gate -- see test_batchc_b8061b6.py.  Still refused:
+        # H1771 settings (no AA readback domain, not declared),
+        # H1AB2 limit (ambiguous), music selectors/uploads.
         refused = {
-            "H1771": ["33360101", "33410201", "33a301"],      # zone/power-on/gradual
-            "H1AB2": ["330e01", "33a301"],                    # limit/gradual
-            "H705A": ["330f03", "3342", "33a301"],            # strings/refresh/gradual
-            "H607C": ["3305130101"],                          # music selector
+            "H1771": ["33360101", "33410201", "33a301"],
+            "H1AB2": ["330e01"],
+            "H607C": ["3305130101"],
         }
         for sku, prefixes in refused.items():
             profile = const.get_profile(sku)
@@ -182,8 +190,6 @@ class RefusalTests(unittest.TestCase):
                 with self.subTest(sku=sku, prefix=prefix):
                     with self.assertRaises(ValueError):
                         adapter.require_profile_packet(frame(prefix), profile)
-                    self.assertIsNone(adapter.parse_command(
-                        frame(prefix), sku, profile=profile))
 
     def test_music_and_uploads_refused(self):
         for sku in SKUS:

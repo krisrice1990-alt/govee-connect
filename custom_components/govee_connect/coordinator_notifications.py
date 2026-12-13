@@ -565,7 +565,15 @@ class _NotificationMixin(_CoordinatorBase):
                 for field, value in values.items():
                     setattr(self, field, value)
                 observed = tuple(values)
-            if getattr(generated.domain, "name", None) == "power_on_behaviour":
+            if getattr(generated, "domain", None) == "power_on_behaviour" \
+                    and hasattr(generated, "flag"):
+                # Speculative grammar reply: AA 41 <0|1|2> flag byte.
+                value = {0: "previous", 1: "on", 2: "off"}.get(generated.flag)
+                if value is None:
+                    raise ValueError("Power-on behaviour is unavailable or unknown")
+                self.power_on_behaviour = value
+                observed = ("power_on_behaviour",)
+            elif getattr(generated.domain, "name", None) == "power_on_behaviour":
                 value = getattr(generated.body.state, "name", None)
                 if not generated.body.availability or value is None:
                     raise ValueError("Power-on behaviour is unavailable or unknown")

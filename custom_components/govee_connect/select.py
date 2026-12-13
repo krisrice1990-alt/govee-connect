@@ -52,15 +52,17 @@ async def async_setup_entry(
         return
     from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
     if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
+        # Batch B (b8061b6 B4): merged formerly-dead second branch.
+        # H5129 keeps its preserved unique id (strict-session backed);
+        # no other passive model has a settings select (the strict
+        # factory returns [] for them, kept as the single source).
         if entry.runtime_data.model == "H5129":
             async_add_entities(
                 [GoveeH5129DistanceLevelSelect(entry.runtime_data)]
             )
-        return
-    from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
-    if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
-        from .sensor_settings_entities import sensor_setting_select_entities
-        async_add_entities(sensor_setting_select_entities(entry.runtime_data))
+        else:
+            from .sensor_settings_entities import sensor_setting_select_entities
+            async_add_entities(sensor_setting_select_entities(entry.runtime_data))
         return
     from .appliance_coordinator import GoveeApplianceCoordinator
     if isinstance(entry.runtime_data, GoveeApplianceCoordinator):
@@ -262,6 +264,13 @@ class GoveeH5129DistanceLevelSelect(SelectEntity):
             "_motion_distance_level"
         )
         self._attr_device_info = coordinator.device_info
+
+    @property
+    def extra_state_attributes(self):
+        return {"experimental": True, "hardware_proven": False,
+                "evidence": "APK-traced frame grammar; state from "
+                            "device readback only; motion "
+                            "advertisement layout not claimed"}
 
     @property
     def current_option(self) -> str | None:

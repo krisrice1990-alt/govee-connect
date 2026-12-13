@@ -497,16 +497,25 @@ _SPECULATIVE_QUERY_DOMAINS = {
 def _require_speculative_packet(frame: bytes, profile: ModelProfile) -> None:
     """Gate one speculative-grammar packet against profile operations.
 
-    AA queries only for readable domains the SKU grammar names; 0x33
+    AA queries only for readable domains the SKU grammar names (plus
+    gradual/power-on setting readbacks the profile declares); 0x33
     commands only for authorized operations, with mask/Kelvin/scene
-    bounds.  A3/A1/A4 uploads, music selectors and refused native or
-    installation writes never pass.
+    bounds.  A3/A1/A4 uploads and music selectors never pass.
+    Native setting writes pass only where the profile declares them
+    (boolean_controls / supports_power_on_behaviour /
+    speculative_setting_writes).
     """
     grammar = profile.command_grammar or ""
     if len(frame) != 20 or xor_checksum(frame[:-1]) != frame[-1]:
         raise ValueError(f"Invalid {grammar} packet length or checksum")
     if frame[0] == 0xAA:
         name = speculative_grammar_protocol.DOMAIN_NAMES.get(frame[1])
+        if name == "multi_effect" and "gradual" in profile.boolean_controls:
+            speculative_grammar_protocol.build_status_query(grammar, name)
+            return
+        if name == "power_on_behaviour" and profile.supports_power_on_behaviour:
+            speculative_grammar_protocol.build_status_query(grammar, name)
+            return
         domain = _SPECULATIVE_QUERY_DOMAINS.get(name or "")
         if domain is not None and profile.can_read(domain):
             # Validate the query body shape through the builder rules.
@@ -519,6 +528,18 @@ def _require_speculative_packet(frame: bytes, profile: ModelProfile) -> None:
     command = speculative_grammar_protocol.parse_command(grammar, frame)
     if command is None or command.opcode.startswith("refused:") or command.mode == "music":
         raise ValueError(f"{profile.name} does not support this operation")
+    if command.opcode == "gradual":
+        if "gradual" in profile.boolean_controls:
+            return
+        raise ValueError(f"{profile.name} does not support gradual")
+    if command.opcode == "power_on_behaviour":
+        if profile.supports_power_on_behaviour:
+            return
+        raise ValueError(f"{profile.name} does not support power-on behaviour")
+    if command.opcode in {"zone_enable", "configured_strings", "refresh_ic"}:
+        if command.opcode in profile.speculative_setting_writes:
+            return
+        raise ValueError(f"{profile.name} does not support {command.opcode}")
     operation = command.opcode if command.opcode in {"power", "brightness"} else command.mode
     if profile.command_operations is not None and operation not in profile.command_operations:
         raise ValueError(f"{profile.name} does not support {operation}")
@@ -1020,6 +1041,11 @@ def build_boolean_control(
         )
         root.body.unknown_tail = bytes(16)
         return _serialize_xor(root)
+    if profile.command_grammar in _SPECULATIVE:
+        if control != "gradual" or control not in profile.boolean_controls:
+            raise ValueError(f"{model} does not support boolean control {control}")
+        return speculative_grammar_protocol.build_gradual(
+            profile.command_grammar, enabled)
     if control not in profile.boolean_controls or profile.command_grammar not in {
         "H6072",
         "H6072-legacy",
@@ -1079,6 +1105,11 @@ def build_boolean_control_query(control: str, model: str, *, profile: ModelProfi
         if control not in profile.boolean_controls:
             raise ValueError("Bar control is outside profile capabilities")
         return _build_status_query("bar_enable", profile.command_grammar)
+    if profile.command_grammar in _SPECULATIVE:
+        if control != "gradual" or control not in profile.boolean_controls:
+            raise ValueError(f"{model} does not support boolean control {control}")
+        return speculative_grammar_protocol.build_status_query(
+            profile.command_grammar, "multi_effect")
     if control not in profile.boolean_controls or profile.command_grammar not in {
         "H6072",
         "H6072-legacy",
@@ -1134,6 +1165,11 @@ def build_bulk_status_query(profile: ModelProfile, *, domains: tuple[str, ...] |
 
 
 def build_power_on_behaviour(value: str, profile: ModelProfile) -> bytes:
+    if profile.command_grammar in _SPECULATIVE:
+        if not profile.supports_power_on_behaviour:
+            raise ValueError("Unsupported power-on behaviour")
+        return speculative_grammar_protocol.build_power_on_behaviour(
+            profile.command_grammar, value)
     if (
         profile.setting_grammar not in {"H60A6", "H6097"}
         or not profile.supports_power_on_behaviour
@@ -1154,6 +1190,9 @@ def build_power_on_behaviour(value: str, profile: ModelProfile) -> bytes:
 def build_power_on_behaviour_query(profile: ModelProfile) -> bytes:
     if not profile.supports_power_on_behaviour:
         raise ValueError("Unsupported power-on behaviour")
+    if profile.command_grammar in _SPECULATIVE:
+        return speculative_grammar_protocol.build_status_query(
+            profile.command_grammar, "power_on_behaviour")
     if profile.setting_grammar == "H60A6":
         return build_bulk_status_query(profile, domains=("power_on_behaviour",))
     if profile.setting_grammar != "H6097":
@@ -1242,6 +1281,11 @@ def parse_boolean_control(generated: Any, model: str, *, profile: ModelProfile |
     control = boolean_control_name(domain)
     if control is None or control not in profile.boolean_controls:
         return {}
+    if profile.status_grammar in _SPECULATIVE:
+        flag = generated.flag
+        if flag not in (0, 1):
+            raise ValueError("boolean register reply must be 0 or 1")
+        return {control: bool(flag)}
     flag = generated.values["flag"] if profile.status_grammar == "H6179" else generated.body.flag
     if flag not in (0, 1):
         raise ValueError("boolean register reply must be 0 or 1")

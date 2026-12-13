@@ -535,6 +535,24 @@ _NUMBER_SPECS: dict[str, tuple[str, float, float, float, str | None]] = {
     # The APK extract labels no unit or UI range for this value, so the
     # number offers the wire range and no unit rather than inventing one.
     "night_light_value": ("Night Light Value", -128, 127, 1, None),
+    # H5089 named wake/sleep schedule fields (traced APK layouts).
+    # Brightness fields are raw bytes -- no unit/range label is
+    # evidenced, so none is invented.  Unknown fields (extra/
+    # repeat/wake_time/close_time/cur_time/RGB/kelvin) get no
+    # entity and round-trip unchanged through read-merge-write.
+    "night_light_wake_hour": ("Night Light Wake Hour", 0, 23, 1, None),
+    "night_light_wake_minute": ("Night Light Wake Minute", 0, 59, 1, None),
+    "night_light_wake_end_brightness": (
+        "Night Light Wake End Brightness", 0, 255, 1, None),
+    "night_light_sleep_start_brightness": (
+        "Night Light Sleep Start Brightness", 0, 255, 1, None),
+}
+
+_H5089_SCHEDULE_NUMBER_FIELDS = {
+    "night_light_wake_hour": (True, "wake_hour"),
+    "night_light_wake_minute": (True, "wake_minute"),
+    "night_light_wake_end_brightness": (True, "end_brightness"),
+    "night_light_sleep_start_brightness": (False, "start_brightness"),
 }
 
 
@@ -556,6 +574,8 @@ class GoveeApplianceNumber(
         if key in ("constant_temperature", "kettle_temperature") or \
                 key.startswith("kettle_diy_"):
             self._attr_device_class = NumberDeviceClass.TEMPERATURE
+        if key in _H5089_SCHEDULE_NUMBER_FIELDS:
+            self._attr_entity_category = EntityCategory.CONFIG
         # Constant-temperature target and its on/off switch share a
         # key name but not a meaning; keep their projection
         # instances apart (the switch keeps "constant_temperature").
@@ -636,6 +656,8 @@ class GoveeApplianceNumber(
             "timer_minute",
             "delay_minutes",
             "keep_warm_minutes",
+            "night_light_wake_hour",
+            "night_light_wake_minute",
         }:
             return CommandKind.TIMER
         if self._key in {"constant_temperature", "kettle_temperature"}:
@@ -705,6 +727,12 @@ class GoveeApplianceNumber(
             # night-light read/notify reply arrives.
             night_light = (coord.data or {}).get("plug_night_light")
             return night_light.value if night_light is not None else None
+        if self._key in _H5089_SCHEDULE_NUMBER_FIELDS:
+            wake, field = _H5089_SCHEDULE_NUMBER_FIELDS[self._key]
+            schedule = getattr(
+                coord, "plug_night_light_wake" if wake
+                else "plug_night_light_sleep", None)
+            return schedule.get(field) if schedule else None
         return None
 
     @property
@@ -756,7 +784,8 @@ class GoveeApplianceNumber(
                 translation_key="invalid_control_request")
         kind = (
             CommandKind.TIMER
-            if self._key in {"timer_hour", "timer_minute", "delay_minutes", "keep_warm_minutes"}
+            if self._key in {"timer_hour", "timer_minute", "delay_minutes", "keep_warm_minutes",
+                             "night_light_wake_hour", "night_light_wake_minute"}
             else CommandKind.HEATING
             if self._key in {"constant_temperature", "kettle_temperature"}
             else CommandKind.ABSOLUTE
@@ -850,6 +879,10 @@ class GoveeApplianceNumber(
             await coord.async_set_kettle_diy_slot(slot, temp_c=int(value))
         elif self._key == "night_light_value":
             await coord.async_set_plug_night_light_value(int(value))
+        elif self._key in _H5089_SCHEDULE_NUMBER_FIELDS:
+            wake, field = _H5089_SCHEDULE_NUMBER_FIELDS[self._key]
+            await coord.async_set_plug_night_light_schedule_field(
+                wake=wake, field=field, value=int(value))
 
 
 # --------------------------------------------------------------------------
@@ -1257,6 +1290,7 @@ def appliance_number_entities(
         # night-light value setter + readback are evidenced in
         # plug_protocol (33 1B 01 02 <value>, reply body [1, on, value]).
         keys.append("night_light_value")
+        keys.extend(_H5089_SCHEDULE_NUMBER_FIELDS)
     return [GoveeApplianceNumber(coordinator, key) for key in keys]
 
 

@@ -119,6 +119,11 @@ __all__ = [
     "H60B0_MUSIC_EFFECTS",
     "build_h60b0_music_effect_frame",
     "parse_h60b0_music_effect_frame",
+    "parse_h60b0_music_sensitivity_frame",
+    "build_h60b0_power_on_frame",
+    "parse_h60b0_source_info",
+    "build_h60b0_music_palette_body",
+    "parse_h60b0_music_palette_body",
     "H60B0_SUB_SWITCH_TOP",
     "H60B0_SUB_SWITCH_SIDE",
     "H60B0_SUB_SWITCH_BOTTOM",
@@ -689,8 +694,19 @@ H60B0_MUSIC_EFFECTS: dict[str, int] = {
 }
 
 
-def build_h60b0_music_effect_frame(effect: str) -> bytes:
-    """``33 05 13 <code> 63`` onboard music/ripple effect select."""
+#: Default music sensitivity byte: the previously shipped fixed
+#: 0x63 (99).  The speculative H60B0 .ksy names this byte
+#: sensitivity; 0..99 is the range other Govee music selectors in
+#: this tree use, and the default preserves the exact old frame.
+H60B0_MUSIC_SENSITIVITY_DEFAULT = 99
+
+
+def build_h60b0_music_effect_frame(effect: str, sensitivity: int = 99) -> bytes:
+    """``33 05 13 <code> <sensitivity>`` onboard music select.
+
+    Sensitivity defaults to 99 (0x63), byte-identical to the
+    previously shipped frame.
+    """
     try:
         code = H60B0_MUSIC_EFFECTS[effect]
     except KeyError:
@@ -698,22 +714,93 @@ def build_h60b0_music_effect_frame(effect: str) -> bytes:
             f"unknown H60B0 music effect {effect!r}; evidenced "
             f"presets: {sorted(H60B0_MUSIC_EFFECTS)} (Custom "
             "palette upload is not hardware-replayed)") from None
-    return build_frame(0x33, 0x05, bytes((0x13, code, 0x63)))
+    if type(sensitivity) is not int or not 0 <= sensitivity <= 99:
+        raise ValueError("H60B0 music sensitivity must be 0..99")
+    return build_frame(0x33, 0x05, bytes((0x13, code, sensitivity)))
 
 
 def parse_h60b0_music_effect_frame(frame: bytes) -> str | None:
     """Effect slug from an exact music-effect frame, else None."""
+    parsed = parse_h60b0_music_sensitivity_frame(frame)
+    return parsed[0] if parsed is not None else None
+
+
+def parse_h60b0_music_sensitivity_frame(frame: bytes) -> tuple[str, int] | None:
+    """(effect slug, sensitivity) from an exact music frame."""
     frame = bytes(frame)
     if len(frame) != 20 or xor_checksum(frame) != frame[19]:
         return None
-    if frame[:3] != bytes((0x33, 0x05, 0x13)) or frame[4] != 0x63:
+    if frame[:3] != bytes((0x33, 0x05, 0x13)) or frame[4] > 99:
         return None
     if any(frame[5:19]):
         return None
     for name, code in H60B0_MUSIC_EFFECTS.items():
         if frame[3] == code:
-            return name
+            return name, frame[4]
     return None
+
+
+def build_h60b0_power_on_frame(value: str) -> bytes:
+    """Pure ``33 41 02 <0=previous|1=on|2=off>`` (speculative .ksy).
+
+    No profile status/read domain is declared for H60B0, so this
+    is not wired as a verified entity; it exists so the exact
+    layout is pinned and testable without inventing readback.
+    """
+    states = {"previous": 0, "on": 1, "off": 2}
+    if value not in states:
+        raise ValueError("power-on behaviour must be previous, on or off")
+    return build_frame(0x33, 0x41, bytes((0x02, states[value])))
+
+
+def parse_h60b0_source_info(body: bytes) -> dict | None:
+    """Pure H60B0 source-info flag parse (speculative .ksy).
+
+    High-nibble flags: master 0x80, top 0x40, side 0x20, bottom
+    0x10.  Remaining bytes are returned opaque; no status grammar
+    is wired from this alone.
+    """
+    if not isinstance(body, (bytes, bytearray)) or not body:
+        return None
+    flags = body[0]
+    return {
+        "master": bool(flags & 0x80), "top": bool(flags & 0x40),
+        "side": bool(flags & 0x20), "bottom": bool(flags & 0x10),
+        "opaque": bytes(body[1:]),
+    }
+
+
+def build_h60b0_music_palette_body(mode: int, palette, tail: bytes = b"") -> bytes:
+    """Pure A3/41 counted-palette body ``41 <mode> <n> <RGB...> <tail>``.
+
+    Not an upload: A3 transport/activation for Custom remains
+    unwired and the packet gate refuses upload frames.
+    """
+    colours = list(palette)
+    if type(mode) is not int or not 0 <= mode <= 255:
+        raise ValueError("music mode must be a byte")
+    if not 1 <= len(colours) <= 8:
+        raise ValueError("music palette must carry 1..8 colours")
+    if not isinstance(tail, (bytes, bytearray)):
+        raise ValueError("music palette tail must be bytes")
+    out = bytearray((0x41, mode, len(colours)))
+    for colour in colours:
+        if len(colour) != 3 or any(
+                type(c) is not int or not 0 <= c <= 255 for c in colour):
+            raise ValueError("palette colours must be RGB byte triples")
+        out.extend(colour)
+    return bytes(out) + bytes(tail)
+
+
+def parse_h60b0_music_palette_body(body: bytes) -> dict | None:
+    if not isinstance(body, (bytes, bytearray)) or len(body) < 3 or body[0] != 0x41:
+        return None
+    count = body[2]
+    if not 1 <= count <= 8 or len(body) < 3 + 3 * count:
+        return None
+    return {"mode": body[1],
+            "palette": [tuple(body[3 + 3 * i:6 + 3 * i]) for i in range(count)],
+            "tail": bytes(body[3 + 3 * count:])}
 
 
 def parse_h60b0_ct_frame(frame: bytes) -> int | None:
@@ -736,7 +823,7 @@ def is_h60b0_native_frame(frame: bytes) -> bool:
 
     Used by the light packet validator as the model-gated
     allowance for frames the generated H600A grammar cannot parse:
-    music effect ``33 05 13 <code> 63``, ripple
+    music effect ``33 05 13 <code> <sensitivity 0..99>``, ripple
     ``33 05 2c 01 03 <speed>``, CT (see
     :func:`parse_h60b0_ct_frame`) and sub-light power
     ``33 30 <1|2|3> <0|1>`` (top/side/bottom; not music -- see

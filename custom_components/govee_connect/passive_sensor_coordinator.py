@@ -302,103 +302,41 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
         return reading
 
     # -- H5129 motion settings (APK grammar cmds 0x01/0x03) -------------
-    async def _h5129_exchange(self, frames: list[bytes]) -> dict[int, bytes]:
-        """One-shot GATT session: send frames, collect cmd replies.
+    # Batch B (b8061b6 review B4): the older one-shot exchange matched
+    # replies by command byte only (no 20-byte/AA/XOR validation, no
+    # settings-policy boundary, write-then-read in separate sessions
+    # with no read-first parse).  It is removed; the public helpers
+    # below route through the one strict settings session
+    # (_settings_session/_set_setting: policy check, shared-characteristic
+    # refusal pre-send, AA/cmd/XOR reply validation, read-first +
+    # readback, state only from readback).  motion_settings is kept in
+    # sync from settings_state so the preserved entity unique ids in
+    # switch.py/select.py keep working.  This is motion *settings*
+    # only; no motion advertisement layout is claimed (see
+    # sensor_family_protocol ("H5129", "motion") boundary).
 
-        Replies are matched by command byte (0x01 distance, 0x03
-        light-sensor); valid bytes are frame[2:19] per the APK
-        envelope.  Raises on connect/timeout -- callers surface the
-        failure, state is never updated optimistically.
-        """
-        if self.model != "H5129":
-            raise ValueError(f"motion settings are H5129-only, not {self.model}")
-        replies: dict[int, bytes] = {}
-        waiters: dict[int, asyncio.Future] = {}
-
-        def _notify(_sender, data: bytearray) -> None:
-            frame = bytes(data)
-            if len(frame) < 3:
-                return
-            waiter = waiters.get(frame[1])
-            if waiter is not None and not waiter.done():
-                waiter.set_result(frame[2:19])
-
-        from .ble_connection import async_establish_ble_connection
-
-        client = await async_establish_ble_connection(
-            self.hass, self.address, model=self.model
-        )
-        try:
-            if client.services.get_characteristic(WRITE_UUID) is None:
-                raise ConnectionError(
-                    "Govee H5129 has no APK control characteristic"
-                )
-            if client.services.get_characteristic(READ_UUID) is not None:
-                await client.start_notify(READ_UUID, _notify)
-            for frame in frames:
-                # Only read frames (pro 0xAA) await a reply; whether
-                # a 0x33 write is acknowledged is not in evidence, so
-                # writes are confirmed by the readback that follows.
-                waiter = None
-                if frame[0] == 0xAA:
-                    waiter = asyncio.get_running_loop().create_future()
-                    waiters[frame[1]] = waiter
-                await client.write_gatt_char(WRITE_UUID, frame, response=False)
-                if waiter is not None:
-                    replies[frame[1]] = await asyncio.wait_for(
-                        waiter, timeout=10
-                    )
-            return replies
-        finally:
-            try:
-                await client.disconnect()
-            except Exception:  # noqa: BLE001 - best-effort cleanup
-                pass
-
-    def _apply_h5129_replies(self, replies: dict[int, bytes]) -> H5129MotionSettings:
-        light = self.motion_settings.light_sensor_on
-        level = self.motion_settings.distance_level
-        if 0x03 in replies:
-            light = parse_h5129_light_sensor_switch(replies[0x03])
-        if 0x01 in replies:
-            level = parse_h5129_distance_level(replies[0x01]).level
-        self.motion_settings = H5129MotionSettings(light, level)
-        self.async_update_listeners()
+    def _sync_h5129_motion_settings(self) -> H5129MotionSettings:
+        if self.model == "H5129":
+            self.motion_settings = H5129MotionSettings(
+                light_sensor_on=self.settings_state.get(
+                    "light_sensor_switch",
+                    self.motion_settings.light_sensor_on),
+                distance_level=self.settings_state.get(
+                    "distance_level",
+                    self.motion_settings.distance_level),
+            )
         return self.motion_settings
 
     async def async_read_h5129_motion_settings(self) -> H5129MotionSettings:
-        """Read both motion settings back from the device (no guess)."""
-        async with self._settings_lock:
-            replies = await self._h5129_exchange([
-                build_h5129_distance_level_read(),
-                build_h5129_light_sensor_switch_read(),
-            ])
-            return self._apply_h5129_replies(replies)
+        """Read both motion settings back via the strict session."""
+        self._require_settings_model("H5129")
+        await self.async_refresh_sensor_settings()
+        return self._sync_h5129_motion_settings()
 
     async def async_set_h5129_light_sensor(self, on: bool) -> H5129MotionSettings:
-        """Write the light-sensor switch, then read it back."""
-        async with self._settings_lock:
-            await self._h5129_exchange(
-                [build_h5129_light_sensor_switch_write(on)]
-            )
-            replies = await self._h5129_exchange(
-                [build_h5129_light_sensor_switch_read()]
-            )
-            return self._apply_h5129_replies(replies)
-
-    async def async_set_h5129_distance_level(
-        self, level: int
-    ) -> H5129MotionSettings:
-        """Write the distance/sensitivity level (0/1/2), read back."""
-        async with self._settings_lock:
-            await self._h5129_exchange(
-                [build_h5129_distance_level_write(level)]
-            )
-            replies = await self._h5129_exchange(
-                [build_h5129_distance_level_read()]
-            )
-            return self._apply_h5129_replies(replies)
-
+        """Write the light-sensor switch via the strict setter."""
+        await self.async_set_h5129_light_sensor_switch(on)
+        return self._sync_h5129_motion_settings()
 
     # -- experimental H5127/H5129 GATT settings -------------------------
     SETTINGS_MODELS = frozenset({"H5127", "H5129"})
@@ -502,6 +440,7 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
                 actual = parse(
                     await self._settings_exchange(client, read_frame))
             self.settings_state[key] = actual
+            self._sync_h5129_motion_settings()
             self._publish_settings()
             if actual != requested:
                 raise ValueError(
@@ -546,6 +485,7 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
                         await self._settings_exchange(
                             client, build_h5129_distance_level_read()))
                     self.settings_state["distance_level"] = reply.level
+            self._sync_h5129_motion_settings()
             self._publish_settings()
             return dict(self.settings_state)
 

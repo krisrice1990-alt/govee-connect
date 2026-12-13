@@ -473,15 +473,17 @@ async def async_setup_entry(
         return
     from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
     if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
-        # H5129 motion-settings light-sensor switch (APK cmd 0x03);
-        # other passive models have no GATT settings entities.
+        # Batch B (b8061b6 B4): this was two branches, the second
+        # unreachable, so the strict H5127 settings switch was never
+        # added and H5129 used the weaker legacy exchange.  Now one
+        # branch: H5129 keeps its preserved unique id (backed by the
+        # strict settings session), H5127 gets the strict settings
+        # switch, other passive models have no GATT settings switch.
         if entry.runtime_data.model == "H5129":
             async_add_entities([GoveeH5129LightSensorSwitch(entry.runtime_data)])
-        return
-    from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
-    if isinstance(entry.runtime_data, GoveePassiveSensorCoordinator):
-        from .sensor_settings_entities import sensor_setting_switch_entities
-        async_add_entities(sensor_setting_switch_entities(entry.runtime_data))
+        else:
+            from .sensor_settings_entities import sensor_setting_switch_entities
+            async_add_entities(sensor_setting_switch_entities(entry.runtime_data))
         return
     if isinstance(entry.runtime_data, GoveeApplianceCoordinator):
         coordinator = entry.runtime_data
@@ -1092,6 +1094,13 @@ class GoveeH5129LightSensorSwitch(SwitchEntity):
             "_motion_light_sensor"
         )
         self._attr_device_info = coordinator.device_info
+
+    @property
+    def extra_state_attributes(self):
+        return {"experimental": True, "hardware_proven": False,
+                "evidence": "APK-traced frame grammar; state from "
+                            "device readback only; motion "
+                            "advertisement layout not claimed"}
 
     @property
     def is_on(self) -> bool | None:

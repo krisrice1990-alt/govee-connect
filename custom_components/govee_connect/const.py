@@ -233,11 +233,14 @@ WORKERD_OMITTED_LEADS: dict[str, str] = {
     "BK-firmware row grouped with H6076/H8076, admitted by default at "
     "pact (2,1) only. Missing: devices.yaml row (support tier, "
     "grammar). No alias to H6076 registered.",
-    "H1162": "Brady-Woods govee-ble-local 1.8.0 PyPI docs: rows exist "
-    "for 'the H1162 family' (held link not followed; read on every "
-    "poll). H1162 is a Music Sync Box accessory per Govee's product "
-    "page (Bluetooth group control of up to 7 other lights, 22 music "
-    "modes) -- no light grammar to wire.",
+    "H1162": "Music Sync Box II controller accessory, NOT a light: "
+    "manual/product text evidences Bluetooth group control of up "
+    "to 7 other Govee lights, 22 music modes, one button (short "
+    "press standby/on, 3s long press power-off, five short presses "
+    "reset) and app Bluetooth pairing; Brady-Woods docs mention "
+    "an H1162 family held-link row. Controller functions remain "
+    "unimplemented -- see blocked_routes H1162 record for the "
+    "exact missing capture/caller artifact. No light profile.",
 }
 
 # ── Worker C (2026-12-13): resolved routes for blocked SKUs ─────────────
@@ -435,9 +438,13 @@ SPECULATIVE_GRAMMAR_PORT_SKUS: frozenset[str] = frozenset(
 SPECULATIVE_GRAMMAR_PORT_QUALIFICATION = (
     "experimental: speculative teh-hippo .ksy grammar port "
     "(not exact-SKU APK proof, not hardware-verified); ordinary "
-    "power/brightness/static/scene-selector/DIY-selector/status "
-    "only; effect/music companion uploads, native settings and "
-    "installation writes are not wired"
+    "power/brightness/static/scene-selector/DIY-selector/status, "
+    "plus gradual/power-on verified settings only where the SKU "
+    "grammar names an AA readback domain (gradual H1AB2/H705A/"
+    "H607C, power-on H1AB2/H607C); zone/configured/refresh are "
+    "pure gate-admitted writes with no readback claim; effect/"
+    "music companion upload transport and music selectors are "
+    "not wired"
 )
 # Only scene_type-0 selector scenes in each shipped catalogue can be
 # activated without the unwired A3 companion upload; param scenes
@@ -651,6 +658,11 @@ class ModelProfile:
     effect_retry_after_upload: bool = True
     packet_write_delay: float = 0.0
     boolean_controls: frozenset[str] = frozenset()
+    # Pure speculative setting writes with an exact layout but no
+    # evidenced AA readback (zone/configured/refresh): the packet
+    # gate admits only these names, and no verified entity is
+    # created from them.
+    speculative_setting_writes: frozenset[str] = frozenset()
     restarting_boolean_controls: frozenset[str] = frozenset()
     supports_power_on_behaviour: bool = False
     default_effect_families_override: frozenset[str] | None = None
@@ -690,6 +702,10 @@ class ModelProfile:
             raise ValueError("configured strings require positive product counts and command/status grammars")
         if self.boolean_controls and (self.command_grammar is None or self.status_grammar is None):
             raise ValueError("boolean settings require command and status grammars")
+        if not self.speculative_setting_writes <= {
+            "zone_enable", "configured_strings", "refresh_ic",
+        }:
+            raise ValueError("unknown speculative setting write")
         if self.advanced_diy_selector is not None and (
             type(self.advanced_diy_selector) is not int or not 0 <= self.advanced_diy_selector <= 65535
         ):
@@ -3757,6 +3773,8 @@ MODEL_PROFILES["H1AB2"] = ModelProfile(
     supports_scenes=True,
     scene_catalogue_sku="H1AB2",
     scene_codes=SPECULATIVE_SELECTOR_SCENE_CODES["H1AB2"],
+    boolean_controls=frozenset({"gradual"}),
+    supports_power_on_behaviour=True,
     support_qualification=SPECULATIVE_GRAMMAR_PORT_QUALIFICATION,
     effect_readback="diy_code_only",
     connection_idle_timeout=3.0,
@@ -3807,6 +3825,8 @@ MODEL_PROFILES["H705A"] = ModelProfile(
     supports_scenes=True,
     scene_catalogue_sku="H705A",
     scene_codes=SPECULATIVE_SELECTOR_SCENE_CODES["H705A"],
+    boolean_controls=frozenset({"gradual"}),
+    speculative_setting_writes=frozenset({"configured_strings", "refresh_ic"}),
     support_qualification=SPECULATIVE_GRAMMAR_PORT_QUALIFICATION,
     effect_readback="diy_code_only",
     connection_idle_timeout=3.0,
@@ -3850,6 +3870,9 @@ MODEL_PROFILES["H607C"] = ModelProfile(
     supports_scenes=True,
     scene_catalogue_sku="H607C",
     scene_codes=SPECULATIVE_SELECTOR_SCENE_CODES["H607C"],
+    boolean_controls=frozenset({"gradual"}),
+    supports_power_on_behaviour=True,
+    speculative_setting_writes=frozenset({"zone_enable"}),
     support_qualification=SPECULATIVE_GRAMMAR_PORT_QUALIFICATION,
     effect_readback="diy_code_only",
     connection_idle_timeout=3.0,

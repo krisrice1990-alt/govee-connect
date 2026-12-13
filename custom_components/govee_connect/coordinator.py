@@ -310,6 +310,7 @@ class GoveeBLECoordinator(
         # entity still reads it as a fallback if present.
         self.h60b0_ripple_speed: int | None = None
         self.h60b0_music_effect: str | None = None
+        self.h60b0_music_sensitivity: int | None = None
         self.h60b0_bottom_kelvin: int | None = None
         self.h60b0_top_light_on: bool | None = None
         self.h60b0_side_light_on: bool | None = None
@@ -3076,8 +3077,9 @@ class GoveeBLECoordinator(
         self.h60b0_ripple_speed = int(speed)
         self.async_set_updated_data(self.data or {})
 
-    async def async_set_h60b0_music_effect(self, effect: str) -> None:
-        """H60B0 onboard music/ripple effect (33 05 13 <code> 63).
+    async def async_set_h60b0_music_effect(
+            self, effect: str, sensitivity: int | None = None) -> None:
+        """H60B0 onboard music/ripple effect (33 05 13 <code> <sens>).
 
         Preset select only; no readback layout is evidenced, so
         state is the last effect set from here (unknown at start).
@@ -3089,10 +3091,25 @@ class GoveeBLECoordinator(
                 "for H60B0 only; refusing to guess")
         from .community_ports_protocol import build_h60b0_music_effect_frame
 
-        frame = build_h60b0_music_effect_frame(effect)
+        sens = 99 if sensitivity is None else sensitivity
+        frame = build_h60b0_music_effect_frame(effect, sens)
         await self.send_command(frame)
         self.h60b0_music_effect = effect
+        self.h60b0_music_sensitivity = sens
         self.async_set_updated_data(self.data or {})
+
+    async def async_set_h60b0_music_sensitivity(self, sensitivity: int) -> None:
+        """Re-send the known preset with a new sensitivity byte.
+
+        Refuses when no preset is known locally: inventing a
+        preset to carry the sensitivity would change the mode.
+        """
+        if self.h60b0_music_effect is None:
+            raise ValueError(
+                "H60B0 music sensitivity needs a known preset; "
+                "select a music effect first")
+        await self.async_set_h60b0_music_effect(
+            self.h60b0_music_effect, sensitivity)
 
     async def async_set_h60b0_bottom_color_temp(self, kelvin: int) -> None:
         """H60B0 BOTTOM-zone colour temperature (33 05 2c 03 03 ..).

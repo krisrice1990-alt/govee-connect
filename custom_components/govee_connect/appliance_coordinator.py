@@ -959,20 +959,45 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if self._plug_schedule_waiters.get(frame[1]) is waiter:
                 del self._plug_schedule_waiters[frame[1]]
 
+    # Named schedule fields the traced APK layouts label; every
+    # other field (extra/repeat/wake_time/close_time/cur_time/RGB/
+    # kelvin) is preserved from the fresh read and never exposed
+    # as a labelled control -- its semantics are untraced.
+    _H5089_SCHEDULE_FIELDS = {
+        True: {"enable": (0, 1), "end_brightness": (0, 255),
+               "wake_hour": (0, 23), "wake_minute": (0, 59)},
+        False: {"enable": (0, 1), "start_brightness": (0, 255)},
+    }
+
     async def _async_set_plug_night_light_schedule(
-            self, *, wake: bool, enabled: bool) -> dict:
-        """Toggle H5089 wake/sleep enable, preserving every other
-        field from a fresh device read (extra/repeat/RGB/kelvin
-        semantics are untraced, so they are never invented).
-        Refuses pre-write when the read does not answer/parse;
-        state is published only from the readback.  Experimental.
+            self, *, wake: bool, field: str = "enable",
+            value: int | bool) -> dict:
+        """Set one named H5089 wake/sleep field, preserving every
+        other field from a fresh device read (extra/repeat/RGB/
+        kelvin semantics are untraced, so they are never invented
+        or relabelled).  Refuses pre-write when the read does not
+        answer/parse; state is published only from the readback,
+        and the readback field must equal the requested value.
+        Experimental.
         """
         if self.model != "H5089":
             raise InsufficientEvidenceError(
                 f"{self.model}: night-light wake/sleep grammar is "
                 "evidenced for H5089 only")
-        if type(enabled) is not bool:
-            raise ValueError("enabled must be a bool")
+        bounds = self._H5089_SCHEDULE_FIELDS[wake].get(field)
+        if bounds is None:
+            raise ValueError(
+                f"{field!r} is not a named H5089 "
+                f"{'wake' if wake else 'sleep'} schedule field")
+        if field == "enable":
+            if type(value) is not bool:
+                raise ValueError("enabled must be a bool")
+            requested = 1 if value else 0
+        else:
+            if type(value) is not int or not bounds[0] <= value <= bounds[1]:
+                raise ValueError(
+                    f"{field} must be {bounds[0]}..{bounds[1]}")
+            requested = value
         feature = "plug night light wake" if wake else "plug night light sleep"
         self._enforce_not_cloud_only(feature)
         read_frame = (build_h5089_night_light_wake_read() if wake
@@ -990,26 +1015,32 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "authenticated; command not sent")
             current = await self._plug_schedule_exchange(read_frame)
             merged = dict(current)
-            merged["enable"] = 1 if enabled else 0
+            merged[field] = requested
             await self._write(builder(**merged))
             actual = await self._plug_schedule_exchange(read_frame)
             self.async_set_updated_data(self._snapshot())
             self._reset_disconnect_timer()
-        if bool(actual.get("enable")) is not enabled:
+        if actual.get(field) != requested:
             raise ValueError(
-                f"Govee {self.model}: {feature} readback enable is "
-                f"{actual.get('enable')!r}, not requested {enabled!r}")
+                f"Govee {self.model}: {feature} readback {field} is "
+                f"{actual.get(field)!r}, not requested {requested!r}")
         return actual
 
     async def async_set_plug_night_light_wake_enabled(
             self, enabled: bool) -> dict:
         return await self._async_set_plug_night_light_schedule(
-            wake=True, enabled=enabled)
+            wake=True, value=enabled)
 
     async def async_set_plug_night_light_sleep_enabled(
             self, enabled: bool) -> dict:
         return await self._async_set_plug_night_light_schedule(
-            wake=False, enabled=enabled)
+            wake=False, value=enabled)
+
+    async def async_set_plug_night_light_schedule_field(
+            self, *, wake: bool, field: str, value: int) -> dict:
+        """Named-field schedule setter for the number entities."""
+        return await self._async_set_plug_night_light_schedule(
+            wake=wake, field=field, value=value)
 
     async def async_set_plug_total(self, on: bool) -> None:
         await self._async_plug_extra_write(

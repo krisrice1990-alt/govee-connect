@@ -64,7 +64,8 @@ async def async_setup_entry(
     entry.async_on_unload(entry.runtime_data.async_add_listener(add_qualified))
     if entry.runtime_data.profile.supports_h60b0_native_frames:
         async_add_entities([GoveeH60B0RippleFlowSpeed(entry),
-                            GoveeH60B0BottomColorTemperature(entry)])
+                            GoveeH60B0BottomColorTemperature(entry),
+                            GoveeH60B0MusicSensitivity(entry)])
 
 
 class GoveeBLELowBlueLightLevel(GoveeBLEEntity, NumberEntity):
@@ -192,6 +193,53 @@ class GoveeH60B0BottomColorTemperature(GoveeBLEEntity, NumberEntity):
         try:
             await self.coordinator.async_set_h60b0_bottom_color_temp(
                 int(value))
+        except (BleakError, ValueError, TimeoutError) as error:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="device_command_failed") from error
+
+
+class GoveeH60B0MusicSensitivity(GoveeBLEEntity, NumberEntity):
+    """H60B0 onboard-music sensitivity byte (0..99, default 99).
+
+    Re-sends the locally known preset with the new sensitivity;
+    refuses (unknown) until a preset has been set from here, so
+    no mode is invented.  No readback layout is wired.
+    """
+
+    _attr_name = "Music sensitivity"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_min_value = 0
+    _attr_native_max_value = 99
+    _attr_native_step = 1
+
+    def __init__(self, entry: GoveeBLEConfigEntry) -> None:
+        super().__init__(entry.runtime_data)
+        self._attr_unique_id = (
+            f"{self.coordinator.address.replace(':', '').lower()}"
+            "_h60b0_music_sensitivity"
+        )
+        self._attr_device_info = self.coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        return (
+            self.coordinator.profile.supports_h60b0_native_frames
+            and super().available
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        return getattr(self.coordinator, "h60b0_music_sensitivity", None)
+
+    async def async_set_native_value(self, value: float) -> None:
+        if not 0 <= value <= 99 or int(value) != value:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="invalid_control_request")
+        _enforce_not_cloud_only(self, "H60B0 music sensitivity")
+        try:
+            await self.coordinator.async_set_h60b0_music_sensitivity(int(value))
         except (BleakError, ValueError, TimeoutError) as error:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

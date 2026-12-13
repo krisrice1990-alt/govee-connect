@@ -43,6 +43,11 @@ EXPECTED = {
     "H5040", "H5041", "H5151", "R5044", "H5901", "H601F",
     "H5192", "H5194", "H5196", "H5199", "H5610",
     "R16D0", "H5210", "H1880", "H5081", "H1250", "H5129",
+    # Batch B b8061b6: RF leaves/H5026 were boundary-only, now in
+    # the unified registry with single-artifact unblockers.
+    "H5023", "H5024", "H5026", "H5054",
+    # Batch C b8061b6 remainder records.
+    "H1162", "H5089", "H60B0", "CATALOGUE_BASIC_374",
 }
 
 
@@ -75,7 +80,9 @@ class BlockedRouteRegistryTests(unittest.TestCase):
                     record.sources_checked,
                     (routes.SOURCES_CHECKED_BATCH2,
                      routes.SOURCES_CHECKED_BATCHA,
-                     routes.SOURCES_CHECKED_BATCHA_FINAL),
+                     routes.SOURCES_CHECKED_BATCHA_FINAL,
+                     routes.SOURCES_CHECKED_BATCHB_B8061B6,
+                     routes.SOURCES_CHECKED_BATCHC_B8061B6),
                 )
 
     def test_sources_checked_name_the_gaps(self):

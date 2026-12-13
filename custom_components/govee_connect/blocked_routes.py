@@ -54,6 +54,8 @@ __all__ = [
     "SOURCES_CHECKED_BATCH2",
     "SOURCES_CHECKED_BATCHA",
     "SOURCES_CHECKED_BATCHA_FINAL",
+    "SOURCES_CHECKED_BATCHB_B8061B6",
+    "SOURCES_CHECKED_BATCHC_B8061B6",
 ]
 
 SOURCES_CHECKED_BATCH2: tuple[str, ...] = (
@@ -116,6 +118,41 @@ SOURCES_CHECKED_BATCHA_FINAL: tuple[str, ...] = SOURCES_CHECKED_BATCHA + (
     "docs/lan-supported-devices.md @3110d139 (retrieved "
     "2026-11-30) rows H1880 listed/not-verified; H1880 Matter "
     "cert CSA263W8MAT54456-24 (separate route)",
+)
+
+SOURCES_CHECKED_BATCHB_B8061B6: tuple[str, ...] = SOURCES_CHECKED_BATCHA_FINAL + (
+    "batch B b8061b6 2026-12-13: uncle-2026-12-13/b8061b6 "
+    "READ-FIRST + Full Review + Remaining-Implementation-Queue.csv "
+    "+ Device-Coverage.csv rows for H5040/H5041/R5044/H5151/H5054/"
+    "H5023/H5024/H5026/H5129/H5196/H5199/H5210/H5610 (classification/"
+    "asset text only; no new caller/serializer/session/capture); "
+    "base tree 8c1aad42 reports REPORT-BLOCKED-FINAL/BATCHB-FINAL/"
+    "BATCHA-FINAL etc. (single-artifact blockers, not redone)",
+    "batch B local evidence text-only: impl-blocked-0.6.8/inputs "
+    "coverage-details JSON + device-by-device MD (asset/"
+    "classification rows, lan_dependency_features null for scope "
+    "models) and hippo-7a9b07a tree text search (none of the scope "
+    "models appears); whole govee-review text scan found only "
+    "copies of the same coverage/uncle material, no capture/layout",
+    "batch B public text reads 2026-12-13 (search only, nothing "
+    "extracted/run): H5610/H5210/H5129/H5196/H5199 searches return "
+    "no advertisement/register layout (generic Govee BLE lists omit "
+    "them); H5040/H5151/H5054 results confirm account/BFF warnMessage "
+    "polling via H5040 and H5151 batch upload, no local gateway "
+    "session; H5026 FCC 2AQA6-H5026 is a Wi-Fi smart motion sensor/"
+    "camera (2402-2480 MHz, Wi-Fi DTS test report), refining its "
+    "transport from unknown to Wi-Fi camera -- still no local "
+    "motion/photo protocol",
+)
+
+SOURCES_CHECKED_BATCHC_B8061B6: tuple[str, ...] = SOURCES_CHECKED_BATCHA_FINAL + (
+    "batch C b8061b6 2026-12-13: uncle b8061b6 READ-FIRST/Full "
+    "Review/Remaining Queue/Coverage CSVs; local govee-review text "
+    "search (deduplicated); teh-hippo 7a9b07a speculative .ksy text "
+    "for H1771/H1AB2/H705A/H607C/H60B0/H6181 (read only, not run); "
+    "public manual/product/PyPI text for H1162/H5089/H60B0/R16D0 -- "
+    "no exact frame layout found for H1162 controller functions, "
+    "H5089 steady RGB, H1250/H1880 zones or R16D0 grammar",
 )
 
 PURE_GRAMMAR_SIX: tuple[str, ...] = (
@@ -606,6 +643,93 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "not settle zone acceptance"
         ),
     ),
+    # --- RF leaves / H5026 (batch B b8061b6: were boundary-only) -----
+    "H5023": BlockedRouteRecord(
+        model="H5023",
+        bucket="NO_DEDICATED_LOCAL_REGISTRY",
+        evidenced=(
+            "discontinued contact sensor; APK SkuH5023 needBle=false, "
+            "pairs through H5040 gateway (433 MHz family); no BLE "
+            "advertisement, no local read layout"
+        ),
+        missing_caller="any local contact-state caller (gateway-local or RF)",
+        missing_serializer="gateway-local/RF contact-state layout for H5023",
+        missing_session="H5040 gateway entry/session (itself blocked) or SDR ingest",
+        missing_capture=(
+            "H5040 gateway-local capture reading a bound H5023, or "
+            "rtl_433-style RF decode evidence for this SKU"
+        ),
+        next_unblocker=(
+            "that single capture/decode artifact; catalogue membership "
+            "and needBle=false do not prove a BLE/LAN route"
+        ),
+        sources_checked=SOURCES_CHECKED_BATCHB_B8061B6,
+    ),
+    "H5024": BlockedRouteRecord(
+        model="H5024",
+        bucket="NO_DEDICATED_LOCAL_REGISTRY",
+        evidenced=(
+            "discontinued motion sensor; APK SkuH5024 needBle=false, "
+            "pairs through H5040 gateway (433 MHz family)"
+        ),
+        missing_caller="any local motion-state caller (gateway-local or RF)",
+        missing_serializer="gateway-local/RF motion-state layout for H5024",
+        missing_session="as H5023",
+        missing_capture="as H5023, on an H5024 (motion trips labelled)",
+        next_unblocker="that single capture/decode artifact, on an H5024",
+        sources_checked=SOURCES_CHECKED_BATCHB_B8061B6,
+    ),
+    "H5026": BlockedRouteRecord(
+        model="H5026",
+        bucket="NO_DEDICATED_LOCAL_REGISTRY",
+        evidenced=(
+            "smart motion sensor/camera: catalogue/UI only in APK "
+            "evidence; batch B public text: FCC 2AQA6-H5026 Wi-Fi "
+            "smart motion sensor, 2402-2480 MHz, Wi-Fi DTS test "
+            "report, sold as Wi-Fi security-cam motion alarm with "
+            "photo capture -- transport is Wi-Fi camera, not an "
+            "evidenced BLE/RF leaf; no local protocol traced"
+        ),
+        missing_caller="any local motion/photo caller for H5026",
+        missing_serializer="local motion-event/photo serializer or stream layout",
+        missing_session="Wi-Fi camera local session/auth (none evidenced)",
+        missing_capture=(
+            "LAN capture of the app receiving H5026 motion/photos "
+            "locally, or an exact APK caller trace naming its "
+            "transport + serializer"
+        ),
+        next_unblocker=(
+            "that single capture/trace; do not register it as a BLE "
+            "motion sensor or RF leaf on catalogue wording alone"
+        ),
+        sources_checked=SOURCES_CHECKED_BATCHB_B8061B6,
+    ),
+    "H5054": BlockedRouteRecord(
+        model="H5054",
+        bucket="NO_DEDICATED_LOCAL_REGISTRY",
+        evidenced=(
+            "433 MHz RF-only leak leaf (rtl_433 protocols 192/231 "
+            "decode it upstream; APK H5054Msg cloud-push shape "
+            "parsed honestly in gateway_blocked.parse_h5054_cloud_"
+            "push with leak state unknown, no push transport here); "
+            "Developer-API bodyAppearedEvent never delivers leak "
+            "state; account/BFF warnMessage polling via H5040 is "
+            "the upstream cloud path (out of scope: API-key-only)"
+        ),
+        missing_caller="any in-integration local leak-state caller",
+        missing_serializer="gateway-local leak layout, or SDR ingest design",
+        missing_session="H5040 gateway-local session or SDR/rtl_433 ingest",
+        missing_capture=(
+            "gateway-local protocol capture (H5040) or a "
+            "Developer-API state dump showing a live leak value"
+        ),
+        next_unblocker=(
+            "that single capture/dump, or an explicit SDR/rtl_433 "
+            "ingest design decision; upstream rtl_433 decoding is "
+            "not an in-integration acquisition path"
+        ),
+        sources_checked=SOURCES_CHECKED_BATCHB_B8061B6,
+    ),
     "H5129": BlockedRouteRecord(
         model="H5129",
         bucket="DISPUTED_SENSOR_MAPPING",
@@ -614,7 +738,12 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "motion-settings grammar cmds 0x01/0x03 traced and, "
             "batch A, wired: GATT read/write+readback in "
             "passive_sensor_coordinator + config switch/select "
-            "entities); "
+            "entities); batch B b8061b6 (review B4): removed the "
+            "older weaker H5129 exchange (command-byte-only reply "
+            "matching, no policy boundary) and the unreachable "
+            "duplicate switch/select factory branches -- public "
+            "helpers now route through the strict settings session "
+            "and H5127 strict switch is reachable; "
             "community reference parses a 6-byte climate payload "
             "reusing the H5075 fixture, so climate entities exist "
             "only as unverified diagnostic; 7.6.21 has no H5129 "
@@ -638,6 +767,137 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         "is not)",
         sources_checked=SOURCES_CHECKED_BATCHA,
     ),
+    # --- batch C b8061b6: accessory / remainder records -------------
+    "H1162": BlockedRouteRecord(
+        model="H1162",
+        bucket="ACCESSORY_FUNCTIONS_UNIMPLEMENTED",
+        evidenced=(
+            "Music Sync Box II controller accessory, NOT a light: "
+            "manual/product text evidences Bluetooth group control "
+            "of up to 7 other Govee lights, 22 music modes, battery "
+            "power, one button (short press standby/on, 3s long "
+            "press power-off, five short presses reset) and app "
+            "Bluetooth pairing; Brady-Woods docs mention an H1162 "
+            "family held-link row read on every poll.  No light "
+            "profile/alias is registered; not being a light is not "
+            "completion -- the controller functions are the work"
+        ),
+        missing_caller=(
+            "APK caller trace for H1162 controller functions "
+            "(pairing, group/member selection, music mode/"
+            "sensitivity, standby/power, battery/status)"
+        ),
+        missing_serializer=(
+            "discovery identity, GATT UUIDs, auth/session, command "
+            "frames and status replies -- none evidenced locally "
+            "or in public text reads"
+        ),
+        missing_session="BLE session identity for the accessory",
+        missing_capture=(
+            "BLE capture of the app pairing/controlling H1162: "
+            "advertisement name/hex, GATT UUIDs, frames/replies "
+            "for power/standby, music mode/sensitivity, group/"
+            "member selection, battery/status, firmware/hardware"
+        ),
+        next_unblocker=(
+            "that capture or the APK caller trace; until then no "
+            "generic light/music selector is invented for H1162"
+        ),
+        sources_checked=SOURCES_CHECKED_BATCHC_B8061B6,
+    ),
+    "H5089": BlockedRouteRecord(
+        model="H5089",
+        bucket="PARTIAL_APPLIANCE_GRAMMAR",
+        evidenced=(
+            "outlets/total/night-light on+value/child-lock wired; "
+            "wake/sleep enable plus named fields (wake hour/minute/"
+            "end brightness, sleep start brightness) wired "
+            "experimental as fresh-read merge-write with readback "
+            "verification, preserving extra/repeat/wake_time/"
+            "close_time/cur_time/RGB/kelvin exactly"
+        ),
+        missing_caller="steady night-light colour caller (local BLE)",
+        missing_serializer=(
+            "steady RGB payload layout and channel order/scaling; "
+            "account/AWS RGB evidence is not local BLE; semantics "
+            "of extra/repeat/wake_time/close_time/cur_time untraced"
+        ),
+        missing_session="none beyond the authenticated plug session",
+        missing_capture=(
+            "BLE capture of the app setting at least two known "
+            "steady colours (write + reply, firmware), plus wake/"
+            "sleep timer setting for the unknown field semantics"
+        ),
+        next_unblocker=(
+            "that capture; until then steady RGB and the unknown "
+            "schedule fields stay unlabelled and preserved only"
+        ),
+        sources_checked=SOURCES_CHECKED_BATCHC_B8061B6,
+    ),
+    "H60B0": BlockedRouteRecord(
+        model="H60B0",
+        bucket="PARTIAL_NATIVE_GRAMMAR",
+        evidenced=(
+            "whole-light RGB/brightness, top/side/bottom sub-light "
+            "power, top ripple speed, bottom Kelvin and onboard "
+            "music preset select wired; music sensitivity byte "
+            "wired (default 99 preserves the shipped frame, "
+            "re-sends only a locally known preset); pure power-on/"
+            "source-info/music-palette-body layouts pinned"
+        ),
+        missing_caller=(
+            "Custom palette upload/activation caller and status/"
+            "readback caller with firmware/Pact revision"
+        ),
+        missing_serializer=(
+            "A3 transport/ACK/activation semantics for Custom and "
+            "the status reply domains; hippo music mode naming "
+            "conflicts with shipped preset names, so presets are "
+            "not renamed on that evidence alone"
+        ),
+        missing_session="none beyond the existing BLE session",
+        missing_capture=(
+            "exact H60B0 BLE capture or APK caller trace for "
+            "Custom palette upload/activation and status replies, "
+            "with firmware/Pact revision"
+        ),
+        next_unblocker=(
+            "that capture/trace; until then Custom/live palette "
+            "and readback stay unwired and state stays optimistic/"
+            "unknown until set locally"
+        ),
+        sources_checked=SOURCES_CHECKED_BATCHC_B8061B6,
+    ),
+    "CATALOGUE_BASIC_374": BlockedRouteRecord(
+        model="CATALOGUE_BASIC_374",
+        bucket="CATALOGUE_BASIC_QUALIFICATION_REMAINDER",
+        evidenced=(
+            "374 catalogue-basic SKUs basic-confirmed on the "
+            "generic legacy RGB profile (power/brightness/static, "
+            "RGB only); 0 newly featured on BLE; LAN Kelvin/"
+            "scenes/segments declarations are not BLE evidence "
+            "and RGBIC catalogue membership is not a segment frame"
+        ),
+        missing_caller=(
+            "per-SKU/family APK serializer/caller trace for any "
+            "richer BLE feature (CT/scenes/music/segments/"
+            "readback/DreamView)"
+        ),
+        missing_serializer="exact-SKU richer BLE frame layouts",
+        missing_session="per-SKU BLE session/identity where richer",
+        missing_capture=(
+            "per SKU/family: exact APK trace or BLE capture "
+            "showing the richer function, with revision/Pact/"
+            "firmware -- there is no single generic artifact"
+        ),
+        next_unblocker=(
+            "that per-SKU evidence; until then unknown capability "
+            "stays explicit and no richer feature is demanded "
+            "from hardware without evidence"
+        ),
+        sources_checked=SOURCES_CHECKED_BATCHC_B8061B6,
+    ),
+
 }
 
 
