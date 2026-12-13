@@ -40,6 +40,12 @@ from .lan_coordinator_base import GoveeCoordinator
 from .lan_govee_helper import GoveeHelper
 from .lan_protocol import GoveeBLE
 from .lan_capabilities import get_lan_capability_profile
+from .lan_h6022_protocol import (
+    H6022_MUSIC_MODES,
+    build_h6022_matrix_packets,
+    build_h6022_matrix_packets_multi,
+    build_h6022_music_packets,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -324,12 +330,19 @@ class GoveeLANCoordinator(GoveeCoordinator):
     ) -> GoveeLANCoordinator:
         """Build a coordinator for *ip*/*sku* and start discovery, without blocking on it."""
         coord = cls(hass, ip, sku, unique_id, expected_device_id, on_identity_captured)
-        coord._hub = await _async_acquire_lan_hub(hass, coordinator=coord)
-        coord.controller = coord._hub.controller
-        coord.controller.add_device_to_discovery_queue(ip)
-        coord._unsub_liveness = async_track_time_interval(
-            hass, coord._check_liveness, timedelta(seconds=LAN_LIVENESS_CHECK_INTERVAL)
-        )
+        try:
+            coord._hub = await _async_acquire_lan_hub(hass, coordinator=coord)
+            coord.controller = coord._hub.controller
+            coord.controller.add_device_to_discovery_queue(ip)
+            coord._unsub_liveness = async_track_time_interval(
+                hass, coord._check_liveness, timedelta(seconds=LAN_LIVENESS_CHECK_INTERVAL)
+            )
+        except Exception:
+            # Caller never receives the coordinator on failure, so
+            # it cannot clean up: release the shared hub/timer here
+            # or a setup retry stacks a second registration.
+            coord.cleanup()
+            raise
         return coord
 
     def _expected_fingerprint(self) -> str:
@@ -504,8 +517,17 @@ class GoveeLANCoordinator(GoveeCoordinator):
         return self._lan_capabilities.max_color_temp_kelvin
 
     @property
+    def effect_list(self) -> list[str] | None:
+        # H6022 LAN music presets (dvdavd BLE captures) ride the effect
+        # list; no other LAN model is evidenced to accept LAN music.
+        base = list(self._effect_list or [])
+        if (self.sku or "").upper() == "H6022":
+            return base + [m for m in H6022_MUSIC_MODES if m not in base]
+        return self._effect_list
+
+    @property
     def supports_music_modes(self) -> bool:
-        return False
+        return (self.sku or "").upper() == "H6022"
 
     @property
     def segment_count(self) -> int:
@@ -649,6 +671,17 @@ class GoveeLANCoordinator(GoveeCoordinator):
 
     async def async_apply_effect(self, effect: str) -> None:
         """Apply a named scene effect."""
+        if (self.sku or "").upper() == "H6022" and effect in H6022_MUSIC_MODES:
+            packets = build_h6022_music_packets(H6022_MUSIC_MODES[effect])
+            device = self._require_device()
+            await self._paced(
+                lambda: self._send_raw(PtRealMessage(packets, do_checksum=False))
+            )
+            await self._paced(device.turn_on)
+            self._expected.clear()
+            self._expect(True, on=True)
+            self.segment_colors = [None] * self._segment_count
+            return
         if not self._scenes_data or not self._effect_map:
             # Zero writes happened; that is a failure the caller
             # must see, not a successful send (T5).
@@ -667,6 +700,40 @@ class GoveeLANCoordinator(GoveeCoordinator):
         ptreal_cmds: list[str] = scene_entry["ptreal_cmds"]
         _LOGGER.debug("Sending effect %r: %d packets", effect, len(ptreal_cmds))
         await self.async_set_effect(ptreal_cmds)
+
+    def _require_h6022(self, what: str) -> None:
+        if (self.sku or "").upper() != "H6022":
+            raise RouteCommandError(
+                CommandOutcome.DEFINITELY_NOT_SENT,
+                f"{what} is evidenced for H6022 over LAN only; "
+                f"this device is {self.sku or 'unknown'}, nothing was sent",
+            )
+
+    async def async_set_h6022_matrix_scene(self, groups, **kwargs) -> None:
+        """Send a custom H6022 matrix scene over LAN ptReal (dvdavd)."""
+        self._require_h6022("H6022 matrix scene")
+        packets = build_h6022_matrix_packets(groups, **kwargs)
+        device = self._require_device()
+        await self._paced(
+            lambda: self._send_raw(PtRealMessage(packets, do_checksum=False))
+        )
+        await self._paced(device.turn_on)
+        self._expected.clear()
+        self._expect(True, on=True)
+        self.segment_colors = [None] * self._segment_count
+
+    async def async_set_h6022_matrix_scene_multi(self, blocks, **kwargs) -> None:
+        """Send a multi-block H6022 matrix scene over LAN ptReal."""
+        self._require_h6022("H6022 matrix scene")
+        packets = build_h6022_matrix_packets_multi(blocks, **kwargs)
+        device = self._require_device()
+        await self._paced(
+            lambda: self._send_raw(PtRealMessage(packets, do_checksum=False))
+        )
+        await self._paced(device.turn_on)
+        self._expected.clear()
+        self._expect(True, on=True)
+        self.segment_colors = [None] * self._segment_count
 
     # ── Discovery helpers (used by config_flow) ──────────────────────────────
 

@@ -57,7 +57,8 @@ class FamilyVerdict:
 # Counts recounted from const.py 2026-12-12 (AST count of the
 # MODEL_PROFILES dict + generic tuples; the earlier 401/437 claim
 # was stale):
-# 439 BLE light profiles = 39 explicit dict rows +
+# 440 BLE light profiles = 40 explicit dict rows (incl. H619Z
+# experimental 0x15 whole-strip, Mezzle) +
 # 396 legacy-generic (64 portable-list + 332 Homebridge-default; H1232/H1252 explicit ceiling profiles since 0.6.5)
 # + H3001 + H615B.  Generic rows are catalogue-derived basic
 # control (SupportQuality.CATALOGUE_DERIVED), not per-model
@@ -79,7 +80,8 @@ FAMILY_VERDICTS: tuple[FamilyVerdict, ...] = (
     FamilyVerdict("ble_alt_characteristic_h615b", LocalVerdict.IMPLEMENTABLE_LOCAL, 1,
                   "alternate write characteristic already in profile"),
     FamilyVerdict("ble_zone_frame_h1250_h601f", LocalVerdict.INSUFFICIENT_EVIDENCE, 2,
-                  "named protocol exceptions; no exact layout in readable evidence"),
+                  "no BLE zone layout; H601F zones wired via cloud segmented caps, "
+                  "H1250 zone path is account/AWS-only (dead cloud toggles, LAN ptReal ignored)"),
     FamilyVerdict("ble_scene_music_segment_generic", LocalVerdict.INSUFFICIENT_EVIDENCE, 396,
                   "feature gap overlapping ble_legacy_generic_rgb; not established per model"),
     FamilyVerdict("ble_native_ct_sentinel_generic", LocalVerdict.INSUFFICIENT_EVIDENCE, None,
@@ -142,6 +144,8 @@ _MODEL_VERDICTS: dict[str, LocalVerdict] = {
     "H615B": LocalVerdict.IMPLEMENTABLE_LOCAL,
     "H1250": LocalVerdict.INSUFFICIENT_EVIDENCE,
     "H601F": LocalVerdict.INSUFFICIENT_EVIDENCE,
+    "H619Z": LocalVerdict.IMPLEMENTABLE_LOCAL,
+    "H1880": LocalVerdict.INSUFFICIENT_EVIDENCE,
     "H5901": LocalVerdict.INSUFFICIENT_EVIDENCE,
     "H5044": LocalVerdict.INSUFFICIENT_EVIDENCE,
 }

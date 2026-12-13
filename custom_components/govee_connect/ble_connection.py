@@ -130,6 +130,7 @@ async def async_establish_ble_connection(
     sleep: Sleep = _SLEEP,
     disconnected_callback: DisconnectedCallback | None = None,
     use_services_cache: bool = True,
+    model: str | None = None,
 ) -> BleakClient:
     """Resolve and establish a BLE connection using production retry semantics."""
     active_resolver = BLEDeviceResolver() if resolver is None else resolver
@@ -138,7 +139,8 @@ async def async_establish_ble_connection(
     async def connect(callback: DisconnectedCallback | None, cache: bool) -> BleakClient:
         resolution = None
         for attempt in range(DEVICE_DISCOVERY_ATTEMPTS):
-            resolution = await active_resolver.async_resolve(hass, address)
+            resolution = await active_resolver.async_resolve(
+                hass, address, model)
             if resolution is not None:
                 break
             if attempt < DEVICE_DISCOVERY_ATTEMPTS - 1:
@@ -183,11 +185,18 @@ async def async_establish_ble_connection(
         raise
 
 
-async def async_validate_ble_connection(hass: HomeAssistant, address: str) -> None:
-    """Verify a BLE connection can be opened and cleaned up."""
+async def async_validate_ble_connection(
+    hass: HomeAssistant, address: str, model: str | None = None
+) -> None:
+    """Verify a BLE connection can be opened and cleaned up.
+
+    ``model`` enables the known-fan MAC+1 resolver fallback when
+    the user entered the fan's base address.
+    """
     try:
         async with asyncio.timeout(VALIDATION_CONNECT_TIMEOUT):
-            client = await async_establish_ble_connection(hass, address)
+            client = await async_establish_ble_connection(
+                hass, address, model=model)
     except TimeoutError as err:
         await _async_close_stale_validation_connection(address)
         raise BleakError("Timed out opening the validation connection") from err

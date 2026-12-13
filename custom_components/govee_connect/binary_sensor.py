@@ -58,6 +58,16 @@ async def async_setup_entry(
         elif coordinator.model == "H5130":
             async_add_entities([GoveeEncryptedPressureSensor(coordinator)])
         return
+    from .appliance_coordinator import GoveeApplianceCoordinator
+
+    if isinstance(config_entry.runtime_data, GoveeApplianceCoordinator):
+        from .appliance_control_entities import (
+            appliance_binary_sensor_entities,
+        )
+
+        async_add_entities(
+            appliance_binary_sensor_entities(config_entry.runtime_data))
+        return
     if "lan_ip" not in config_entry.data:
         return
     from .lan_binary_sensor import async_setup_entry as async_setup_lan_entry

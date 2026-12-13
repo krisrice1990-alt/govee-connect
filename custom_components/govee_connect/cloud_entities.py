@@ -11,7 +11,7 @@ from homeassistant.components.select import SelectEntity
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -57,6 +57,16 @@ class _CloudEntity(CoordinatorEntity[GoveeCloudCoordinator]):
         self._attr_unique_id = f"cloud_{device.device}_{instance}"
         self._attr_device_info = coordinator.device_info(device)
 
+    async def async_set_h6022_matrix_scene(self, **kwargs: Any) -> None:
+        raise ServiceValidationError(
+            "H6022 matrix scenes are evidenced over LAN only; "
+            "this cloud light cannot send them, nothing was sent")
+
+    async def async_set_h6022_matrix_scene_multi(self, **kwargs: Any) -> None:
+        raise ServiceValidationError(
+            "H6022 matrix scenes are evidenced over LAN only; "
+            "this cloud light cannot send them, nothing was sent")
+
     @property
     def device(self) -> CloudDevice | None:
         return self.coordinator.devices.get(self._device_id)
@@ -82,7 +92,9 @@ class _CloudEntity(CoordinatorEntity[GoveeCloudCoordinator]):
         Specs are frozen at creation; rediscovery may change or drop
         a capability.  A dropped/duplicated instance makes the entity
         unavailable and its control refuse, instead of writing a
-        stale grammar.  The light's instance is powerSwitch.
+        stale grammar.  The light's instance is its on/off
+        instance (powerSwitch, or nightlightToggle for a socket
+        night light).
         """
         device = self.device
         if device is None:
@@ -198,8 +210,13 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
       an earlier step was applied.
     """
 
-    def __init__(self, coordinator: GoveeCloudCoordinator, device: CloudDevice) -> None:
-        super().__init__(coordinator, device, "powerSwitch", None)
+    def __init__(self, coordinator: GoveeCloudCoordinator, device: CloudDevice,
+                 spec=None) -> None:
+        # spec.instance is the on/off instance: powerSwitch for a
+        # genuine light, nightlightToggle for a socket night light.
+        self._power_instance = spec.instance if spec is not None else "powerSwitch"
+        super().__init__(coordinator, device, self._power_instance,
+                         spec.name if spec is not None else None)
         modes: set[ColorMode] = set()
         if device.capability("colorRgb"):
             modes.add(ColorMode.RGB)
@@ -356,7 +373,7 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
         if device is None:
             return False
         router = self.coordinator.router_for(device)
-        instances = ["powerSwitch", "brightness", "colorRgb",
+        instances = [self._power_instance, "brightness", "colorRgb",
                      "colorTemperatureK", LIGHT_MODE_INSTANCE]
         if self._light_mode()[0] != "scene":
             instances.append("colorDomain")
@@ -491,7 +508,7 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
             return cap
 
         if self.is_on is not True:
-            writes.append((require("powerSwitch"), 1))
+            writes.append((require(self._power_instance), 1))
         if has_effect:
             scene = self._live_scene_capability(device)
             if scene is None:
@@ -535,9 +552,9 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
         if brightness_pct is not None:
             writes.append((require("brightness"), brightness_pct))
         if not writes:
-            # Known-on, nothing else requested: still send
-            # powerSwitch rather than fake success with zero writes.
-            writes.append((require("powerSwitch"), 1))
+            # Known-on, nothing else requested: still send the
+            # on/off instance rather than fake success.
+            writes.append((require(self._power_instance), 1))
 
         # Validate every write against the live capability grammar
         # before the first write, with the adapter's own validator,
@@ -586,21 +603,108 @@ class GoveeCloudLight(_CloudEntity, LightEntity):
                 + ", ".join(unsupported)
                 + " when turning off; nothing was sent"
             )
-        cap = self._unique_capability(device, "powerSwitch")
+        cap = self._unique_capability(device, self._power_instance)
         if cap is None:
             # Never fake success (H8).
             raise HomeAssistantError(
-                "Cloud light does not report a single powerSwitch "
-                "capability; nothing was sent"
+                f"Cloud light does not report a single "
+                f"{self._power_instance} capability; nothing was sent"
             )
         ok, write_value = self.coordinator._capability_write_value(cap, 0)
         if not ok:
             raise HomeAssistantError(
-                "Cloud light cannot honour powerSwitch=0 within its "
-                "reported capability; nothing was sent"
+                f"Cloud light cannot honour {self._power_instance}=0 "
+                "within its reported capability; nothing was sent"
             )
         await self._control(cap, write_value)
 
+
+class GoveeCloudZoneLight(_CloudEntity, LightEntity):
+    """One evidenced segmented zone (H601F main/background).
+
+    Driven through the official segmentedBrightness /
+    segmentedColorRgb capabilities (homebridge-govee #1223): zone
+    off is a segment brightness of zero, on restores the last
+    brightness (default 100).  The Developer API returns no
+    segmented state readback, so zone state is optimistic -- what
+    this entity last sent, never presented as observed.
+    """
+
+    def __init__(self, coordinator, device, spec) -> None:
+        super().__init__(coordinator, device, spec.instance, spec.name)
+        self._segments = list(spec.segments or ())
+        self._attr_supported_color_modes = {ColorMode.RGB}
+        self._optimistic_on: bool | None = None
+        self._optimistic_brightness_pct: int | None = None
+        self._optimistic_rgb: tuple[int, int, int] | None = None
+
+    def _live_capability(self) -> Capability | None:
+        # The zone's instance name is not a reported capability; its
+        # live grammar is segmentedBrightness (+ segmentedColorRgb).
+        device = self.device
+        if device is None:
+            return None
+        matches = [c for c in device.capabilities
+                   if c.instance == "segmentedBrightness"]
+        return matches[0] if len(matches) == 1 else None
+
+    def _require_segmented(self, instance: str) -> Capability:
+        device = self.device
+        matches = [c for c in (device.capabilities if device else [])
+                   if c.instance == instance]
+        if len(matches) != 1:
+            raise HomeAssistantError(
+                f"Cloud device no longer reports a single {instance} capability"
+            )
+        return matches[0]
+
+    @property
+    def is_on(self) -> bool | None:
+        return self._optimistic_on
+
+    @property
+    def brightness(self) -> int | None:
+        if self._optimistic_brightness_pct is None:
+            return None
+        return brightness_pct_to_ha(self._optimistic_brightness_pct)
+
+    @property
+    def rgb_color(self) -> tuple[int, int, int] | None:
+        return self._optimistic_rgb
+
+    @property
+    def color_mode(self) -> ColorMode:
+        return ColorMode.RGB
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        # Preflight both capabilities before any write.
+        bright_cap = self._require_segmented("segmentedBrightness")
+        rgb = kwargs.get(ATTR_RGB_COLOR)
+        color_cap = (
+            self._require_segmented("segmentedColorRgb") if rgb is not None else None
+        )
+        if ATTR_BRIGHTNESS in kwargs:
+            pct = brightness_ha_to_pct(int(kwargs[ATTR_BRIGHTNESS]))
+        else:
+            pct = self._optimistic_brightness_pct or 100
+        if color_cap is not None:
+            await self._control(color_cap, {
+                "segment": list(self._segments),
+                "rgb": rgb_tuple_to_int(tuple(rgb)),
+            })
+            self._optimistic_rgb = tuple(rgb)
+        await self._control(bright_cap, {
+            "segment": list(self._segments), "brightness": pct,
+        })
+        self._optimistic_on = pct > 0
+        self._optimistic_brightness_pct = pct
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        cap = self._require_segmented("segmentedBrightness")
+        await self._control(cap, {
+            "segment": list(self._segments), "brightness": 0,
+        })
+        self._optimistic_on = False
 
 class GoveeCloudSwitch(_CloudEntity, SwitchEntity):
     def __init__(self, coordinator, device, spec) -> None:
@@ -671,7 +775,11 @@ class GoveeCloudSensor(_CloudEntity, SensorEntity):
 
 
 _PLATFORM_CLASSES = {
-    "light": lambda coord, dev, spec: GoveeCloudLight(coord, dev),
+    "light": lambda coord, dev, spec: (
+        GoveeCloudZoneLight(coord, dev, spec)
+        if spec.segments is not None
+        else GoveeCloudLight(coord, dev, spec)
+    ),
     "switch": GoveeCloudSwitch,
     "number": GoveeCloudNumber,
     "select": GoveeCloudSelect,

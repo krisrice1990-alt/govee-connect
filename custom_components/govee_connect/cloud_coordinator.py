@@ -61,6 +61,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .cloud_api import (
+    segmented_write_value_ok,
     Capability,
     CloudApiError,
     CloudAuthError,
@@ -201,7 +202,8 @@ _APPLIANCE_SWITCHES = frozenset(
 # capabilities are read-only observations; unknown suffixes are
 # never guessed at.
 _WRITABLE_SUFFIXES = frozenset(
-    {"on_off", "toggle", "range", "mode", "dynamic_scene", "color_setting"}
+    {"on_off", "toggle", "range", "mode", "dynamic_scene", "color_setting",
+     "segment_color_setting"}
 )
 
 
@@ -1352,6 +1354,8 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             if type(value) is int and 0 <= value <= 0xFFFFFF:
                 return True, value
             return False, None
+        if capability.suffix == "segment_color_setting":
+            return (True, value) if segmented_write_value_ok(capability, value) else (False, None)
         # Range/mode/scene/colour-temperature capabilities without
         # reported bounds or options cannot be validated exactly.
         return False, None

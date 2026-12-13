@@ -1047,6 +1047,25 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         supports_segment_writes=True,
         connection_idle_timeout=3.0,
     ),
+    # H619Z: Mezzle/govee-bluetooth@fe954d3 (MIT) models.py RGBIC_MODELS
+    # + protocol.py: segmented 0x15 colour dialect with whole-strip mask
+    # 0x7FFF, brightness 0-100, white in the same 0x15 frame (kelvin
+    # 2000-9000 default), per decompiled Govee app; whole-strip colour
+    # and white only, no scenes, untested on hardware there.  Hence
+    # EXPERIMENTAL, no segment writes claimed (segment geometry beyond
+    # the whole-strip mask is not evidenced), no status/effect grammar.
+    "H619Z": ModelProfile(
+        "H619Z RGBIC LED Strip",
+        support_quality=SupportQuality.EXPERIMENTAL,
+        command_grammar="H617A",
+        command_operations=frozenset({"power", "brightness", "static"}),
+        supports_rgb=True,
+        supports_color_temperature=True,
+        min_color_temp_kelvin=2000,
+        max_color_temp_kelvin=9000,
+        whole_device_mask=0x7FFF,
+        connection_idle_timeout=3.0,
+    ),
     # H613E is a bounded legacy-0D profile. Its APK-derived RGB and Kelvin
     # payloads exactly match H600A's whole-bulb static envelope, but its
     # AA 05 00 reply is a write acknowledgement rather than a state update.

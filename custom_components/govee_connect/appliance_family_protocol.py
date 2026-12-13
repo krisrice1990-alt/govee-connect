@@ -1568,3 +1568,507 @@ class ApplianceFamilySession:
     @property
     def current_value(self) -> int | None:
         return self.mode_state.value if self.mode_state else None
+
+
+# --------------------------------------------------------------------------
+# Bean/compound payloads traced 2026-12-13 from dex5 controllers.
+# Pure builders/parsers only where entity semantics are not yet
+# clear; coordinator wiring is a separate, named step.
+# --------------------------------------------------------------------------
+
+def _require_family_in(model: str, families: tuple[str, ...], what: str):
+    fam = require_family(model)
+    if fam.family not in families:
+        raise InsufficientEvidenceError(f"{fam.family}: {what} unproven")
+    return fam
+
+
+@dataclass(frozen=True)
+class CustomScheduleState:
+    """H7161/H7162 custom fog/lighting/voice bean state.
+
+    APK trace (dex5 h7161/ble/controller/model/{BaseCustomModel,
+    CustomFog,CustomLighting,CustomVoice}.java): fog ``onOff`` is a
+    gear 0..2 (CONS_MAX_FOG=2, CustomFogUI setOnOff(0/1/2)), not a
+    boolean; lighting/voice onOff is 0/1.  ``min`` is signed BE16
+    minutes, -1 = unset sentinel (BaseCustomModel.Companion.a()
+    = getSignedInt(FFFF), CustomFogUI treats <=1440 as a timer);
+    leaveSecond is signed BE24.  ``level`` carries the raw onOff
+    byte so fog gear 2 is never collapsed to a boolean.
+    """
+
+    on: bool
+    minutes: int
+    leave_seconds: int | None = None
+    voice_code: int | None = None
+    voice_volume: int | None = None
+    level: int = 0
+
+
+_H7161_SUB = {"fog": 1, "lighting": 2, "voice": 3}
+
+
+def build_h7161_custom_write(model: str, kind: str, *, on: bool = True,
+                             minutes: int, voice_code: int = 1,
+                             voice_volume: int = 80,
+                             level: int | None = None) -> bytes:
+    """ModeCustomController (cmd 0x05, sync pro 0x3A):
+    fog ``[01 01 gear minBE16]`` (gear 0..2), lighting
+    ``[01 02 on minBE16]``, voice ``[01 03 on code volume minBE16]``.
+    ``level`` is the raw onOff byte; ``on`` is the boolean shorthand
+    (fog level 1).  Minutes -1 is the APK unset sentinel."""
+    _require_family_in(model, ("diffuser_h7161",), "custom bean")
+    if kind not in _H7161_SUB:
+        raise ValueError(f"kind must be one of {sorted(_H7161_SUB)}")
+    if level is None:
+        level = 1 if on else 0
+    if kind == "fog":
+        if type(level) is not int or not 0 <= level <= 2:
+            raise ValueError("fog level must be an int in 0..2")
+    elif type(level) is not int or level not in (0, 1):
+        raise ValueError(f"{kind} onOff must be 0 or 1")
+    if type(minutes) is not int or not -1 <= minutes <= 1440:
+        raise ValueError("minutes must be -1 (unset) or an int in 0..1440")
+    payload = bytes((1, _H7161_SUB[kind], level))
+    if kind == "voice":
+        payload += bytes((_byte(voice_code, "voice_code"),
+                          _byte(voice_volume, "voice_volume")))
+    payload += _be16(minutes)
+    return build_frame(PRO_WRITE_SYNC, CMD_MODE, payload)
+
+
+def build_h7161_custom_query(model: str, kind: str) -> bytes:
+    """``AA 05 01 <sub>``."""
+    _require_family_in(model, ("diffuser_h7161",), "custom bean")
+    if kind not in _H7161_SUB:
+        raise ValueError(f"kind must be one of {sorted(_H7161_SUB)}")
+    return build_frame(PRO_READ, CMD_MODE, bytes((1, _H7161_SUB[kind])))
+
+
+def parse_h7161_custom_reply(frame: bytes, kind: str) -> CustomScheduleState | None:
+    """Reply body ``[01 sub onOff minBE16 leaveBE24]``; voice inserts
+    ``[code volume]`` after ``onOff``.  Minutes/leave are signed
+    (APK getSignedInt), so the -1 unset sentinel round-trips.
+
+    Sync write echo (ModeCustomController.s/writeResultWithExtInfo
+    parses the bean at offset 1): body ``[sub onOff minBE16
+    leaveBE24]``.  That form is ambiguous with a mode echo, so
+    callers must only accept it for a custom write they just sent
+    of exactly this kind -- see the coordinator pending-kind guard.
+    """
+    if kind not in _H7161_SUB:
+        return None
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[1] != CMD_MODE:
+        return None
+    body = parsed[2]
+    if parsed[0] == PRO_READ:
+        if body[0] != 1 or body[1] != _H7161_SUB[kind]:
+            return None
+        body = body[1:]
+    elif parsed[0] == PRO_WRITE_SYNC:
+        if body[0] != _H7161_SUB[kind]:
+            return None
+    else:
+        return None
+    # body is now [sub, onOff, ...]
+    if kind == "voice":
+        return CustomScheduleState(
+            on=body[1] != 0, level=body[1],
+            voice_code=body[2], voice_volume=body[3],
+            minutes=int.from_bytes(body[4:6], "big", signed=True),
+            leave_seconds=int.from_bytes(body[6:9], "big", signed=True))
+    return CustomScheduleState(
+        on=body[1] != 0, level=body[1],
+        minutes=int.from_bytes(body[2:4], "big", signed=True),
+        leave_seconds=int.from_bytes(body[4:7], "big", signed=True))
+
+
+@dataclass(frozen=True)
+class SwingLeafState:
+    enable: bool
+    speed: int
+    wind_area: int
+
+
+def build_swing_leaf_write(model: str, *, enable: bool, speed: int,
+                           wind_area: int) -> bytes:
+    """H7133 SwingLeafController cmd 0x2A (DiyConstant.D=42):
+    ``[enable, (speed<<4)|wind_area]``, ordinary pro.
+
+    APK trace (dex5 h7133/adjust/component/LayoutSwingLeaf.java +
+    dex18 BleProtocolConstants): speed low/mid/high = 1/2/3
+    (D1/E1/C1 = T0/U0/V0), wind area all/top/bottom = 1/2/3
+    (ivAreaAll==F1=W0=1, ivAreaTop==G1=X0=2, ivAreaBottom==H1=Y0=3).
+    Values outside 1..3 have no UI meaning and are refused by the
+    coordinator; the builder keeps the raw nibble range."""
+    _require_family_in(model, ("heater_h7133",), "swing leaf")
+    if not 0 <= speed <= 15 or not 0 <= wind_area <= 15:
+        raise ValueError("speed/wind_area are nibbles (0..15)")
+    return build_frame(PRO_WRITE, 0x2A,
+                       bytes((1 if enable else 0, (speed << 4) | wind_area)))
+
+
+def build_swing_leaf_query(model: str) -> bytes:
+    _require_family_in(model, ("heater_h7133",), "swing leaf")
+    return build_frame(PRO_READ, 0x2A)
+
+
+def parse_swing_leaf_reply(frame: bytes) -> SwingLeafState | None:
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != 0x2A:
+        return None
+    body = parsed[2]
+    return SwingLeafState(body[0] == 1, body[1] >> 4, body[1] & 0x0F)
+
+
+def build_work_status_query(model: str) -> bytes:
+    """H7133 WorkStatusController cmd 0x22; reply body[0]=status.
+    Status value meanings are not labelled in the extract, so
+    only the raw byte is surfaced."""
+    _require_family_in(model, ("heater_h7133",), "work status")
+    return build_frame(PRO_READ, 0x22)
+
+
+def parse_work_status_reply(frame: bytes) -> int | None:
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != 0x22:
+        return None
+    return parsed[2][0]
+
+
+def build_rotate_write(model: str, on: bool) -> bytes:
+    """H7130/H713A RotateController cmd 0x18: ``[1]``/``[0]``."""
+    _require_family_in(model, ("heater_h7130",), "rotate")
+    return build_frame(PRO_WRITE, 0x18, bytes((1 if on else 0,)))
+
+
+def build_rotate_query(model: str) -> bytes:
+    _require_family_in(model, ("heater_h7130",), "rotate")
+    return build_frame(PRO_READ, 0x18)
+
+
+def parse_rotate_reply(frame: bytes) -> bool | None:
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != 0x18:
+        return None
+    return parsed[2][0] != 0
+
+
+@dataclass(frozen=True)
+class NotDisturbState:
+    enable: bool
+    forever: bool
+    start_hour: int
+    start_min: int
+    end_hour: int
+    end_min: int
+
+
+def build_not_disturb_write(model: str, state: NotDisturbState) -> bytes:
+    """H7130 NotDisturbController cmd 0x16:
+    ``[enable startH startM endH endM]``; forever form fills
+    the four time bytes with 0xFF."""
+    _require_family_in(model, ("heater_h7130",), "not-disturb")
+    if state.forever:
+        payload = bytes((1 if state.enable else 0, 0xFF, 0xFF, 0xFF, 0xFF))
+    else:
+        for name, value, hi in (
+                ("start_hour", state.start_hour, 23),
+                ("end_hour", state.end_hour, 23),
+                ("start_min", state.start_min, 59),
+                ("end_min", state.end_min, 59)):
+            if type(value) is not int or not 0 <= value <= hi:
+                raise ValueError(f"{name} must be an int in 0..{hi}")
+        payload = bytes((1 if state.enable else 0, state.start_hour,
+                         state.start_min, state.end_hour, state.end_min))
+    return build_frame(PRO_WRITE, 0x16, payload)
+
+
+def build_not_disturb_query(model: str) -> bytes:
+    _require_family_in(model, ("heater_h7130",), "not-disturb")
+    return build_frame(PRO_READ, 0x16)
+
+
+def parse_not_disturb_reply(frame: bytes) -> NotDisturbState | None:
+    """Enable iff body[0]==1; forever iff body[1]==0xFF (UI then
+    shows 00:00-23:59)."""
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != 0x16:
+        return None
+    body = parsed[2]
+    if body[1] == 0xFF:
+        return NotDisturbState(body[0] == 1, True, 0, 0, 23, 59)
+    return NotDisturbState(body[0] == 1, False,
+                           body[1], body[2], body[3], body[4])
+
+
+@dataclass(frozen=True)
+class WaterLevelState:
+    """H7145-family WaterVieldController (cmd 0x22, read-only).
+
+    APK trace (dex5 h7145): WaterBean(waterVield, enduranceMinute);
+    CurHeaderUI drives a CapacityView progress bar directly with
+    waterVield, defaults it to 100 when absent, and treats
+    <=10 (WaterBean.LITTER_WATER) as low water on old H7145
+    firmware (Support.m).  No unit string is attached in the
+    extract, so the value stays raw with no unit claimed;
+    endurance is minutes (formatTimeToHrsMins(enduranceMinute)).
+    """
+
+    water_vield_raw: int
+    endurance_minutes: int
+
+
+def build_water_level_query(model: str) -> bytes:
+    _require_family_in(model, ("humidifier_h7145",), "water level")
+    return build_frame(PRO_READ, 0x22)
+
+
+def parse_water_level_reply(frame: bytes) -> WaterLevelState | None:
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != 0x22:
+        return None
+    body = parsed[2]
+    return WaterLevelState(body[0], int.from_bytes(body[1:3], "big"))
+
+
+@dataclass(frozen=True)
+class DehumidifierDeviceState:
+    auto_stop_seconds: int
+    dry: bool
+    dry_seconds: int
+    compressor_working: bool
+    fan_working: bool
+    water_pipe_connected: bool
+    drainage: bool
+
+
+def build_dehumidifier_state_query(model: str) -> bytes:
+    """H7151-family DeviceStatusController cmd 0x19, read-only."""
+    _require_family_in(model, ("dehumidifier_h7151",), "device status")
+    return build_frame(PRO_READ, CMD_STATE)
+
+
+def parse_dehumidifier_state_reply(frame: bytes) -> DehumidifierDeviceState | None:
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_STATE:
+        return None
+    b = parsed[2]
+    return DehumidifierDeviceState(
+        auto_stop_seconds=int.from_bytes(b[0:2], "big"),
+        dry=b[2] == 1,
+        dry_seconds=int.from_bytes(b[3:5], "big"),
+        compressor_working=b[5] == 1,
+        fan_working=b[6] == 1,
+        water_pipe_connected=b[7] == 1,
+        drainage=b[8] == 1,
+    )
+
+
+@dataclass(frozen=True)
+class DehumidifierRunState:
+    clean: bool
+    defrost: bool
+    auto_mode_off: bool
+    water_full: bool
+    high_temp_protect: bool
+    long_time_protect: bool
+    low_temp_protect: bool
+    coil_error: bool
+    temp_sensor_error: bool
+    pipe_error: bool
+    water_pump_error: bool
+
+
+def build_dehumidifier_run_query(model: str) -> bytes:
+    """H7151-family AbnormalInfoController read ``AA 17``; the reply
+    body is the RunState bean (dex5 h7151/RunState.java Companion.a
+    parses 11 boolean bytes in field order)."""
+    _require_family_in(model, ("dehumidifier_h7151",), "run state")
+    return build_frame(PRO_READ, CMD_ABNORMAL)
+
+
+def parse_dehumidifier_run_reply(frame: bytes) -> DehumidifierRunState | None:
+    """Eleven boolean bytes (RunState bean order) on cmd 0x17."""
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_ABNORMAL:
+        return None
+    b = parsed[2]
+    flags = [b[i] == 1 for i in range(11)]
+    return DehumidifierRunState(*flags)
+
+
+@dataclass(frozen=True)
+class GearPositionState:
+    """H7140-family gear-position bounds (cmd 0x1C).
+
+    APK trace (dex5 h7140): GearPositionController.parseValidBytes
+    posts (flag, body[0], body[1]); BleOpV1.onGearPositionEvent
+    logs/stores them as lowGearIndex=body[0], highGearIndex=body[1],
+    isHighGear=flag (SkuSp.saveLowGear/saveHighGear);
+    MaualGearSettingAc UI bounds: low >= 1, high <= 8, low < high
+    (add/minus enable rules), defaults low=1 high=8
+    (GearPositionEvent field defaults).  Write is [2,value] for
+    the high bound, [1,value] for the low bound
+    (CommandOpV1: GearPositionController(isHighGear, gearValue)).
+    """
+
+    low: int
+    high: int
+
+    @property
+    def first(self) -> int:  # pre-trace field name, kept as alias
+        return self.low
+
+    @property
+    def second(self) -> int:
+        return self.high
+
+
+def build_gear_position_query(model: str) -> bytes:
+    _require_family_in(model, ("humidifier_h7140",), "gear position")
+    return build_frame(PRO_READ, 0x1C)
+
+
+def build_gear_position_write(model: str, *, flag: bool, value: int) -> bytes:
+    """Write one bound: ``flag`` is isHighGear (True=[2,value] high,
+    False=[1,value] low); value is the gear index (UI range 1..8)."""
+    _require_family_in(model, ("humidifier_h7140",), "gear position")
+    if type(value) is not int or not 1 <= value <= 8:
+        raise ValueError("gear position value must be an int in 1..8")
+    return build_frame(PRO_WRITE, 0x1C,
+                       bytes((2 if flag else 1, value)))
+
+
+def parse_gear_position_reply(frame: bytes) -> GearPositionState | None:
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != 0x1C:
+        return None
+    return GearPositionState(parsed[2][0], parsed[2][1])
+
+
+@dataclass(frozen=True)
+class KettleDiyChild:
+    """One 4-byte kettle DIY slot child.  Temperature x100 in the
+    low 15 bits BE; bit15 = not-memory; then DIY id, brew-open.
+    All-0xFF is unset; parser rejects 0xFF in bytes 1..3."""
+
+    temp_c: float
+    memory: bool
+    diy_id: int
+    brew_open: bool
+
+    def to_bytes(self) -> bytes:
+        raw = int(round(self.temp_c * 100)) & 0x7FFF
+        if not self.memory:
+            raw |= 0x8000
+        return raw.to_bytes(2, "big") + bytes(
+            (_byte(self.diy_id, "diy_id"), 1 if self.brew_open else 0))
+
+    @staticmethod
+    def from_bytes(data: bytes) -> "KettleDiyChild | None":
+        if len(data) < 4 or data[1] == 0xFF or data[2] == 0xFF or data[3] == 0xFF:
+            return None
+        raw = int.from_bytes(data[0:2], "big")
+        return KettleDiyChild(
+            temp_c=(raw & 0x7FFF) / 100, memory=not (raw & 0x8000),
+            diy_id=data[2], brew_open=data[3] != 0)
+
+
+def _kettle_diy_group(model: str, index: int) -> int:
+    _require_family_in(model, ("kettle_h7170",), "kettle DIY")
+    if model.strip().upper() != "H7170":
+        raise InsufficientEvidenceError(
+            "kettle DIY serializer traced for H7170 only")
+    # BleOpV1 queries exactly DiyModeReadController(0) and (1);
+    # ModeDiy stores group1/group2.  No other group is evidenced.
+    if type(index) is not int or index not in (0, 1):
+        raise ValueError("kettle DIY group index must be 0 or 1")
+    return index
+
+
+def build_kettle_diy_write(model: str, index: int,
+                           first: KettleDiyChild | None,
+                           second: KettleDiyChild | None) -> bytes:
+    """H7170 DIY write cmd 0x05: ``[2 group child1 child2]``
+    (10-byte payload).  DIY names are phone-local, never wire.
+    A None child is the unset slot: ModeDiyChild.getBytes fills
+    0xFF when diyId == -1 (dex5 h7170/adjust/ModeDiyChild.java)."""
+    index = _kettle_diy_group(model, index)
+    payload = bytes((2, index))
+    for child in (first, second):
+        payload += b"\xff\xff\xff\xff" if child is None else child.to_bytes()
+    return build_frame(PRO_WRITE, CMD_MODE, payload)
+
+
+def build_kettle_diy_query(model: str, index: int) -> bytes:
+    index = _kettle_diy_group(model, index)
+    return build_frame(PRO_READ, CMD_MODE, bytes((2, index)))
+
+
+@dataclass(frozen=True)
+class KettleDiyGroup:
+    """One DIY group reply: two slots, None = unset (all-0xFF)."""
+
+    group: int
+    first: KettleDiyChild | None
+    second: KettleDiyChild | None
+
+
+def parse_kettle_diy_reply(frame: bytes) -> KettleDiyGroup | None:
+    """``AA 05 [2 group child1 child2]`` (ModeDiy.Companion.a:
+    group = body[1], children from body[2:10]; DiyModeReadController
+    passes the whole body).  Selector 2 / group 0..1 only, so a
+    current-mode reply ([0, mode, ...]) is never claimed."""
+    parsed = parse_frame(frame)
+    if parsed is None or parsed[0] != PRO_READ or parsed[1] != CMD_MODE:
+        return None
+    body = parsed[2]
+    if body[0] != 2 or body[1] not in (0, 1):
+        return None
+    return KettleDiyGroup(
+        group=body[1],
+        first=KettleDiyChild.from_bytes(body[2:6]),
+        second=KettleDiyChild.from_bytes(body[6:10]),
+    )
+
+
+# --------------------------------------------------------------------------
+# Revision gates: pure resolvers from explicit identity inputs.
+# Unresolved identity always refuses (None) -- never guess a
+# variant.  Identity *reads* (goodsType/protocol/firmware frames)
+# are not traced, so callers must supply identity from a proven
+# source; these functions only encode the evidenced tables.
+# --------------------------------------------------------------------------
+
+def resolve_heater_auto_variant(model: str, *, goods_type: int | None = None,
+                                protocol: float | None = None) -> str | None:
+    """h7135 Support.F: goods 153 needs protocol>=1.2 for the new
+    layout; 214/215/222/237/252 always new; H7136/37/38/3D/3E
+    take new layout by SKU list.  Anything else: None (refuse)."""
+    model = model.strip().upper()
+    if model in ("H7136", "H7137", "H7138", "H713D", "H713E"):
+        return "new"
+    if goods_type in (214, 215, 222, 237, 252):
+        return "new"
+    if goods_type == 153 and protocol is not None:
+        return "new" if protocol >= 1.2 else "old"
+    return None
+
+
+def resolve_h7151_lock_pro(*, constructor_flag: bool | None = None) -> int | None:
+    """LockControllerV1 pro depends on an unobserved constructor
+    flag (0x33 vs sync 0x3A); unresolved flag refuses."""
+    if constructor_flag is None:
+        return None
+    return PRO_WRITE_SYNC if constructor_flag else PRO_WRITE
+
+
+def resolve_h5083_feature_gate(*, hard: int | None = None,
+                               soft: int | None = None) -> bool | None:
+    """H5083 child-lock/indicator UI gate hard>=10003, soft>=40100.
+    Unknown versions refuse (None), they do not pass."""
+    if hard is None or soft is None:
+        return None
+    return hard >= 10003 and soft >= 40100

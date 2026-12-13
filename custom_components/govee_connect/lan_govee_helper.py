@@ -7,11 +7,10 @@ Scene frames are built by ``lan_ptreal_protocol`` (the evidenced ptReal
 encoder): a scene with a parameter blob becomes 0xA3 parameter frames
 plus the activation frame, and a parameter-less scene is the single
 activation frame.  Parameter-less scenes are real library entries and
-must not be dropped.  Music modes are deliberately not built here:
-which models accept a music frame over LAN is per-model capability
-evidence this helper does not have, so music stays gated off in the
-LAN coordinator (``supports_music_modes`` is False) rather than being
-offered as a pseudo-effect.
+must not be dropped.  Music modes are not built here: LAN music
+acceptance is per-model evidence.  The one evidenced model, H6022
+(dvdavd BLE captures), is wired in the LAN coordinator via
+``lan_h6022_protocol``; every other LAN model stays music-off.
 
 Internet rule (explicit, no surprises): loading scenes NEVER uses the
 network by default.  ``load_model_scenes`` / ``build_model_effect_list``
@@ -307,7 +306,8 @@ class GoveeHelper:
         used instead and the failure is logged, so a refresh attempt
         cannot break a working offline setup.  Only scenes with
         actual ptReal frames are selectable (parameter-less scenes
-        included).  No music pseudo-effects are appended.
+        included).  No music pseudo-effects are appended here (H6022 music
+        is added by the LAN coordinator, gated to that SKU).
         """
         if refresh:
             try:

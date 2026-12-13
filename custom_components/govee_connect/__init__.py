@@ -77,7 +77,7 @@ BLE_PLATFORMS = [Platform.LIGHT, Platform.NUMBER, Platform.SELECT, Platform.SENS
 LAN_PLATFORMS = [Platform.BINARY_SENSOR, Platform.LIGHT]
 CLOUD_PLATFORMS = [Platform.LIGHT, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 PASSIVE_SENSOR_PLATFORMS = [Platform.BINARY_SENSOR, Platform.EVENT, Platform.SENSOR]
-APPLIANCE_PLATFORMS = [Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
+APPLIANCE_PLATFORMS = [Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 _LEGACY_ENTITY_SUFFIXES = {
     "_active_mode",
     "_blank_screen",
@@ -242,6 +242,16 @@ def _addr(entry: GoveeBLEConfigEntry) -> str:
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> bool:
+    if entry.version > 8:
+        # Entry written by a newer release: never silently downgrade
+        # it to this release's schema (options/data could be lost).
+        # Returning False leaves the entry unloaded, data untouched.
+        _LOGGER.error(
+            "Config entry %s is version %s, newer than supported "
+            "version 8; not migrating or loading it",
+            entry.entry_id, entry.version,
+        )
+        return False
     options = dict(entry.options)
     if entry.version < 2:
         options = {k: v for k, v in options.items() if k != _LEGACY_EXPERIMENTAL_OPTION}
@@ -357,20 +367,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
                 )
             _routing_register(hass, entry)
 
-        entry.runtime_data = await GoveeLANCoordinator.async_create(
-            hass,
-            lan_ip,
-            sku,
-            entry.unique_id,
-            expected_device_id=entry.data.get(CONF_LAN_DEVICE_ID) or None,
-            on_identity_captured=_persist_lan_identity,
-        )
-        await entry.runtime_data.async_setup()
-        # Register routing before entities can issue commands, so
-        # the preference guard never sees an unregistered entry
-        # (fail-open window, M7).
-        _routing_register(hass, entry)
-        await hass.config_entries.async_forward_entry_setups(entry, LAN_PLATFORMS)
+        try:
+            entry.runtime_data = await GoveeLANCoordinator.async_create(
+                hass,
+                lan_ip,
+                sku,
+                entry.unique_id,
+                expected_device_id=entry.data.get(CONF_LAN_DEVICE_ID) or None,
+                on_identity_captured=_persist_lan_identity,
+            )
+            await entry.runtime_data.async_setup()
+            # Register routing before entities can issue commands, so
+            # the preference guard never sees an unregistered entry
+            # (fail-open window, M7).
+            _routing_register(hass, entry)
+            await hass.config_entries.async_forward_entry_setups(entry, LAN_PLATFORMS)
+        except Exception:
+            # Partial-setup leak (lifecycle matrix): a failed LAN
+            # setup must not leave the shared UDP hub/liveness
+            # timer or a routing registration behind for an entry
+            # HA considers not loaded -- a retry would double them.
+            _routing_unregister(hass, entry)
+            coordinator = getattr(entry, "runtime_data", None)
+            if coordinator is not None:
+                coordinator.cleanup()
+            raise
         return True
     raw_model = entry.data.get(CONF_MODEL)
     if isinstance(raw_model, str) and sensor_model_from_ble_name(raw_model) is not None:
@@ -456,6 +477,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeBLEConfigEntry) -> 
         h6102_hardware=configured_hardware if model == "H6102" and isinstance(configured_hardware, str) else None,
         h6102_pact=entry.data.get(CONF_H6102_PACT) if model == "H6102" else None,
     )
+    try:
+        return await _async_setup_ble_entry(hass, entry, coordinator, model)
+    except Exception:
+        # Partial-setup leak: first-refresh/platform failure must
+        # not leave keep-alive/disconnect timers or a routing
+        # registration behind (same rule as cloud/appliance/LAN).
+        _routing_unregister(hass, entry)
+        await coordinator.async_shutdown()
+        raise
+
+
+async def _async_setup_ble_entry(hass, entry, coordinator, model) -> bool:
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     if effect_backend := get_effect_backend(hass):

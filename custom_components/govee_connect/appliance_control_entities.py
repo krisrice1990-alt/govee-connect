@@ -16,6 +16,10 @@ import math
 from typing import Any
 
 from bleak.exc import BleakError
+from homeassistant.components.binary_sensor import (
+    BinarySensorDeviceClass,
+    BinarySensorEntity,
+)
 from homeassistant.components.number import (
     NumberDeviceClass,
     NumberEntity,
@@ -400,6 +404,96 @@ class GoveeApplianceModeSelect(
             raise _control_error(err) from err
 
 
+class GoveeApplianceOptionSelect(
+    _ProjectionMixin, GoveeApplianceEntity, SelectEntity
+):
+    """Fixed-option bean select (H7133 swing speed / wind area).
+
+    Options are the APK UI labels; values are the wire nibbles
+    (speed low/mid/high=1/2/3, wind area all/top/bottom=1/2/3).
+    """
+
+    _OPTIONS: dict[str, dict[str, int]] = {
+        "swing_speed": {"low": 1, "mid": 2, "high": 3},
+        "swing_wind_area": {"all": 1, "top": 2, "bottom": 3},
+    }
+    _NAMES = {"swing_speed": "Swing Speed",
+              "swing_wind_area": "Swing Wind Area"}
+
+    def __init__(self, coordinator: GoveeApplianceCoordinator, key: str) -> None:
+        super().__init__(coordinator, f"appliance_select_{key}",
+                         self._NAMES[key])
+        self._key = key
+        self._attr_options = list(self._OPTIONS[key])
+        self._projection_instance = key
+        self._projection_operation = f"appliance_select_{key}"
+
+    def _local_value(self) -> str | None:
+        swing = getattr(self.coordinator, "swing_leaf", None)
+        if swing is None:
+            return None
+        raw = swing.speed if self._key == "swing_speed" else swing.wind_area
+        for name, value in self._OPTIONS[self._key].items():
+            if value == raw:
+                return name
+        return None
+
+    def _value_supported(self, value: Any) -> bool:
+        return isinstance(value, str) and value in self._OPTIONS[self._key] \
+            and getattr(self.coordinator, "swing_leaf", None) is not None
+
+    def _expected_kind(self, value: Any) -> CommandKind:
+        return CommandKind.ABSOLUTE
+
+    async def _execute_routed(self, command: RoutedCommand) -> None:
+        self._require_routed_command(command)
+        await self._set_local(str(command.value))
+
+    @property
+    def current_option(self) -> str | None:
+        projected = self._projected_value()
+        if projected in self._attr_options:
+            return projected
+        return self._local_value()
+
+    @property
+    def available(self) -> bool:
+        return super().available or _cloud_available(self)
+
+    async def _set_local(self, option: str) -> None:
+        value = self._OPTIONS[self._key][option]
+        if self._key == "swing_speed":
+            await self.coordinator.async_set_swing_leaf(speed=value)
+        else:
+            await self.coordinator.async_set_swing_leaf(wind_area=value)
+
+    async def async_select_option(self, option: str) -> None:
+        if option not in self._attr_options:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="invalid_control_request")
+        command = RoutedCommand(
+            operation=Operation(f"appliance_select_{self._key}",
+                                CommandKind.ABSOLUTE),
+            instance=self._key,
+            value=option,
+        )
+        if getattr(self.coordinator, "swing_leaf", None) is None:
+            # Unknown compound state: direct path refuses with the
+            # reason; no routed expectation is recorded.
+            try:
+                await self._set_local(option)
+            except (BleakError, ValueError, TimeoutError) as err:
+                raise _control_error(err) from err
+            return
+        if await _dispatch(self, command, lambda: self._set_local(option)):
+            return
+        try:
+            await self._set_local(option)
+        except (BleakError, ValueError, TimeoutError) as err:
+            raise _control_error(err) from err
+
+
 # --------------------------------------------------------------------------
 # Number: gear, targets, durations, timer time, ice size
 # --------------------------------------------------------------------------
@@ -419,6 +513,23 @@ _NUMBER_SPECS: dict[str, tuple[str, float, float, float, str | None]] = {
     "keep_warm_minutes": ("Keep Warm Minutes", 0, 1440, 1, "min"),
     "kettle_temperature": ("Target Temperature", 0, 100, 1, "°C"),
     "ice_size": ("Ice Size", 0, 255, 1, None),
+    # Bean numbers (pass 2).  Bounds are the APK UI/wire ranges:
+    # fog gear 0..2, custom minutes -1 sentinel/0..1440 (the number
+    # offers 0..1440; -1 stays a device-reported unset state),
+    # voice volume is a raw byte (no unit/range label in the APK
+    # extract), gear-position bounds 1..8, DIY slot temperature is
+    # whole degrees C (ModeDiyChild temperatureValue int).
+    "custom_fog_level": ("Custom Fog Level", 0, 2, 1, None),
+    "custom_fog_minutes": ("Custom Fog Minutes", 0, 1440, 1, "min"),
+    "custom_lighting_minutes": ("Custom Lighting Minutes", 0, 1440, 1, "min"),
+    "custom_voice_minutes": ("Custom Voice Minutes", 0, 1440, 1, "min"),
+    "custom_voice_volume": ("Custom Voice Volume", 0, 255, 1, None),
+    "gear_position_low": ("Low Gear Position", 1, 8, 1, None),
+    "gear_position_high": ("High Gear Position", 1, 8, 1, None),
+    "kettle_diy_1_temperature": ("DIY 1 Temperature", 0, 100, 1, "°C"),
+    "kettle_diy_2_temperature": ("DIY 2 Temperature", 0, 100, 1, "°C"),
+    "kettle_diy_3_temperature": ("DIY 3 Temperature", 0, 100, 1, "°C"),
+    "kettle_diy_4_temperature": ("DIY 4 Temperature", 0, 100, 1, "°C"),
 }
 
 
@@ -437,7 +548,8 @@ class GoveeApplianceNumber(
         self._attr_native_unit_of_measurement = unit
         if key == "auto_humidity":
             self._attr_device_class = NumberDeviceClass.HUMIDITY
-        if key in ("constant_temperature", "kettle_temperature"):
+        if key in ("constant_temperature", "kettle_temperature") or \
+                key.startswith("kettle_diy_"):
             self._attr_device_class = NumberDeviceClass.TEMPERATURE
         # Constant-temperature target and its on/off switch share a
         # key name but not a meaning; keep their projection
@@ -446,6 +558,28 @@ class GoveeApplianceNumber(
             "target_temperature" if key == "constant_temperature" else key
         )
         self._projection_operation = f"appliance_number_{key}"
+
+    def _bean_state_known(self) -> bool:
+        """Whether a bean write now can preserve every other field.
+
+        Bean numbers edit one field of a compound payload; until a
+        device reply is known the coordinator refuses, so the
+        entity must not claim routed support either (H9).
+        """
+        coord = self.coordinator
+        if self._key.startswith("custom_"):
+            kind = self._key.split("_")[1]
+            return kind in getattr(coord, "h7161_custom", {})
+        if self._key.startswith("gear_position_"):
+            return getattr(coord, "gear_position", None) is not None
+        if self._key.startswith("kettle_diy_"):
+            slot = int(self._key.split("_")[2]) - 1
+            group = getattr(coord, "kettle_diy", {}).get(slot // 2)
+            if group is None:
+                return False
+            child = group.first if slot % 2 == 0 else group.second
+            return child is not None
+        return True
 
     def _pending_only(self) -> bool:
         """True when setting this number now sends zero frames (H9).
@@ -457,6 +591,8 @@ class GoveeApplianceNumber(
         nobody sent.
         """
         coord = self.coordinator
+        if not self._bean_state_known():
+            return True
         if self._key in ("shake_speed", "shake_angle"):
             return coord.shake_on is not True
         if self._key == "delay_minutes":
@@ -535,6 +671,30 @@ class GoveeApplianceNumber(
             return coord.kettle_target_temp_c
         if self._key == "ice_size":
             return coord.ice_size
+        if self._key.startswith("custom_"):
+            kind = self._key.split("_")[1]
+            state = getattr(coord, "h7161_custom", {}).get(kind)
+            if state is None:
+                return None
+            if self._key == "custom_fog_level":
+                return state.level
+            if self._key == "custom_voice_volume":
+                return state.voice_volume
+            # -1 is the APK unset sentinel, not a duration to show.
+            return state.minutes if state.minutes >= 0 else None
+        if self._key == "gear_position_low":
+            position = getattr(coord, "gear_position", None)
+            return position.low if position else None
+        if self._key == "gear_position_high":
+            position = getattr(coord, "gear_position", None)
+            return position.high if position else None
+        if self._key.startswith("kettle_diy_"):
+            slot = int(self._key.split("_")[2]) - 1
+            group = getattr(coord, "kettle_diy", {}).get(slot // 2)
+            if group is None:
+                return None
+            child = group.first if slot % 2 == 0 else group.second
+            return child.temp_c if child is not None else None
         return None
 
     @property
@@ -553,6 +713,26 @@ class GoveeApplianceNumber(
                 "target_is_fahrenheit":
                     self.coordinator.constant_temp.target_is_fahrenheit,
             }
+        if self._key.startswith("kettle_diy_"):
+            slot = int(self._key.split("_")[2]) - 1
+            group = getattr(self.coordinator, "kettle_diy", {}).get(slot // 2)
+            child = None
+            if group is not None:
+                child = group.first if slot % 2 == 0 else group.second
+            if child is not None:
+                # DIY names are phone-local in the APK, never wire;
+                # the id/memory/brew flags are the device state.
+                return {"diy_id": child.diy_id, "memory": child.memory,
+                        "brew_open": child.brew_open}
+        if self._key.startswith("custom_"):
+            kind = self._key.split("_")[1]
+            state = getattr(self.coordinator, "h7161_custom", {}).get(kind)
+            if state is not None:
+                attrs: dict[str, Any] = {
+                    "leave_seconds": state.leave_seconds}
+                if kind == "voice":
+                    attrs["voice_code"] = state.voice_code
+                return attrs
         return None
 
     @property
@@ -590,7 +770,10 @@ class GoveeApplianceNumber(
                     "Cloud only is set for this device, so this "
                     "pending local setting was not stored"
                 )
-            await self._set_local(value)
+            try:
+                await self._set_local(value)
+            except (BleakError, ValueError, TimeoutError) as err:
+                raise _control_error(err) from err
             return
         if await _dispatch(self, command, lambda: self._set_local(value)):
             return
@@ -639,6 +822,22 @@ class GoveeApplianceNumber(
             await coord.async_set_kettle_mode_temp(temp_c=int(value))
         elif self._key == "ice_size":
             await coord.async_set_ice_size(int(value))
+        elif self._key == "custom_fog_level":
+            await coord.async_set_h7161_custom("fog", level=int(value))
+        elif self._key.startswith("custom_") and \
+                self._key.endswith("_minutes"):
+            await coord.async_set_h7161_custom(
+                self._key.split("_")[1], minutes=int(value))
+        elif self._key == "custom_voice_volume":
+            await coord.async_set_h7161_custom(
+                "voice", voice_volume=int(value))
+        elif self._key == "gear_position_low":
+            await coord.async_set_gear_position(low=int(value))
+        elif self._key == "gear_position_high":
+            await coord.async_set_gear_position(high=int(value))
+        elif self._key.startswith("kettle_diy_"):
+            slot = int(self._key.split("_")[2]) - 1
+            await coord.async_set_kettle_diy_slot(slot, temp_c=int(value))
 
 
 # --------------------------------------------------------------------------
@@ -652,6 +851,11 @@ _SWITCH_NAMES = {
     "timer": "Timer",
     "delay_start": "Delay Start",
     "keep_warm": "Keep Warm",
+    "custom_lighting": "Custom Lighting",
+    "custom_voice": "Custom Voice",
+    "swing_leaf": "Swing Leaf",
+    "rotate": "Rotate",
+    "not_disturb": "Do Not Disturb",
 }
 
 
@@ -698,6 +902,38 @@ class GoveeApplianceControlSwitch(
             return coord.delay_start.is_on if coord.delay_start else None
         if self._key == "keep_warm":
             return coord.keep_warm.is_keep_warm if coord.keep_warm else None
+        if self._key in ("custom_lighting", "custom_voice"):
+            kind = self._key.split("_")[1]
+            state = getattr(coord, "h7161_custom", {}).get(kind)
+            return state.on if state is not None else None
+        if self._key == "swing_leaf":
+            swing = getattr(coord, "swing_leaf", None)
+            return swing.enable if swing is not None else None
+        if self._key == "rotate":
+            return getattr(coord, "rotate_on", None)
+        if self._key == "not_disturb":
+            disturb = getattr(coord, "not_disturb", None)
+            return disturb.enable if disturb is not None else None
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self._key == "not_disturb":
+            disturb = getattr(self.coordinator, "not_disturb", None)
+            if disturb is not None:
+                return {
+                    "forever": disturb.forever,
+                    "start": f"{disturb.start_hour:02d}:"
+                             f"{disturb.start_min:02d}",
+                    "end": f"{disturb.end_hour:02d}:"
+                           f"{disturb.end_min:02d}",
+                }
+        if self._key in ("custom_lighting", "custom_voice"):
+            kind = self._key.split("_")[1]
+            state = getattr(self.coordinator, "h7161_custom", {}).get(kind)
+            if state is not None:
+                return {"minutes": state.minutes,
+                        "leave_seconds": state.leave_seconds}
         return None
 
     @property
@@ -752,6 +988,15 @@ class GoveeApplianceControlSwitch(
             await coord.async_set_delay_start(enabled)
         elif self._key == "keep_warm":
             await coord.async_set_keep_warm(enabled)
+        elif self._key in ("custom_lighting", "custom_voice"):
+            await coord.async_set_h7161_custom(
+                self._key.split("_")[1], on=enabled)
+        elif self._key == "swing_leaf":
+            await coord.async_set_swing_leaf(enable=enabled)
+        elif self._key == "rotate":
+            await coord.async_set_rotate(enabled)
+        elif self._key == "not_disturb":
+            await coord.async_set_not_disturb(enable=enabled)
 
 
 # --------------------------------------------------------------------------
@@ -768,6 +1013,10 @@ class GoveeApplianceControlSensor(GoveeApplianceEntity, SensorEntity):
             "equipment_status": "Equipment Status",
             "constant_temperature": "Constant Temperature Target",
             "current_mode": "Current Mode",
+            "water_level": "Water Level",
+            "water_endurance": "Water Endurance",
+            "dehumidifier_auto_stop": "Auto Stop",
+            "dehumidifier_dry_seconds": "Dry Time",
         }
         super().__init__(coordinator, f"appliance_sensor_{key}", names[key])
         self._key = key
@@ -776,6 +1025,12 @@ class GoveeApplianceControlSensor(GoveeApplianceEntity, SensorEntity):
             self._attr_options = ["ok", "replace"]
         if key == "constant_temperature":
             self._attr_device_class = SensorDeviceClass.TEMPERATURE
+        if key == "water_endurance":
+            # enduranceMinute: minutes, no device class claimed.
+            self._attr_native_unit_of_measurement = "min"
+        if key in ("dehumidifier_auto_stop", "dehumidifier_dry_seconds"):
+            self._attr_native_unit_of_measurement = "s"
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property
     def native_value(self) -> Any:
@@ -795,6 +1050,20 @@ class GoveeApplianceControlSensor(GoveeApplianceEntity, SensorEntity):
                     if coord.constant_temp else None)
         if self._key == "current_mode":
             return coord.mode_state.mode if coord.mode_state else None
+        if self._key == "water_level":
+            # Raw waterVield byte: APK drives a progress bar with it
+            # and defaults 100, but attaches no unit; none claimed.
+            water = getattr(coord, "water_level", None)
+            return water.water_vield_raw if water is not None else None
+        if self._key == "water_endurance":
+            water = getattr(coord, "water_level", None)
+            return water.endurance_minutes if water is not None else None
+        if self._key == "dehumidifier_auto_stop":
+            state = getattr(coord, "dehumidifier_state", None)
+            return state.auto_stop_seconds if state is not None else None
+        if self._key == "dehumidifier_dry_seconds":
+            state = getattr(coord, "dehumidifier_state", None)
+            return state.dry_seconds if state is not None else None
         return None
 
     @property
@@ -813,7 +1082,89 @@ class GoveeApplianceControlSensor(GoveeApplianceEntity, SensorEntity):
                 "target_is_fahrenheit":
                     coord.constant_temp.target_is_fahrenheit,
             }
+        if self._key == "water_level":
+            water = getattr(coord, "water_level", None)
+            if water is not None:
+                # WaterBean.LITTER_WATER=10 low-water threshold.
+                return {"low_water": water.water_vield_raw <= 10,
+                        "endurance_minutes": water.endurance_minutes}
         return None
+
+
+# --------------------------------------------------------------------------
+# Binary sensor: H7151 device/run state (read-only)
+# --------------------------------------------------------------------------
+
+_BINARY_SPECS: dict[str, tuple[str, str, str | None, bool]] = {
+    # key -> (name, state source, device class, diagnostic)
+    "dehumidifier_dry": ("Dry", "state", None, False),
+    "compressor_working": ("Compressor Working", "state", "running", False),
+    "fan_working": ("Fan Working", "state", "running", False),
+    "water_pipe_connected": ("Water Pipe Connected", "state",
+                             "connectivity", False),
+    "drainage": ("Drainage", "state", None, False),
+    "dehumidifier_clean": ("Clean", "run", None, True),
+    "dehumidifier_defrost": ("Defrost", "run", None, True),
+    "dehumidifier_auto_mode_off": ("Auto Mode Off", "run", None, True),
+    "water_full": ("Water Full", "run", "problem", False),
+    "high_temp_protect": ("High Temperature Protection", "run",
+                          "problem", True),
+    "long_time_protect": ("Long Time Protection", "run", "problem", True),
+    "low_temp_protect": ("Low Temperature Protection", "run",
+                         "problem", True),
+    "coil_error": ("Coil Error", "run", "problem", True),
+    "temp_sensor_error": ("Temperature Sensor Error", "run",
+                          "problem", True),
+    "pipe_error": ("Pipe Error", "run", "problem", True),
+    "water_pump_error": ("Water Pump Error", "run", "problem", True),
+}
+_BINARY_FIELDS = {
+    "dehumidifier_dry": "dry",
+    "dehumidifier_clean": "clean",
+    "dehumidifier_defrost": "defrost",
+    "dehumidifier_auto_mode_off": "auto_mode_off",
+}
+_BINARY_CLASSES = {
+    "running": BinarySensorDeviceClass.RUNNING,
+    "connectivity": BinarySensorDeviceClass.CONNECTIVITY,
+    "problem": BinarySensorDeviceClass.PROBLEM,
+}
+
+
+class GoveeApplianceBinarySensor(GoveeApplianceEntity, BinarySensorEntity):
+    """One read-only H7151 DeviceState/RunState boolean."""
+
+    def __init__(self, coordinator: GoveeApplianceCoordinator, key: str) -> None:
+        name, source, device_class, diagnostic = _BINARY_SPECS[key]
+        super().__init__(coordinator, f"appliance_binary_{key}", name)
+        self._key = key
+        self._source = source
+        if device_class in _BINARY_CLASSES:
+            self._attr_device_class = _BINARY_CLASSES[device_class]
+        if diagnostic:
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def is_on(self) -> bool | None:
+        coord = self.coordinator
+        state = getattr(
+            coord,
+            "dehumidifier_state" if self._source == "state"
+            else "dehumidifier_run",
+            None,
+        )
+        if state is None:
+            return None
+        return bool(getattr(state, _BINARY_FIELDS.get(self._key, self._key)))
+
+
+def appliance_binary_sensor_entities(
+    coordinator: GoveeApplianceCoordinator,
+) -> list[GoveeApplianceBinarySensor]:
+    if "dehumidifier_state" not in appliance_features(coordinator.model):
+        return []
+    return [GoveeApplianceBinarySensor(coordinator, key)
+            for key in _BINARY_SPECS]
 
 
 # --------------------------------------------------------------------------
@@ -823,10 +1174,15 @@ class GoveeApplianceControlSensor(GoveeApplianceEntity, SensorEntity):
 
 def appliance_select_entities(
     coordinator: GoveeApplianceCoordinator,
-) -> list[GoveeApplianceModeSelect]:
+) -> list[Any]:
+    entities: list[Any] = []
     if "mode" in appliance_features(coordinator.model):
-        return [GoveeApplianceModeSelect(coordinator)]
-    return []
+        entities.append(GoveeApplianceModeSelect(coordinator))
+    if "swing_leaf" in appliance_features(coordinator.model):
+        entities.append(GoveeApplianceOptionSelect(coordinator, "swing_speed"))
+        entities.append(
+            GoveeApplianceOptionSelect(coordinator, "swing_wind_area"))
+    return entities
 
 
 def appliance_number_entities(
@@ -853,6 +1209,16 @@ def appliance_number_entities(
         keys.append("kettle_temperature")
     if "ice_size" in features:
         keys.append("ice_size")
+    if "h7161_custom" in features:
+        keys.extend([
+            "custom_fog_level", "custom_fog_minutes",
+            "custom_lighting_minutes", "custom_voice_minutes",
+            "custom_voice_volume",
+        ])
+    if "gear_position" in features:
+        keys.extend(["gear_position_low", "gear_position_high"])
+    if "kettle_diy" in features:
+        keys.extend(f"kettle_diy_{slot}_temperature" for slot in (1, 2, 3, 4))
     return [GoveeApplianceNumber(coordinator, key) for key in keys]
 
 
@@ -874,6 +1240,14 @@ def appliance_switch_entities(
         keys.append("delay_start")
     if "keep_warm" in features:
         keys.append("keep_warm")
+    if "h7161_custom" in features:
+        keys.extend(["custom_lighting", "custom_voice"])
+    if "swing_leaf" in features:
+        keys.append("swing_leaf")
+    if "rotate" in features:
+        keys.append("rotate")
+    if "not_disturb" in features:
+        keys.append("not_disturb")
     return [GoveeApplianceControlSwitch(coordinator, key) for key in keys]
 
 
@@ -896,6 +1270,10 @@ def appliance_sensor_entities(
             and coordinator.family is not None \
             and coordinator.family.family == "purifier_h7126":
         keys.append("current_mode")
+    if "water_level" in features:
+        keys.extend(["water_level", "water_endurance"])
+    if "dehumidifier_state" in features:
+        keys.extend(["dehumidifier_auto_stop", "dehumidifier_dry_seconds"])
     return [GoveeApplianceControlSensor(coordinator, key) for key in keys]
 
 
@@ -908,4 +1286,5 @@ def appliance_control_entities(
         "number": appliance_number_entities(coordinator),
         "switch": appliance_switch_entities(coordinator),
         "sensor": appliance_sensor_entities(coordinator),
+        "binary_sensor": appliance_binary_sensor_entities(coordinator),
     }

@@ -27,6 +27,7 @@ from .light_commands import (
     build_segment_paint,
     scale_segment_groups,
 )
+from .lan_h6022_protocol import H6022_MATRIX_LED_COUNT, H6022_MATRIX_MODES
 from .native_profile_controls import apply_active_video_mode
 from .schema_compat import vol
 
@@ -86,6 +87,65 @@ _SET_SEGMENT_COLOR_TEMP_SCHEMA: VolDictType = {
 }
 
 
+def _led_index(value: int | str) -> int:
+    """H6022 matrix LED index 0..131 (132 LEDs, dvdavd const.py)."""
+    try:
+        if isinstance(value, str):
+            value = int(value)
+        if type(value) is not int or not 0 <= value < H6022_MATRIX_LED_COUNT:
+            raise ValueError(
+                f"LED indices must be integers from 0 to "
+                f"{H6022_MATRIX_LED_COUNT - 1}")
+    except (TypeError, ValueError) as err:
+        raise vol.Invalid(str(err)) from err
+    return value
+
+
+def _byte_value(name: str, maximum: int = 0xFF):
+    def _validate(value: int | str) -> int:
+        try:
+            if isinstance(value, str):
+                value = int(value)
+            if type(value) is not int or not 0 <= value <= maximum:
+                raise ValueError(f"{name} must be an integer in 0..{maximum}")
+        except (TypeError, ValueError) as err:
+            raise vol.Invalid(str(err)) from err
+        return value
+
+    return _validate
+
+
+_MATRIX_GROUP = {
+    vol.Required("leds"): vol.All([_led_index], vol.Length(min=1)),
+    vol.Required("rgb_color"): _RGB,
+}
+_MATRIX_MODE = vol.In(sorted(H6022_MATRIX_MODES))
+_H6022_MATRIX_SCHEMA: VolDictType = {
+    vol.Required("groups"): vol.All([_MATRIX_GROUP], vol.Length(min=1)),
+    vol.Optional("level", default=100): _byte_value("level", 100),
+    vol.Optional("mode", default="twinkle"): _MATRIX_MODE,
+    vol.Optional("rate", default=0x50): _byte_value("rate"),
+    vol.Optional("background", default=(0, 0, 0)): _RGB,
+    vol.Optional("bg_brightness", default=0): _byte_value("bg_brightness", 100),
+}
+_H6022_MATRIX_MULTI_SCHEMA: VolDictType = {
+    vol.Required("blocks"): vol.All(
+        [
+            {
+                vol.Required("groups"): vol.All(
+                    [_MATRIX_GROUP], vol.Length(min=1)),
+                vol.Optional("level", default=100): _byte_value("level", 100),
+                vol.Optional("mode", default="twinkle"): _MATRIX_MODE,
+                vol.Optional("rate", default=0x50): _byte_value("rate"),
+            }
+        ],
+        vol.Length(min=1),
+    ),
+    vol.Optional("background", default=(0, 0, 0)): _RGB,
+    vol.Optional("bg_brightness", default=0): _byte_value("bg_brightness", 100),
+}
+
+
 def async_register_light_services(hass: HomeAssistant) -> None:
     """Register light entity services before config entries are loaded."""
     service.async_register_platform_entity_service(
@@ -106,6 +166,25 @@ def async_register_light_services(hass: HomeAssistant) -> None:
         supports_response=SupportsResponse.ONLY,
     )
     async_register_dreamview_services(hass)
+    # H6022 LAN matrix scenes: registered for every light entity so
+    # a wrong target refuses with the SKU/transport reason instead
+    # of silently doing nothing; only the LAN H6022 entity sends.
+    service.async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        "set_h6022_matrix_scene",
+        entity_domain=Platform.LIGHT,
+        func="async_set_h6022_matrix_scene",
+        schema=_H6022_MATRIX_SCHEMA,
+    )
+    service.async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        "set_h6022_matrix_scene_multi",
+        entity_domain=Platform.LIGHT,
+        func="async_set_h6022_matrix_scene_multi",
+        schema=_H6022_MATRIX_MULTI_SCHEMA,
+    )
     for name, schema, method in (
         ("swap_light_bars", {}, "async_swap_light_bars"),
         ("paint_segments", _PAINT_SEGMENTS_SCHEMA, "async_paint_segments"),
@@ -159,6 +238,16 @@ class _GoveeLightOwner:
 
 class _GoveeLightServicesMixin(_GoveeLightOwner):
     """Entity-service methods for the Govee BLE light."""
+
+    async def async_set_h6022_matrix_scene(self, **kwargs: Any) -> None:
+        raise ServiceValidationError(
+            "H6022 matrix scenes are evidenced over LAN only; "
+            "this Bluetooth light cannot send them, nothing was sent")
+
+    async def async_set_h6022_matrix_scene_multi(self, **kwargs: Any) -> None:
+        raise ServiceValidationError(
+            "H6022 matrix scenes are evidenced over LAN only; "
+            "this Bluetooth light cannot send them, nothing was sent")
 
     async def async_swap_light_bars(self) -> None:
         self.coordinator._enforce_not_cloud_only("local Bluetooth swap light bars")

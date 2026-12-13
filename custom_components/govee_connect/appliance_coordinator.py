@@ -40,6 +40,15 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from .appliance_family_protocol import (
     AirQualityState,
+    CustomScheduleState,
+    DehumidifierDeviceState,
+    DehumidifierRunState,
+    GearPositionState,
+    KettleDiyChild,
+    KettleDiyGroup,
+    NotDisturbState,
+    SwingLeafState,
+    WaterLevelState,
     AutoHumidityState,
     ConstantTempState,
     DelayStartState,
@@ -56,41 +65,65 @@ from .appliance_family_protocol import (
     build_child_lock_write,
     build_constant_temp_query,
     build_constant_temp_write,
+    build_dehumidifier_run_query,
+    build_dehumidifier_state_query,
     build_delay_start_query,
     build_delay_start_write,
     build_equipment_status_query,
     build_filter_query,
+    build_gear_position_query,
+    build_gear_position_write,
     build_gear_write,
     build_h7105_shake_write,
+    build_h7161_custom_query,
+    build_h7161_custom_write,
     build_heater_auto_write,
     build_ice_size_query,
     build_ice_size_write,
     build_keep_warm_query,
     build_keep_warm_write,
+    build_kettle_diy_query,
+    build_kettle_diy_write,
     build_kettle_mode_temp_write,
     build_mode_query,
     build_mode_value_write,
+    build_not_disturb_query,
+    build_not_disturb_write,
+    build_rotate_query,
+    build_rotate_write,
     build_shake_query,
     build_shake_write,
     build_state_query,
+    build_swing_leaf_query,
+    build_swing_leaf_write,
     build_timer_group_query,
     build_timer_group_write,
+    build_water_level_query,
     family_for_model,
     parse_air_quality_reply,
     parse_air_quality_value_reply,
     parse_auto_humidity_reply,
     parse_child_lock_reply,
     parse_constant_temp_reply,
+    parse_dehumidifier_run_reply,
+    parse_dehumidifier_state_reply,
     parse_delay_start_reply,
     parse_equipment_status_reply,
     parse_filter_reply,
+    parse_gear_position_reply,
     parse_gear_reply,
+    parse_h7161_custom_reply,
     parse_h7105_shake_reply,
     parse_ice_size_reply,
     parse_keep_warm_reply,
+    parse_kettle_diy_reply,
     parse_mode_reply,
+    parse_not_disturb_reply,
+    parse_rotate_reply,
     parse_shake_reply,
+    parse_swing_leaf_reply,
     parse_timer_group_reply,
+    parse_water_level_reply,
 )
 from .appliance_protocol import (
     build_h7172_power_query,
@@ -119,6 +152,15 @@ from .plug_protocol import (
     CMD_READ_SECRET_KEY,
     ElectricReading,
     PlugSessionState,
+    build_child_lock_read_frame,
+    build_child_lock_write_frame,
+    build_indicator_not_disturb_read_frame,
+    build_indicator_not_disturb_write_frame,
+    build_night_light_read_frame,
+    build_night_light_value_write_frame,
+    build_night_light_write_frame,
+    build_total_switch_read_frame,
+    build_total_switch_write_frame,
     capability_for,
     secret_token_from_base64,
     secret_token_to_base64,
@@ -291,6 +333,26 @@ def appliance_features(model: str) -> frozenset[str]:
         features.add("ice_size")
     if "equipment_status" in fam.capabilities:
         features.add("equipment_status")
+    # Bean/compound payloads wired 2026-12-13 pass 2, each gated to
+    # exactly the APK package that traces it (see
+    # appliance_family_protocol bean section for paths/callers).
+    if fam.family == "diffuser_h7161":
+        features.add("h7161_custom")
+    if fam.family == "heater_h7133":
+        features.add("swing_leaf")
+    if fam.family == "heater_h7130":
+        features.add("rotate")
+        features.add("not_disturb")
+    if fam.family == "humidifier_h7145":
+        features.add("water_level")
+    if fam.family == "dehumidifier_h7151":
+        features.add("dehumidifier_state")
+    if fam.family == "humidifier_h7140":
+        features.add("gear_position")
+    if model == "H7170":
+        # DIY serializer traced for H7170 only; H7175 (same family
+        # row) is refused by the builder and gets no feature.
+        features.add("kettle_diy")
     return frozenset(features)
 
 
@@ -336,6 +398,21 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.kettle_target_temp_c: int | None = None
         self.ice_size: int | None = None
         self.equipment_status: int | None = None
+        # Bean state (pass 2): filled only from device replies or
+        # optimistic writes that preserve every other field.
+        self.h7161_custom: dict[str, CustomScheduleState] = {}
+        # Kind of the custom write whose sync echo may still arrive;
+        # the echo form is ambiguous with a mode echo, so it is only
+        # accepted for exactly this kind (see _apply_family_reply).
+        self._pending_h7161_custom_kind: str | None = None
+        self.swing_leaf: SwingLeafState | None = None
+        self.rotate_on: bool | None = None
+        self.not_disturb: NotDisturbState | None = None
+        self.water_level: WaterLevelState | None = None
+        self.dehumidifier_state: DehumidifierDeviceState | None = None
+        self.dehumidifier_run: DehumidifierRunState | None = None
+        self.gear_position: GearPositionState | None = None
+        self.kettle_diy: dict[int, KettleDiyGroup] = {}
         # Heater auto variant is APK-gated; None means refuse to guess.
         self.heater_auto_variant: str | None = None
         self.plug_session = PlugSessionState(model) if model in PLUG_MODELS else None
@@ -612,6 +689,25 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if "equipment_status" in self.features and "filter" not in self.features \
                 and fam.family not in _AIR_STATE_FAMILIES:
             frames.append(build_equipment_status_query(self.model))
+        if "h7161_custom" in self.features:
+            for kind in ("fog", "lighting", "voice"):
+                frames.append(build_h7161_custom_query(self.model, kind))
+        if "swing_leaf" in self.features:
+            frames.append(build_swing_leaf_query(self.model))
+        if "rotate" in self.features:
+            frames.append(build_rotate_query(self.model))
+        if "not_disturb" in self.features:
+            frames.append(build_not_disturb_query(self.model))
+        if "water_level" in self.features:
+            frames.append(build_water_level_query(self.model))
+        if "dehumidifier_state" in self.features:
+            frames.append(build_dehumidifier_state_query(self.model))
+            frames.append(build_dehumidifier_run_query(self.model))
+        if "gear_position" in self.features:
+            frames.append(build_gear_position_query(self.model))
+        if "kettle_diy" in self.features:
+            frames.append(build_kettle_diy_query(self.model, 0))
+            frames.append(build_kettle_diy_query(self.model, 1))
         return frames
 
     async def _async_update_data(self) -> dict[str, Any]:
@@ -623,7 +719,12 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._plug_reply.clear()
                     self._capture_report_token("power")
                     await self._write(self.plug_session.switch_read_frame())
-                    if capability_for(self.model).energy:
+                    cap = capability_for(self.model)
+                    if cap.night_light_cmd is not None:
+                        await self._write(build_night_light_read_frame(self.model))
+                    if self.model in ("H5086", "H5089"):
+                        await self._write(build_child_lock_read_frame(self.model))
+                    if cap.energy:
                         await self._write(self.plug_session.electric_read_frame())
                     try:
                         async with asyncio.timeout(3):
@@ -755,6 +856,64 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Read back with the exact APK query after an optimistic update.
             await self._write(build_h7172_power_query())
             self._reset_disconnect_timer()
+
+
+    async def _async_plug_extra_write(self, frame: bytes, readback: bytes | None, feature: str) -> None:
+        """Authenticated plug extra write (night light/total/child
+        lock/indicator) with evidenced readback; state is only
+        updated by the reply parser, never optimistically."""
+        self._enforce_not_cloud_only(feature)
+        async with self._lock:
+            await self._ensure_connected()
+            if self.plug_session is None:
+                raise PlugSwitchError(f"Govee {self.model}: not a plug session")
+            await self._plug_authenticate()
+            if self.plug_session.authenticated is not True:
+                raise PlugAuthenticationError(
+                    f"Govee {self.model}: plug session is not "
+                    "authenticated; command not sent")
+            await self._write(frame)
+            if readback is not None:
+                await self._write(readback)
+            self.async_set_updated_data(self._snapshot())
+            self._reset_disconnect_timer()
+
+    async def async_set_plug_night_light(self, on: bool) -> None:
+        await self._async_plug_extra_write(
+            build_night_light_write_frame(self.model, on),
+            build_night_light_read_frame(self.model),
+            "plug night light")
+
+    async def async_set_plug_night_light_value(self, value: int) -> None:
+        await self._async_plug_extra_write(
+            build_night_light_value_write_frame(self.model, value),
+            build_night_light_read_frame(self.model),
+            "plug night light value")
+
+    async def async_set_plug_total(self, on: bool) -> None:
+        await self._async_plug_extra_write(
+            build_total_switch_write_frame(self.model, on),
+            build_total_switch_read_frame(self.model)
+            if capability_for(self.model).total_switch_cmd is not None else None,
+            "plug total switch")
+        # Refresh outlet states after a total write.
+        async with self._lock:
+            await self._ensure_connected()
+            await self._write(self.plug_session.switch_read_frame())
+            self.async_set_updated_data(self._snapshot())
+            self._reset_disconnect_timer()
+
+    async def async_set_plug_child_lock(self, on: bool) -> None:
+        await self._async_plug_extra_write(
+            build_child_lock_write_frame(self.model, on),
+            build_child_lock_read_frame(self.model),
+            "plug child lock")
+
+    async def async_set_plug_indicator_not_disturb(self, info) -> None:
+        await self._async_plug_extra_write(
+            build_indicator_not_disturb_write_frame(self.model, info),
+            build_indicator_not_disturb_read_frame(self.model),
+            "plug indicator not-disturb")
 
     async def _async_plug_switch_write(self, enabled: bool, outlet: int) -> None:
         """Write one outlet and confirm it; never publish optimistic state.
@@ -1219,6 +1378,203 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             frame, readback=build_ice_size_query(self.model),
             optimistic=optimistic)
 
+    # -- bean writes (pass 2) -------------------------------------------
+    # Every write preserves the fields it does not change from the
+    # last device reply; a partial write with unknown state refuses
+    # (AppliancePreSendError, zero frames) instead of inventing the
+    # missing fields.  A fully specified write may go without a
+    # prior reply.  Readback queries follow each write.
+
+    async def async_set_h7161_custom(
+        self, kind: str, *, on: bool | None = None,
+        level: int | None = None, minutes: int | None = None,
+        voice_code: int | None = None, voice_volume: int | None = None,
+    ) -> None:
+        """Custom fog (level 0..2) / lighting / voice bean write."""
+        self._require("h7161_custom")
+        if kind not in ("fog", "lighting", "voice"):
+            raise AppliancePreSendError(f"unknown custom kind {kind!r}")
+        known = self.h7161_custom.get(kind)
+        if level is None and on is not None:
+            level = 1 if on else 0
+        if level is None:
+            level = known.level if known else None
+        if minutes is None:
+            minutes = known.minutes if known else None
+        if kind == "voice":
+            if voice_code is None:
+                voice_code = known.voice_code if known else None
+            if voice_volume is None:
+                voice_volume = known.voice_volume if known else None
+            if voice_code is None or voice_volume is None:
+                raise AppliancePreSendError(
+                    "custom voice state is unknown yet; wait for a "
+                    "device reply before changing it")
+        if level is None or minutes is None:
+            raise AppliancePreSendError(
+                f"custom {kind} state is unknown yet; wait for a "
+                "device reply before changing it")
+        frame = build_h7161_custom_write(
+            self.model, kind, level=level, minutes=minutes,
+            voice_code=voice_code or 1, voice_volume=voice_volume or 80)
+        state = CustomScheduleState(
+            on=level != 0, minutes=minutes,
+            leave_seconds=known.leave_seconds if known else None,
+            voice_code=voice_code if kind == "voice" else None,
+            voice_volume=voice_volume if kind == "voice" else None,
+            level=level)
+
+        def optimistic() -> None:
+            self.h7161_custom[kind] = state
+            self._pending_h7161_custom_kind = kind
+
+        await self._async_write_family(
+            frame, readback=build_h7161_custom_query(self.model, kind),
+            optimistic=optimistic)
+
+    async def async_set_swing_leaf(
+        self, *, enable: bool | None = None, speed: int | None = None,
+        wind_area: int | None = None,
+    ) -> None:
+        """H7133 swing leaf; speed/wind_area are APK 1..3 choices."""
+        self._require("swing_leaf")
+        known = self.swing_leaf
+        enable = known.enable if enable is None and known else enable
+        speed = known.speed if speed is None and known else speed
+        wind_area = (
+            known.wind_area if wind_area is None and known else wind_area)
+        if enable is None or speed is None or wind_area is None:
+            raise AppliancePreSendError(
+                "swing leaf state is unknown yet; wait for a device "
+                "reply before changing it")
+        if speed not in (1, 2, 3) or wind_area not in (1, 2, 3):
+            raise AppliancePreSendError(
+                "swing speed/wind area must be 1, 2 or 3 "
+                "(APK low/mid/high, all/top/bottom)")
+        frame = build_swing_leaf_write(
+            self.model, enable=enable, speed=speed, wind_area=wind_area)
+        state = SwingLeafState(enable, speed, wind_area)
+
+        def optimistic() -> None:
+            self.swing_leaf = state
+
+        await self._async_write_family(
+            frame, readback=build_swing_leaf_query(self.model),
+            optimistic=optimistic)
+
+    async def async_set_rotate(self, on: bool) -> None:
+        self._require("rotate")
+        frame = build_rotate_write(self.model, on)
+
+        def optimistic() -> None:
+            self.rotate_on = on
+
+        await self._async_write_family(
+            frame, readback=build_rotate_query(self.model),
+            optimistic=optimistic)
+
+    async def async_set_not_disturb(
+        self, *, enable: bool | None = None, forever: bool | None = None,
+        start_hour: int | None = None, start_min: int | None = None,
+        end_hour: int | None = None, end_min: int | None = None,
+    ) -> None:
+        self._require("not_disturb")
+        known = self.not_disturb
+        values = {
+            "enable": enable, "forever": forever,
+            "start_hour": start_hour, "start_min": start_min,
+            "end_hour": end_hour, "end_min": end_min,
+        }
+        for name, value in values.items():
+            if value is None and known is not None:
+                values[name] = getattr(known, name)
+        if any(value is None for value in values.values()):
+            raise AppliancePreSendError(
+                "not-disturb state is unknown yet; wait for a device "
+                "reply before changing it")
+        state = NotDisturbState(**values)  # type: ignore[arg-type]
+        frame = build_not_disturb_write(self.model, state)
+
+        def optimistic() -> None:
+            self.not_disturb = state
+
+        await self._async_write_family(
+            frame, readback=build_not_disturb_query(self.model),
+            optimistic=optimistic)
+
+    async def async_set_gear_position(
+        self, *, low: int | None = None, high: int | None = None,
+    ) -> None:
+        """H7140 low/high gear bounds; APK UI invariant 1<=low<high<=8.
+
+        The other bound must be known from a reply, so a write can
+        never silently break low < high.
+        """
+        self._require("gear_position")
+        known = self.gear_position
+        if known is None:
+            raise AppliancePreSendError(
+                "gear position is unknown yet; wait for a device "
+                "reply before changing it")
+        new_low = known.low if low is None else low
+        new_high = known.high if high is None else high
+        if not 1 <= new_low < new_high <= 8:
+            raise AppliancePreSendError(
+                "gear position must satisfy 1 <= low < high <= 8 "
+                f"(APK manual gear setting); got low={new_low} "
+                f"high={new_high}, nothing sent")
+        for is_high, value in ((False, low), (True, high)):
+            if value is None:
+                continue
+            frame = build_gear_position_write(
+                self.model, flag=is_high, value=value)
+            state = GearPositionState(new_low, new_high)
+
+            def optimistic(state=state) -> None:
+                self.gear_position = state
+
+            await self._async_write_family(
+                frame, readback=build_gear_position_query(self.model),
+                optimistic=optimistic)
+
+    async def async_set_kettle_diy_slot(
+        self, slot: int, *, temp_c: int | None = None,
+        memory: bool | None = None, brew_open: bool | None = None,
+    ) -> None:
+        """Edit one H7170 DIY slot (0..3), preserving its diy_id and
+        the sibling slot exactly (unset sibling stays all-0xFF)."""
+        self._require("kettle_diy")
+        if type(slot) is not int or not 0 <= slot <= 3:
+            raise AppliancePreSendError("kettle DIY slot must be 0..3")
+        group_index, child_index = divmod(slot, 2)
+        group = self.kettle_diy.get(group_index)
+        if group is None:
+            raise AppliancePreSendError(
+                "kettle DIY state is unknown yet; wait for a device "
+                "reply before changing it")
+        children = [group.first, group.second]
+        child = children[child_index]
+        if child is None:
+            raise AppliancePreSendError(
+                f"kettle DIY slot {slot} is unset on the device; "
+                "there is no diy_id to preserve, refusing to invent one")
+        new_child = KettleDiyChild(
+            temp_c=float(child.temp_c if temp_c is None else temp_c),
+            memory=child.memory if memory is None else memory,
+            diy_id=child.diy_id,
+            brew_open=child.brew_open if brew_open is None else brew_open)
+        children[child_index] = new_child
+        frame = build_kettle_diy_write(
+            self.model, group_index, children[0], children[1])
+        new_group = KettleDiyGroup(group_index, children[0], children[1])
+
+        def optimistic() -> None:
+            self.kettle_diy[group_index] = new_group
+
+        await self._async_write_family(
+            frame, readback=build_kettle_diy_query(self.model, group_index),
+            optimistic=optimistic)
+
     # -- transport / notify ----------------------------------------------
 
     # -- plug secret-key authentication -----------------------------------
@@ -1511,6 +1867,10 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._client = await async_establish_ble_connection(
             self.hass, self.address,
             disconnected_callback=self._disconnected_callback,
+            # Known fans (H7101/H7111) advertise on base MAC+1; the
+            # resolver may connect there while this coordinator's
+            # address/identity stays the configured base address.
+            model=self.model,
         )
         if self._client.services.get_characteristic(WRITE_UUID) is None:
             raise BleakError(f"Govee {self.model} has no APK control characteristic")
@@ -1706,6 +2066,37 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         fam = self.family
         if fam is None or not self.features:
             return False
+        # Bean replies on cmd 0x05 must be claimed before the mode
+        # parser: H7161 custom body [1, sub, ...] would otherwise
+        # read as mode=custom value=sub, and a kettle DIY reply
+        # [2, group, ...] as mode=green_tea.
+        if "h7161_custom" in self.features:
+            for kind in ("fog", "lighting", "voice"):
+                state = parse_h7161_custom_reply(frame, kind)
+                if state is None:
+                    continue
+                # Sync echo form is only trusted for the kind we
+                # just wrote; an AA read reply is self-describing.
+                if frame[0] != 0xAA and \
+                        self._pending_h7161_custom_kind != kind:
+                    continue
+                self.h7161_custom[kind] = state
+                if self._pending_h7161_custom_kind == kind:
+                    self._pending_h7161_custom_kind = None
+                self.family_report_instances = (
+                    f"custom_{kind}", f"custom_{kind}_minutes",
+                    *(("custom_fog_level",) if kind == "fog" else ()),
+                    *(("custom_voice_volume",) if kind == "voice" else ()),
+                )
+                return True
+        if "kettle_diy" in self.features:
+            diy = parse_kettle_diy_reply(frame)
+            if diy is not None:
+                self.kettle_diy[diy.group] = diy
+                self.family_report_instances = tuple(
+                    f"kettle_diy_{diy.group * 2 + offset + 1}_temperature"
+                    for offset in (0, 1))
+                return True
         # Mode / gear / ice-size share cmd 0x05 with family-specific bodies.
         if "ice_size" in self.features:
             ice = parse_ice_size_reply(frame)
@@ -1824,6 +2215,49 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "delay_start", "delay_minutes",
                 )
                 return True
+        if "swing_leaf" in self.features:
+            swing = parse_swing_leaf_reply(frame)
+            if swing is not None:
+                self.swing_leaf = swing
+                self.family_report_instances = (
+                    "swing_leaf", "swing_speed", "swing_wind_area")
+                return True
+        if "rotate" in self.features:
+            rotate = parse_rotate_reply(frame)
+            if rotate is not None:
+                self.rotate_on = rotate
+                self.family_report_instances = ("rotate",)
+                return True
+        if "not_disturb" in self.features:
+            disturb = parse_not_disturb_reply(frame)
+            if disturb is not None:
+                self.not_disturb = disturb
+                self.family_report_instances = ("not_disturb",)
+                return True
+        if "water_level" in self.features:
+            water = parse_water_level_reply(frame)
+            if water is not None:
+                self.water_level = water
+                self.family_report_instances = ()
+                return True
+        if "dehumidifier_state" in self.features:
+            device_state = parse_dehumidifier_state_reply(frame)
+            if device_state is not None:
+                self.dehumidifier_state = device_state
+                self.family_report_instances = ()
+                return True
+            run_state = parse_dehumidifier_run_reply(frame)
+            if run_state is not None:
+                self.dehumidifier_run = run_state
+                self.family_report_instances = ()
+                return True
+        if "gear_position" in self.features:
+            position = parse_gear_position_reply(frame)
+            if position is not None:
+                self.gear_position = position
+                self.family_report_instances = (
+                    "gear_position_low", "gear_position_high")
+                return True
         if "equipment_status" in self.features:
             equipment = parse_equipment_status_reply(frame)
             if equipment is not None:
@@ -1887,7 +2321,69 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "kettle_target_temp_c": self.kettle_target_temp_c,
             "ice_size": self.ice_size,
             "equipment_status": self.equipment_status,
+            "h7161_custom": {
+                kind: {
+                    "on": state.on, "level": state.level,
+                    "minutes": state.minutes,
+                    "leave_seconds": state.leave_seconds,
+                    "voice_code": state.voice_code,
+                    "voice_volume": state.voice_volume,
+                } for kind, state in self.h7161_custom.items()
+            },
+            "swing_leaf": (
+                {"enable": self.swing_leaf.enable,
+                 "speed": self.swing_leaf.speed,
+                 "wind_area": self.swing_leaf.wind_area}
+                if self.swing_leaf else None),
+            "rotate_on": self.rotate_on,
+            "not_disturb": (
+                {"enable": self.not_disturb.enable,
+                 "forever": self.not_disturb.forever,
+                 "start": f"{self.not_disturb.start_hour:02d}:"
+                          f"{self.not_disturb.start_min:02d}",
+                 "end": f"{self.not_disturb.end_hour:02d}:"
+                        f"{self.not_disturb.end_min:02d}"}
+                if self.not_disturb else None),
+            "water_level_raw": (
+                self.water_level.water_vield_raw if self.water_level else None),
+            "water_endurance_minutes": (
+                self.water_level.endurance_minutes
+                if self.water_level else None),
+            "dehumidifier_state": (
+                {"auto_stop_seconds":
+                     self.dehumidifier_state.auto_stop_seconds,
+                 "dry": self.dehumidifier_state.dry,
+                 "dry_seconds": self.dehumidifier_state.dry_seconds,
+                 "compressor_working":
+                     self.dehumidifier_state.compressor_working,
+                 "fan_working": self.dehumidifier_state.fan_working,
+                 "water_pipe_connected":
+                     self.dehumidifier_state.water_pipe_connected,
+                 "drainage": self.dehumidifier_state.drainage}
+                if self.dehumidifier_state else None),
+            "dehumidifier_run": (
+                {name: getattr(self.dehumidifier_run, name) for name in (
+                    "clean", "defrost", "auto_mode_off", "water_full",
+                    "high_temp_protect", "long_time_protect",
+                    "low_temp_protect", "coil_error", "temp_sensor_error",
+                    "pipe_error", "water_pump_error")}
+                if self.dehumidifier_run else None),
+            "gear_position": (
+                {"low": self.gear_position.low,
+                 "high": self.gear_position.high}
+                if self.gear_position else None),
+            "kettle_diy": {
+                str(group): [
+                    None if child is None else {
+                        "temp_c": child.temp_c, "memory": child.memory,
+                        "diy_id": child.diy_id,
+                        "brew_open": child.brew_open}
+                    for child in (state.first, state.second)]
+                for group, state in self.kettle_diy.items()
+            },
             "plug_switch_states": self.plug_session.switch_states if self.plug_session else None,
+            "plug_night_light": self.plug_session.night_light if self.plug_session else None,
+            "plug_child_lock": self.plug_session.child_lock if self.plug_session else None,
             "plug_switch_outcome": self.plug_switch_outcome,
             "plug_power_w": electric.power_w if electric else None,
             "plug_voltage_v": electric.voltage_v if electric else None,

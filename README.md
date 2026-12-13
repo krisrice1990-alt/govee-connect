@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.6.5 beta. Devices that
+**Local first, cloud second.** Version 0.6.6 beta. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -42,6 +42,16 @@ is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 > model, how it connects (Bluetooth or LAN), and what worked or
 > failed, with debug logs if you can.
 
+Version 0.6.6: APK-traced gap batch. H619Z explicit profile, H6022 LAN
+matrix scenes + music presets with entity services, H601F cloud zones,
+H5089 total-switch/night-light/child-lock, H60B0 music preset select,
+appliance bean entities (H7161/H7133/H7130/H7145/H7151/H7140/kettle DIY),
+fan MAC+1 identity, lifecycle setup-failure cleanup, sensor/gateway
+boundary registry, APK pure grammars (leak sub-device parsers, gateway
+enumeration, H5901, H5127/H5129, H5089 wake/sleep, H6138). APK model
+count: 655 SKUs in 7.6.21 assets (662 in 7.7.10); staging names 573/655.
+Hardware-unproven except H613E.
+
 Version 0.6.5: the two primary connection modes above
 (Automatic local-first with configured-cloud backup and no
 second fallback toggle; Local only with bounded startup
@@ -51,10 +61,10 @@ migration for older entries, R5112 dual-probe sensor dispatch,
 and experimental H1232/H1252 ceiling segment/zone frames
 (H1252 main/ring switches and masked Kelvin; state optimistic,
 no readback claimed). Coverage, counted plainly: 578 known
-model tokens; 152 evidenced-wired live models; 396
+model tokens; 153 evidenced-wired live models; 396
 catalogue-derived basic light profiles (power/brightness/
 static colour only, not per-model proof, not "supported");
-29 evidenced models with no live local path; 1
+28 evidenced models with no live local path; 1
 hardware-verified model (H613E, RGB + 5000 K). Everything else
 is source-derived or catalogue-derived and hardware-unproven
 by this project.

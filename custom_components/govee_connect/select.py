@@ -78,6 +78,8 @@ async def async_setup_entry(
 
     add_qualified()
     entry.async_on_unload(coordinator.async_add_listener(add_qualified))
+    if coordinator.profile.supports_h60b0_native_frames:
+        async_add_entities([GoveeH60B0MusicEffectSelect(entry)])
 
 
 class GoveeBLEControlSelect(GoveeBLEEntity, SelectEntity):
@@ -179,3 +181,51 @@ class GoveeBLEPowerOnBehaviourSelect(GoveeBLEEntity, SelectEntity):
             await self.coordinator.async_set_power_on_behaviour(option)
         except (BleakError, ValueError, TimeoutError) as error:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="device_command_failed") from error
+
+
+class GoveeH60B0MusicEffectSelect(GoveeBLEEntity, SelectEntity):
+    """H60B0 onboard music/ripple effect (``33 05 13 <code> 63``).
+
+    The lamp's built-in microphone drives these presets; this is
+    not phone-audio music mode.  Custom/palette is excluded
+    (inferred, not hardware-replayed).  No readback is evidenced:
+    current option is unknown until set from here.
+    """
+
+    _attr_name = "Music effect"
+    _attr_translation_key = "h60b0_music_effect"
+
+    def __init__(self, entry: GoveeBLEConfigEntry) -> None:
+        super().__init__(entry.runtime_data)
+        from .community_ports_protocol import H60B0_MUSIC_EFFECTS
+
+        self._attr_options = list(H60B0_MUSIC_EFFECTS)
+        self._attr_unique_id = (
+            f"{self.coordinator.address.replace(':', '').lower()}"
+            "_h60b0_music_effect"
+        )
+        self._attr_device_info = self.coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        return (
+            self.coordinator.profile.supports_h60b0_native_frames
+            and super().available
+        )
+
+    @property
+    def current_option(self) -> str | None:
+        return getattr(self.coordinator, "h60b0_music_effect", None)
+
+    async def async_select_option(self, option: str) -> None:
+        if option not in self.options:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="invalid_control_request")
+        _enforce_not_cloud_only(self, "H60B0 onboard music effect")
+        try:
+            await self.coordinator.async_set_h60b0_music_effect(option)
+        except (BleakError, ValueError, TimeoutError) as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="device_command_failed") from err

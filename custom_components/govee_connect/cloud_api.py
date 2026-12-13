@@ -38,6 +38,10 @@ CAP_PROPERTY = "property"
 CAP_EVENT = "event"
 
 # Instances consumed by the light entity when present.
+# Water-leak SKUs whose Developer-API bodyAppearedEvent is a dead stub
+# (see entity_specs).  Leak state is not in the Developer API.
+LEAK_SKUS = frozenset({"H5054", "H5058", "H5059", "H5830"})
+
 LIGHT_INSTANCES = frozenset(
     {"powerSwitch", "brightness", "colorRgb", "colorTemperatureK", "lightScene", "diyScene", "snapshot"}
 )
@@ -185,6 +189,34 @@ class EntitySpec:
     instance: str
     name: str | None  # None = main entity, takes the device name
     capability: Capability | None = None
+    # Segmented zone light (H601F): the segment indices this zone
+    # drives through segmentedBrightness/segmentedColorRgb.
+    segments: tuple[int, ...] | None = None
+
+
+# Evidenced segmented zone maps (segment indices per zone).  Only
+# models whose zone split was measured are listed; absence means no
+# zone entities are invented from segment counts alone.
+# H601F: homebridge-govee #1223 (MIT) segmentedZoneModels -- main
+# downlight is segment 6, ambient ring segments 0-5, established
+# from the owner's aa a5 status dump; the official segmented
+# capabilities genuinely deliver for this model.  H1250 is
+# deliberately absent: its main panel is segment 16, outside its
+# cloud segmented elementRange 0-15, its main/background toggles
+# are answered "success" by the cloud but never reach the device
+# (homebridge-govee #1333), and it ignores ptReal over LAN -- the
+# only evidenced zone path is the account/AWS frame, out of scope.
+SEGMENTED_ZONE_MODELS: dict[str, tuple[tuple[str, str, tuple[int, ...]], ...]] = {
+    "H601F": (
+        ("mainLightToggle", "Main Light", (6,)),
+        ("backgroundLightToggle", "Background Light", (0, 1, 2, 3, 4, 5)),
+    ),
+}
+# Toggle instances proven dead for a model: creating switch entities
+# for them would offer controls that silently do nothing.
+DEAD_TOGGLE_INSTANCES: dict[str, frozenset[str]] = {
+    "H1250": frozenset({"mainLightToggle", "backgroundLightToggle"}),
+}
 
 
 def _pretty(instance: str) -> str:
@@ -215,6 +247,34 @@ def _writable_grammar(cap: Capability) -> bool:
     return False
 
 
+def segmented_write_value_ok(capability: Capability, value: Any) -> bool:
+    """Exact segmented grammar (H601F zones, homebridge #1223):
+    {"segment": [indices 0-15], "brightness": 0-100} for
+    segmentedBrightness, {"segment": [...], "rgb": 0-0xFFFFFF} for
+    segmentedColorRgb.  Anything else is refused, never clamped."""
+    if capability.suffix != CAP_SEGMENT_COLOR:
+        return False
+    if not isinstance(value, dict) or set(value) not in (
+        {"segment", "brightness"}, {"segment", "rgb"},
+    ):
+        return False
+    segments = value["segment"]
+    if (
+        not isinstance(segments, list) or not segments
+        or len(segments) > 16
+        or any(type(i) is not int or not 0 <= i <= 15 for i in segments)
+        or len(set(segments)) != len(segments)
+    ):
+        return False
+    if capability.instance == "segmentedBrightness":
+        level = value.get("brightness")
+        return type(level) is int and 0 <= level <= 100
+    if capability.instance == "segmentedColorRgb":
+        rgb = value.get("rgb")
+        return type(rgb) is int and 0 <= rgb <= 0xFFFFFF
+    return False
+
+
 def entity_specs(device: CloudDevice) -> list[EntitySpec]:
     """Capability-based entity mapping. Unknown capabilities are skipped,
     never guessed at.
@@ -235,7 +295,29 @@ def entity_specs(device: CloudDevice) -> list[EntitySpec]:
     specs: list[EntitySpec] = []
     consumed: set[str] = set()
     power = next((c for c in unique if c.instance == "powerSwitch"), None)
-    if device.is_light and power is not None and _writable_grammar(power):
+    # Socket/appliance night light (H5089 grammar, lasswellt MIT):
+    # nightlightToggle + shared brightness/colorRgb/
+    # colorTemperatureK + nightlightScene + socketToggle1/2.
+    # The light entity must bind to nightlightToggle, NOT
+    # powerSwitch -- binding it to powerSwitch (the old behaviour,
+    # because is_light saw colour capabilities) turned the whole
+    # plug on/off instead of the night light.  powerSwitch and
+    # socket toggles stay switches; nightlightScene stays a select.
+    night = next((c for c in unique if c.instance == "nightlightToggle"), None)
+    if night is not None and _writable_grammar(night):
+        specs.append(EntitySpec("light", "nightlightToggle",
+                                "Night light", night))
+        consumed = {
+            c.instance for c in unique
+            if c.instance in ("nightlightToggle", "brightness",
+                              "colorRgb", "colorTemperatureK")
+            and _writable_grammar(c)
+        }
+        for c in unique:
+            if c.instance in ("colorRgb", "colorTemperatureK", "brightness") and c.suffix in (CAP_COLOR, CAP_RANGE):
+                if c.range is not None or c.instance == "colorRgb":
+                    consumed.add(c.instance)
+    elif device.is_light and power is not None and _writable_grammar(power):
         specs.append(EntitySpec("light", "powerSwitch", None, power))
         consumed = {
             c.instance
@@ -248,8 +330,17 @@ def entity_specs(device: CloudDevice) -> list[EntitySpec]:
             if c.instance in ("colorRgb", "colorTemperatureK", "brightness") and c.suffix in (CAP_COLOR, CAP_RANGE):
                 if c.range is not None or c.instance == "colorRgb":
                     consumed.add(c.instance)
+    dead = DEAD_TOGGLE_INSTANCES.get(device.sku.upper(), frozenset())
     for cap in unique:
-        if cap.instance in consumed:
+        if cap.instance in consumed or cap.instance in dead:
+            continue
+        if device.sku.strip().upper() in LEAK_SKUS and cap.instance == "bodyAppearedEvent":
+            # Dead stub on leak detectors: the Developer API lists it
+            # but never delivers leak state (lasswellt 2026-06-06;
+            # homebridge sensorLeak is account-HTTP only).  Creating a
+            # sensor for it would imply leak coverage that does not
+            # exist.  Presence sensors keep the same instance: there
+            # it is a live event.
             continue
         suffix = cap.suffix
         if suffix in (CAP_ON_OFF, CAP_TOGGLE) and _writable_grammar(cap):
@@ -261,6 +352,20 @@ def entity_specs(device: CloudDevice) -> list[EntitySpec]:
         elif suffix in (CAP_PROPERTY, CAP_EVENT):
             specs.append(EntitySpec("sensor", cap.instance, _pretty(cap.instance), cap))
         # color/segment/etc. on a non-light, and anything unknown: skip.
+    zones = SEGMENTED_ZONE_MODELS.get(device.sku.upper())
+    if zones:
+        seg_bright = next(
+            (c for c in unique if c.instance == "segmentedBrightness"
+             and c.suffix == CAP_SEGMENT_COLOR), None)
+        seg_color = next(
+            (c for c in unique if c.instance == "segmentedColorRgb"
+             and c.suffix == CAP_SEGMENT_COLOR), None)
+        # Both segmented capabilities must be reported exactly once;
+        # without them no zone tile is offered (never guessed).
+        if seg_bright is not None and seg_color is not None:
+            for instance, name, segments in zones:
+                specs.append(EntitySpec(
+                    "light", instance, name, seg_bright, segments=segments))
     return specs
 
 

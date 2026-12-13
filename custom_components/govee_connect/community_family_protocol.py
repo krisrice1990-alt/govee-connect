@@ -240,11 +240,12 @@ class InsufficientEvidenceError(ValueError):
 
 REFUSALS: dict[str, str] = {
     "H5081": "no APK BLE package/reference; cloud-only listing is not BLE evidence",
-    "H5089_NIGHT_LIGHT": (
-        "Controller4NlSwitch evidences cmd 0x00 only; payload untraced "
-        "(also NL wake/sleep 0x29/0x28, total switch 0x02). "
-        "lasswellt README mentions an RGB night light over its "
-        "account/AWS path -- not a local BLE payload"
+    "H5089_NIGHT_LIGHT_COLOUR": (
+        "night-light switch/value/total traced 2026-12-13 "
+        "(33 1B 01 01 <on>, 33 1B 01 02 <value>, 33 02 <on>); "
+        "RGB colour payload and NL wake/sleep 0x29/0x28 field "
+        "semantics remain untraced -- lasswellt RGB is account/AWS, "
+        "not a local BLE payload"
     ),
     "H5129_MOTION": (
         "APK catalogue/config say Outdoor Motion Sensor (h5121 family, "

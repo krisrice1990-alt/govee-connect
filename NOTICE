@@ -12,7 +12,11 @@ Copied / derived sources
 ------------------------
 
 - Jaano (foundation integration, incl. the H7015 correction):
-  MIT.  See LICENSE.
+  MIT.  See LICENSE.  Per-segment light entities in lan_light.py
+  are adapted from MineNights/govee_lights c3a2545, a fork of
+  Jaano/govee_lights under the same MIT licence (Jaano's README
+  credits MineNights for the H617E percentage-brightness fix and
+  per-segment groundwork); no separate licence file.
 
 - teh-hippo/govee-ble-lights (BLE light profile structure and
   foundation rows): MIT, Copyright (c) 2024 teh-hippo.
@@ -66,6 +70,9 @@ Copied / derived sources
   digital-homesteaders material used here is the fan/H60B0/
   dialect work listed above.
 
+- dvdavd/govee-lan-ha (H6022 LAN matrix-scene and music packets):
+  MIT, Copyright (c) 2026 dvdavd.
+  See custom_components/govee_connect/LICENSE.dvdavd-MIT.
 - Mezzle/govee-bluetooth (H6135/H6137 legacy rows, H6006/H6181
   dialect corrections): MIT, Copyright (c) 2026 Martin Meredith.
   See custom_components/govee_connect/LICENSE.mezzle-MIT.

@@ -28,6 +28,7 @@ import voluptuous as vol
 
 from .const import CONF_FADE, CONF_FADE_OFF, CONF_FADE_ON, CONF_LAN_SKU, DEFAULT_FADE, DOMAIN
 from .effect_names import is_effect_off
+from .lan_h6022_protocol import H6022_MATRIX_MODES
 from .lan_fade import FADE_INTERVAL, run_fade
 from .lan_protocol import GoveeBLE
 from .routing import RouteCommandError
@@ -361,6 +362,109 @@ class GoveeLight(LightEntity, RestoreEntity):
         self._attr_effect = EFFECT_OFF
         self.async_write_ha_state()
 
+    # ── Service: H6022 LAN matrix scenes ─────────────────────────────────
+    # Evidenced for H6022 over LAN ptReal only (dvdavd/govee-lan-ha);
+    # every other SKU refuses before anything is sent.  The
+    # coordinator re-checks the SKU (_require_h6022) as the last gate.
+
+    def _require_h6022_lan(self) -> None:
+        sku = (getattr(self._coordinator, "sku", None) or "").upper()
+        if sku != "H6022":
+            raise ServiceValidationError(
+                "H6022 matrix scenes are evidenced for H6022 over "
+                f"LAN only; this device is {sku or 'unknown'}, "
+                "nothing was sent")
+        # No cloud equivalent exists: under Cloud only this local
+        # feature must refuse, not send locally (routed LAN entity
+        # carries the routing identity; plain LAN has no preference).
+        identity = getattr(self, "_routing_identity", None)
+        hass = getattr(self, "hass", None)
+        if identity is not None and hass is not None:
+            from .unified_routing import enforce_not_cloud_only
+
+            try:
+                enforce_not_cloud_only(
+                    hass, identity, "H6022 matrix scene")
+            except RouteCommandError as err:
+                raise HomeAssistantError(str(err)) from err
+
+    @staticmethod
+    def _matrix_groups(groups: list[dict[str, Any]]):
+        return [
+            (tuple(group["rgb_color"]), list(group["leds"]))
+            for group in groups
+        ]
+
+    async def async_set_h6022_matrix_scene(
+        self,
+        groups: list[dict[str, Any]],
+        level: int = 100,
+        mode: str = "twinkle",
+        rate: int = 0x50,
+        background: tuple[int, int, int] = (0, 0, 0),
+        bg_brightness: int = 0,
+    ) -> None:
+        self._require_h6022_lan()
+        if mode not in H6022_MATRIX_MODES:
+            raise ServiceValidationError(
+                f"unknown H6022 matrix mode {mode!r}; expected one of "
+                f"{sorted(H6022_MATRIX_MODES)}, nothing was sent")
+        try:
+            await self._coordinator.async_set_h6022_matrix_scene(
+                self._matrix_groups(groups),
+                level=level,
+                mode=H6022_MATRIX_MODES[mode],
+                rate=rate,
+                background=tuple(background),
+                bg_brightness=bg_brightness,
+            )
+        except (KeyError, TypeError, ValueError) as err:
+            raise ServiceValidationError(
+                f"invalid H6022 matrix scene: {err}") from err
+        except RouteCommandError as err:
+            raise HomeAssistantError(str(err)) from err
+        self._attr_is_on = True
+        self._attr_effect = None
+        self.async_write_ha_state()
+
+    async def async_set_h6022_matrix_scene_multi(
+        self,
+        blocks: list[dict[str, Any]],
+        background: tuple[int, int, int] = (0, 0, 0),
+        bg_brightness: int = 0,
+    ) -> None:
+        self._require_h6022_lan()
+        try:
+            resolved = []
+            for block in blocks:
+                mode = block.get("mode", "twinkle")
+                if mode not in H6022_MATRIX_MODES:
+                    raise ServiceValidationError(
+                        f"unknown H6022 matrix mode {mode!r}; expected "
+                        f"one of {sorted(H6022_MATRIX_MODES)}, "
+                        "nothing was sent")
+                resolved.append({
+                    "groups": self._matrix_groups(block["groups"]),
+                    "level": block.get("level", 100),
+                    "mode": H6022_MATRIX_MODES[mode],
+                    "rate": block.get("rate", 0x50),
+                })
+            await self._coordinator.async_set_h6022_matrix_scene_multi(
+                resolved,
+                background=tuple(background),
+                bg_brightness=bg_brightness,
+            )
+        except ServiceValidationError:
+            raise
+        except (KeyError, TypeError, ValueError) as err:
+            raise ServiceValidationError(
+                f"invalid H6022 matrix scene: {err}") from err
+        except RouteCommandError as err:
+            raise HomeAssistantError(str(err)) from err
+        self._attr_is_on = True
+        self._attr_effect = None
+        self.async_write_ha_state()
+
     # ── Turn on / off ────────────────────────────────────────────────────────
 
     def _resume_target_rgb(self) -> RGBColor:
@@ -636,3 +740,13 @@ class GoveeSegmentLight(LightEntity):
         raise ServiceValidationError(
             "set_segment_color targets the main Govee light entity, not a segment"
         )
+
+    async def async_set_h6022_matrix_scene(self, **kwargs: Any) -> None:
+        raise ServiceValidationError(
+            "set_h6022_matrix_scene targets the main H6022 LAN light "
+            "entity, not a segment; nothing was sent")
+
+    async def async_set_h6022_matrix_scene_multi(self, **kwargs: Any) -> None:
+        raise ServiceValidationError(
+            "set_h6022_matrix_scene_multi targets the main H6022 LAN "
+            "light entity, not a segment; nothing was sent")

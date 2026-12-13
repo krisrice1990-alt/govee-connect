@@ -309,6 +309,7 @@ class GoveeBLECoordinator(
         # h60b0_music_on key was never persisted; the side-light
         # entity still reads it as a fallback if present.
         self.h60b0_ripple_speed: int | None = None
+        self.h60b0_music_effect: str | None = None
         self.h60b0_bottom_kelvin: int | None = None
         self.h60b0_top_light_on: bool | None = None
         self.h60b0_side_light_on: bool | None = None
@@ -3075,6 +3076,24 @@ class GoveeBLECoordinator(
         self.h60b0_ripple_speed = int(speed)
         self.async_set_updated_data(self.data or {})
 
+    async def async_set_h60b0_music_effect(self, effect: str) -> None:
+        """H60B0 onboard music/ripple effect (33 05 13 <code> 63).
+
+        Preset select only; no readback layout is evidenced, so
+        state is the last effect set from here (unknown at start).
+        """
+        self._enforce_not_cloud_only("H60B0 onboard music effect")
+        if not self.profile.supports_h60b0_native_frames:
+            raise ValueError(
+                f"{self.model}: music effect frame is evidenced "
+                "for H60B0 only; refusing to guess")
+        from .community_ports_protocol import build_h60b0_music_effect_frame
+
+        frame = build_h60b0_music_effect_frame(effect)
+        await self.send_command(frame)
+        self.h60b0_music_effect = effect
+        self.async_set_updated_data(self.data or {})
+
     async def async_set_h60b0_bottom_color_temp(self, kelvin: int) -> None:
         """H60B0 BOTTOM-zone colour temperature (33 05 2c 03 03 ..).
 
@@ -3099,9 +3118,8 @@ class GoveeBLECoordinator(
         """H60B0 sub-light power: zone 1=top, 2=side, 3=bottom.
 
         Frame ``33 30 <zone> <0|1>`` (APK sub_switch).  The side
-        zone was previously mislabelled "music mode"; real music
-        (sub_mode_music=0x13) has no established payload grammar in
-        the 7.6.21 reference, so it is not sent.
+        zone was previously mislabelled "music mode"; onboard
+        music is the separate 0x13 effect select.
         """
         names = {1: "top", 2: "side", 3: "bottom"}
         if zone not in names:

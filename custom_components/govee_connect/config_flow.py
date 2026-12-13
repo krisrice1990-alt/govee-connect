@@ -21,6 +21,11 @@ from homeassistant.core import callback
 
 from .advertisement import plug_advertisement_match
 from .ble_connection import async_validate_ble_connection
+from .community_ports_protocol import (
+    FAN_ENCRYPTED_MODELS,
+    fan_advertised_address,
+    fan_base_address,
+)
 from .const import (
     CONF_ALWAYS_INCLUDE_CUSTOM_EFFECTS,
     CONF_CONNECTION_MODE,
@@ -68,6 +73,7 @@ from .firmware_version import FirmwareVersion
 from .plug_protocol import matter_routing_decision
 from .h6102_protocol import H6102_PACTS
 from .schema_compat import vol
+from .sensor_family_protocol import sensor_gap_model_from_ble_name
 from .sensor_protocol import PASSIVE_SENSOR_MODELS, sensor_model_from_ble_name
 
 _LOGGER = logging.getLogger(__name__)
@@ -345,6 +351,12 @@ def _advertised_model(name: str | None, service_uuids: Any = ()) -> str | None:
     unsupported plug returns None here and the caller aborts as
     not_supported rather than falling through to a guessed model.
     """
+    if sensor_gap_model_from_ble_name(name) is not None:
+        # Leak/gateway/meat/contact/H5210 gaps: no live local path is
+        # evidenced (sensor_family_protocol.SOURCE_ONLY_BOUNDARIES).
+        # Refuse explicitly; never let a catalogue light profile or a
+        # sibling sensor layout claim the advertisement.
+        return None
     plug_match = plug_advertisement_match(name, service_uuids or ())
     if plug_match.status == "matched":
         return plug_match.model
@@ -398,12 +410,41 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
                     return True
         return False
 
+    def _fan_counterpart_configured(self, model: str, address: str) -> bool:
+        """True when the exact base/advertised counterpart of a known
+        fan address is already configured.
+
+        H7101/H7111 advertise on base MAC+1: an entry created from
+        the base address (manual/cloud) and a discovery at +1 are
+        the same fan, and vice versa.  Only the exact counterpart
+        of this address for these two models counts -- a neighbour
+        at any other address is never merged.
+        """
+        if model.strip().upper() not in FAN_ENCRYPTED_MODELS:
+            return False
+        counterparts = {
+            fan_advertised_address(model, address),
+            fan_base_address(model, address),
+        } - {None, address.strip().upper()}
+        if not counterparts:
+            return False
+        try:
+            entries = self.hass.config_entries.async_entries(DOMAIN)
+        except Exception:  # noqa: BLE001 - stubbed hass in offline tests
+            return False
+        return any(
+            (entry.unique_id or "").strip().upper() in counterparts
+            for entry in entries
+        )
+
     async def async_step_bluetooth(self, discovery_info: BluetoothServiceInfo) -> ConfigFlowResult:
         model = _advertised_model(discovery_info.name, discovery_info.service_uuids)
         if model is None:
             return self.async_abort(reason="not_supported")
         await self.async_set_unique_id(discovery_info.address.strip().upper())
         self._abort_if_unique_id_configured()
+        if self._fan_counterpart_configured(model, discovery_info.address):
+            return self.async_abort(reason="already_configured")
         decision = matter_routing_decision(
             model,
             matter_same_device=self._matter_same_device(discovery_info.address),
@@ -621,8 +662,19 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(address, raise_on_progress=False)
             self._abort_if_unique_id_configured()
             selected_model = user_input[CONF_MODEL]
+            if self._fan_counterpart_configured(selected_model, address):
+                return self.async_abort(reason="already_configured")
             passive_sensor = sensor_model_from_ble_name(selected_model) is not None
             service_info = bluetooth.async_last_service_info(self.hass, address, connectable=not passive_sensor)
+            if service_info is None and selected_model in FAN_ENCRYPTED_MODELS:
+                # Base address entered for a fan that advertises on
+                # MAC+1: check the exact advertised counterpart.
+                # Its advertised model must still match below, so a
+                # neighbouring device is never claimed.
+                advertised = fan_advertised_address(selected_model, address)
+                if advertised is not None:
+                    service_info = bluetooth.async_last_service_info(
+                        self.hass, advertised, connectable=True)
             advertised_model = (
                 _advertised_model(service_info.name, service_info.service_uuids)
                 if service_info is not None
@@ -639,7 +691,8 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self._show_user_form(errors={"base": "matter_duplicate"}, step_id="manual_ble")
             if not passive_sensor:
                 try:
-                    await async_validate_ble_connection(self.hass, address)
+                    await async_validate_ble_connection(
+                        self.hass, address, model=selected_model)
                 except BleakError:
                     return self._show_user_form(errors={"base": "cannot_connect"}, step_id="manual_ble")
                 except Exception:  # noqa: BLE001 - config flows must surface unexpected validation failures.

@@ -63,23 +63,28 @@ PRO_READ = 0xAA
 PRO_NOTIFY = 0xEE
 
 CMD_SWITCH = 0x01
-# H5089 extra controllers (earlier-APK inventory names
-# Controller4NlSwitch cmd 0x00 / Controller4TotalSwitch cmd 0x02):
-# only the command bytes are evidenced; their payloads were NOT
-# traced.  A 2026-12-12 re-trace of the 7.6.21 reference found
-# NO Controller4TotalSwitch/Controller4NlSwitch/Frame4H5089 class
-# in Java or smali and no h5080 plug package at all (only
-# KmpGoodsType GOODS_TYPE_VALUE_4_H5089=307 and an eco action
-# config); the generic base2light SwitchController/
-# MainSwitchController there are cmd 0x01 plain on/off, not a
-# 33 02 <0|1> total switch.  The audit claim "APK sends
-# 33 02 <0|1>" is therefore NOT evidenced in 7.6.21 and that
-# frame is never sent.  The all-outlets *entity* instead sends
-# per-outlet evidenced mask writes on CMD_SWITCH; the mask
-# "all" byte (0xFF/0xF0) is not claimed as the H5089 total
-# switch (see build_total_switch_write_frame, which refuses
-# H5089).  The night light likewise refuses.
-CMD_NIGHT_LIGHT_H5089 = 0x00
+# H5089 extra controllers, payloads traced 2026-12-13 from the
+# targeted smali in the handoff zip (h5080/ble/controller/h5089/):
+# * Controller4TotalSwitch: cmd 0x02, q() = [on?1:0] (empty when
+#   the Boolean is null, i.e. the read form), parse always true.
+# * Controller4NlSwitch: cmd = BleProtocolConstants.b0() whose
+#   dex18 default field h1 = BleProtocol.L = 27 (0x1B); no H5089
+#   override of that setter exists in the extract.  The earlier
+#   inventory value 0x00 was a mis-resolution and is corrected.
+#   p()=[1] (h()=U1=1); bool q()=[1,1,on] (m()=W1=1); int
+#   q()=[1,2,value] (i()=X1=2, Byte.parseByte decimal);
+#   reply body [1, on==1, value].  Notify4NightLight uses the
+#   same cmd/subtype and body layout.
+# * Controller4ChildLock: cmd 0x1F, p()=[2], q()=[2,on],
+#   reply body [2, on==1].  H5086 ChildLockController$Companion
+#   d()/b() is identical ([2,on] write, empty-payload read,
+#   reply body[1]==1).
+# * H5086 LightController (indicator not-disturb): cmd 0x16,
+#   write payload [enable,startH,startM,endH,endM,forever],
+#   empty-payload read, reply same 6-byte layout.
+# * H5086 PowerWarningController: cmd 0x27; d()=[on,BE16]
+#   (0xFFFF when value null), e()=[2,on,BE16]; read empty.
+CMD_NIGHT_LIGHT_H5089 = 0x1B
 CMD_TOTAL_SWITCH_H5089 = 0x02
 CMD_DEVICE_BASIC_INFO_H5086 = 0x07
 CMD_INDICATOR_LIGHT = 0x16
@@ -87,6 +92,7 @@ CMD_EXCEPTION_STATE_H5086 = 0x17
 CMD_ELECTRIC_H5086 = 0x19
 CMD_TIME_MONITOR_H5086 = 0x1A
 CMD_CHILD_LOCK = 0x1F
+CMD_POWER_WARNING_H5086 = 0x27
 CMD_READ_SECRET_KEY = 0xB1
 CMD_CHECK_SECRET_KEY = 0xB2
 CMD_SPEC = 0xB3
@@ -172,8 +178,9 @@ MODEL_CAPABILITIES: dict[str, PlugCapability] = {
         "H5089", 307, 2, "mask", False, "implementable",
         "h5080/pact/V4BleIotSkuItem.smali f()=307; "
         "adjust/h5089/BleOp4H5089.smali; ble/controller/h5089/"
-        "Controller4TotalSwitch.smali (cmd 0x02, payload untraced); "
-        "Controller4NlSwitch (cmd 0x00, payload untraced)",
+        "Controller4TotalSwitch.smali q()=[on] cmd 0x02; "
+        "Controller4NlSwitch cmd 0x1B q()=[1,1,on]/[1,2,value]; "
+        "Controller4ChildLock cmd 0x1F q()=[2,on]",
         night_light_cmd=CMD_NIGHT_LIGHT_H5089,
         total_switch_cmd=CMD_TOTAL_SWITCH_H5089,
     ),
@@ -310,11 +317,10 @@ def plug_model_from_advertisement(
 def plug_entity_keys(model: str) -> tuple[str, ...]:
     """Switch-entity keys a plug model exposes, in creation order.
 
-    H5089 additionally exposes ``total`` (all outlets, via
-    per-outlet evidenced mask writes; the cmd 0x02 total-switch
-    payload is untraced and never sent) and ``night_light``
-    (entity present but unavailable: cmd 0x00 payload untraced,
-    no frame is ever sent for it).
+    H5089 additionally exposes ``total`` (cmd 0x02 total switch,
+    payload traced from Controller4TotalSwitch.q()) and
+    ``night_light`` (cmd 0x1B, Controller4NlSwitch.q()).
+    H5086/H5089 expose ``child_lock`` (cmd 0x1F sub 2).
     """
     cap = _require_implementable(model)
     keys = [f"outlet_{index}" for index in range(cap.outlets or 1)]
@@ -322,6 +328,8 @@ def plug_entity_keys(model: str) -> tuple[str, ...]:
         keys.append("total")
     if cap.night_light_cmd is not None:
         keys.append("night_light")
+    if cap.model in CHILD_LOCK_MODELS:
+        keys.append("child_lock")
     return tuple(keys)
 
 
@@ -345,6 +353,8 @@ def plug_entity_keys(model: str) -> tuple[str, ...]:
 # with a LAN path, extras belong on LAN and basic control stays with
 # Matter; suppressing the LAN basic entity is the LAN platform's job
 # and is only labelled here, not implemented in this module.
+CHILD_LOCK_MODELS = frozenset({"H5086", "H5089"})
+
 # Detecting "same device in Matter" is best-effort (device-registry MAC
 # connection on a Matter entry); Matter node identity is not the BLE
 # MAC in general, so a negative result never proves absence.
@@ -354,7 +364,8 @@ MATTER_PREFERRED_PLUG_MODELS = frozenset({"H5083", "H5085", "H5089"})
 
 #: Working extras (beyond basic on/off) this integration adds per plug.
 PLUG_WORKING_EXTRAS: dict[str, tuple[str, ...]] = {
-    "H5086": ("electric_reading",),
+    "H5086": ("electric_reading", "child_lock"),
+    "H5089": ("night_light", "child_lock"),
 }
 
 
@@ -636,47 +647,229 @@ def build_switch_read_frame(model: str) -> bytes:
 
 
 def build_total_switch_write_frame(model: str, on: bool) -> bytes:
-    """All-outlets mask write for multi-outlet mask plugs.
+    """All-outlets write.
 
-    For H5089 this REFUSES: its evidenced total switch is the
-    earlier-APK Controller4TotalSwitch cmd 0x02 whose payload is
-    untraced, and the 7.6.21 reference contains no such class or
-    a 33 02 <0|1> serializer (see CMD_TOTAL_SWITCH_H5089 note).
-    Sending the CMD_SWITCH mask "all" byte (0xFF/0xF0) and
-    calling it the H5089 total switch would be an unevidenced
-    claim; the all-outlets entity uses per-outlet mask writes
-    instead.  Other multi-outlet mask plugs (H5082/H5160/H5161)
-    keep the mask-all byte from SwitchControllerV2.q().
+    H5089: evidenced Controller4TotalSwitch frame ``33 02 <0|1>``
+    (q() returns a one-byte payload; the null-Boolean form is the
+    empty-payload read, see build_total_switch_read_frame).
+    Other multi-outlet mask plugs (H5082/H5160/H5161) keep the
+    mask-all byte from SwitchControllerV2.q().
     """
     cap = _require_implementable(model)
     if cap.total_switch_cmd is not None:
-        raise ValueError(
-            f"{cap.model} total switch: cmd "
-            f"0x{cap.total_switch_cmd:02x} payload is not traced "
-            "in the 7.6.21 reference; refusing to substitute the "
-            "mask-all byte or invent 33 02 <0|1>"
-        )
+        return build_frame(PRO_WRITE, cap.total_switch_cmd,
+                           bytes([1 if on else 0]))
     if cap.switch_style != "mask" or (cap.outlets or 1) < 2:
         raise ValueError(f"{cap.model} has no multi-outlet total switch")
     return build_switch_write_frame(model, on, outlet=None)
 
 
-def build_night_light_write_frame(model: str, on: bool) -> bytes:
-    """Refuse: H5089 night-light cmd 0x00 payload is not evidenced.
+def build_total_switch_read_frame(model: str) -> bytes:
+    """H5089 total-switch read: ``AA 02`` (empty payload form)."""
+    cap = _require_implementable(model)
+    if cap.total_switch_cmd is None:
+        raise ValueError(f"{cap.model} has no evidenced total switch")
+    return build_frame(PRO_READ, cap.total_switch_cmd)
 
-    Controller4NlSwitch establishes the command byte only.  Sending a
-    guessed payload (e.g. plain 1/0 by analogy with other controllers)
-    would be an invented protocol, so this always raises until a
-    payload layout is traced from APK evidence or a hardware capture.
+
+def build_night_light_write_frame(model: str, on: bool) -> bytes:
+    """H5089 night-light switch: ``33 1B 01 01 <0|1>``.
+
+    Controller4NlSwitch bool q() = [h()=1, m()=1, on?1:0],
+    cmd b0()=0x1B (see CMD_NIGHT_LIGHT_H5089 note).
     """
     cap = _require_implementable(model)
     if cap.night_light_cmd is None:
         raise ValueError(f"{cap.model} has no evidenced night light")
-    raise ValueError(
-        f"{cap.model} night light: cmd 0x{cap.night_light_cmd:02x} is "
-        "evidenced but its payload layout is not traced; refusing to "
-        "invent a frame"
+    return build_frame(PRO_WRITE, cap.night_light_cmd,
+                       bytes([1, 1, 1 if on else 0]))
+
+
+def build_night_light_value_write_frame(model: str, value: int) -> bytes:
+    """H5089 night-light integer value: ``33 1B 01 02 <value>``.
+
+    Controller4NlSwitch int q() = [1, 2, value] with the value
+    converted via Byte.parseByte(decimal), so -128..127 only.
+    The APK extract does not label this value's unit/range
+    (cloud grammar calls the shared level brightness 1..100);
+    callers must not present a range the evidence does not give.
+    """
+    cap = _require_implementable(model)
+    if cap.night_light_cmd is None:
+        raise ValueError(f"{cap.model} has no evidenced night light")
+    if type(value) is not int or not -128 <= value <= 127:
+        raise ValueError("night-light value must be an int in -128..127")
+    return build_frame(PRO_WRITE, cap.night_light_cmd,
+                       bytes([1, 2, value & 0xFF]))
+
+
+def build_night_light_read_frame(model: str) -> bytes:
+    """H5089 night-light read: ``AA 1B 01`` (p()=[h()=1])."""
+    cap = _require_implementable(model)
+    if cap.night_light_cmd is None:
+        raise ValueError(f"{cap.model} has no evidenced night light")
+    return build_frame(PRO_READ, cap.night_light_cmd, bytes([1]))
+
+
+@dataclass(frozen=True, slots=True)
+class NightLightState:
+    on: bool
+    value: int  # signed byte; unit/range unlabelled in APK extract
+
+
+def parse_night_light_frame(
+    model: str, frame: bytes, *, verify_checksum: bool = True
+) -> NightLightState | None:
+    """Night-light reply/notify body ``[1, on==1, value]``.
+
+    Controller4NlSwitch.parseValidBytes and Notify4NightLight.e()
+    both require body[0]==1, on iff body[1]==1, value=body[2].
+    Returns None for any other frame.
+    """
+    cap = _require_implementable(model)
+    if cap.night_light_cmd is None:
+        return None
+    parsed = try_parse_frame(frame, verify_checksum=verify_checksum)
+    if parsed is None or parsed.command_type != cap.night_light_cmd:
+        return None
+    if parsed.pro_type not in (PRO_READ, PRO_WRITE, PRO_NOTIFY):
+        return None
+    body = parsed.payload
+    if len(body) < 3 or body[0] != 1:
+        return None
+    value = body[2] - 256 if body[2] > 127 else body[2]
+    return NightLightState(on=body[1] == 1, value=value)
+
+
+# --------------------------------------------------------------------------
+# Plug child lock (H5086/H5089) and H5086 indicator not-disturb /
+# power warning.  Layouts traced in the CMD_NIGHT_LIGHT note above.
+# H5083 child lock/indicator are NOT wired here: its UI gate
+# (hard>=10003, soft>=40100) is known but no H5083 controller
+# serializer is in the extract, and borrowing the H5086/H5089
+# [2,on] payload for an encrypted-session model would be a guess.
+# --------------------------------------------------------------------------
+
+
+def build_child_lock_write_frame(model: str, on: bool) -> bytes:
+    """Child lock: ``33 1F 02 <0|1>`` (H5086/H5089 only)."""
+    cap = _require_implementable(model)
+    if cap.model not in CHILD_LOCK_MODELS:
+        raise ValueError(
+            f"{cap.model} child-lock serializer is not evidenced; "
+            "refusing to borrow the H5086/H5089 payload")
+    return build_frame(PRO_WRITE, CMD_CHILD_LOCK,
+                       bytes([2, 1 if on else 0]))
+
+
+def build_child_lock_read_frame(model: str) -> bytes:
+    """Child-lock read. H5089 p()=[2] -> ``AA 1F 02``; the H5086
+    companion read constructor carries a null payload -> ``AA 1F``.
+    """
+    cap = _require_implementable(model)
+    if cap.model not in CHILD_LOCK_MODELS:
+        raise ValueError(f"{cap.model} child lock is not evidenced")
+    payload = bytes([2]) if cap.model == "H5089" else b""
+    return build_frame(PRO_READ, CMD_CHILD_LOCK, payload)
+
+
+def parse_child_lock_frame(
+    model: str, frame: bytes, *, verify_checksum: bool = True
+) -> bool | None:
+    """Child-lock reply body ``[2, on==1]``; None if not that reply."""
+    cap = _require_implementable(model)
+    if cap.model not in CHILD_LOCK_MODELS:
+        return None
+    parsed = try_parse_frame(frame, verify_checksum=verify_checksum)
+    if parsed is None or parsed.command_type != CMD_CHILD_LOCK:
+        return None
+    if parsed.pro_type not in (PRO_READ, PRO_WRITE):
+        return None
+    body = parsed.payload
+    if len(body) < 2 or body[0] != 2:
+        return None
+    return body[1] == 1
+
+
+@dataclass(frozen=True, slots=True)
+class IndicatorNotDisturb:
+    """H5086 indicator-light not-disturb window (LightController)."""
+
+    enable: bool
+    start_hour: int
+    start_min: int
+    end_hour: int
+    end_min: int
+    forever: bool
+
+
+def build_indicator_not_disturb_write_frame(
+    model: str, info: IndicatorNotDisturb
+) -> bytes:
+    """``33 16 <enable> <startH> <startM> <endH> <endM> <forever>``."""
+    cap = _require_implementable(model)
+    if cap.model != "H5086":
+        raise ValueError(f"{cap.model} indicator serializer is not evidenced")
+    for name, value, hi in (
+        ("start_hour", info.start_hour, 23), ("end_hour", info.end_hour, 23),
+        ("start_min", info.start_min, 59), ("end_min", info.end_min, 59),
+    ):
+        if type(value) is not int or not 0 <= value <= hi:
+            raise ValueError(f"{name} must be an int in 0..{hi}")
+    return build_frame(PRO_WRITE, CMD_INDICATOR_LIGHT, bytes([
+        1 if info.enable else 0, info.start_hour, info.start_min,
+        info.end_hour, info.end_min, 1 if info.forever else 0,
+    ]))
+
+
+def build_indicator_not_disturb_read_frame(model: str) -> bytes:
+    """H5086 indicator read: ``AA 16`` (null-payload constructor)."""
+    cap = _require_implementable(model)
+    if cap.model != "H5086":
+        raise ValueError(f"{cap.model} indicator serializer is not evidenced")
+    return build_frame(PRO_READ, CMD_INDICATOR_LIGHT)
+
+
+def parse_indicator_not_disturb_frame(
+    model: str, frame: bytes, *, verify_checksum: bool = True
+) -> IndicatorNotDisturb | None:
+    """Reply body is the same 6-byte layout as the write payload;
+    enable iff body[0]==1, forever iff body[5]==1
+    (LightController$Companion.e())."""
+    cap = _require_implementable(model)
+    if cap.model != "H5086":
+        return None
+    parsed = try_parse_frame(frame, verify_checksum=verify_checksum)
+    if parsed is None or parsed.command_type != CMD_INDICATOR_LIGHT:
+        return None
+    if parsed.pro_type not in (PRO_READ, PRO_WRITE):
+        return None
+    body = parsed.payload
+    if len(body) < 6:
+        return None
+    return IndicatorNotDisturb(
+        enable=body[0] == 1, start_hour=body[1], start_min=body[2],
+        end_hour=body[3], end_min=body[4], forever=body[5] == 1,
     )
+
+
+def build_power_warning_write_frame(
+    model: str, on: bool, value: int | None, *, v2: bool = False
+) -> bytes:
+    """H5086 power warning. V1 d(): ``33 27 <on> <BE16>`` with
+    0xFFFF when value is null; e(): ``33 27 02 <on> <BE16>``.
+    ``v2=True`` selects the e() form.  The value's unit is not
+    labelled in the extract, so no unit is claimed here.
+    """
+    cap = _require_implementable(model)
+    if cap.model != "H5086":
+        raise ValueError(f"{cap.model} power warning is not evidenced")
+    raw = 0xFFFF if value is None else value
+    if type(raw) is not int or not 0 <= raw <= 0xFFFF:
+        raise ValueError("power-warning value must fit BE16")
+    payload = (bytes([2, 1 if on else 0]) if v2
+               else bytes([1 if on else 0])) + raw.to_bytes(2, "big")
+    return build_frame(PRO_WRITE, CMD_POWER_WARNING_H5086, payload)
 
 
 def parse_switch_frame(
@@ -722,6 +915,25 @@ def parse_switch_frame(
 # byte for the AA 19 read reply, where it is not separately
 # evidenced.  derived_power_factor remains P/(V*A).
 # --------------------------------------------------------------------------
+
+#: Unit provenance for H5086 electric fields.  Scales are from
+#: the APK parser; energy/runtime units are app-UI convention,
+#: not labelled in the parser, and no known-load hardware
+#: comparison exists -- do not present them as proven units.
+ELECTRIC_UNIT_PROVENANCE: dict[str, str] = {
+    "voltage_v": "APK field name + /100 scale",
+    "current_a": "APK field name + /100 scale",
+    "power_w": "APK activePower field + /100 scale",
+    "energy_kwh": "/10000 scale; kWh is app-UI convention, "
+                  "unit string not in parser, hardware-unproven",
+    "runtime_minutes": "raw/60; raw-seconds reading is an "
+                       "interpretation, unit not labelled, "
+                       "hardware-unproven",
+    "power_factor_pct": "community ee19 capture byte only; "
+                        "not in APK parser",
+    "derived_power_factor": "derived P/(V*A), not a wire field",
+}
+
 
 @dataclass(frozen=True, slots=True)
 class ElectricReading:
@@ -823,10 +1035,15 @@ def parse_notify_frame(
 class PlugEvent:
     kind: str
     switch_states: tuple[bool, ...] | None = None
+    night_light: NightLightState | None = None
+    child_lock: bool | None = None
+    indicator_not_disturb: IndicatorNotDisturb | None = None
     electric: ElectricReading | None = None
     write_success: bool | None = None
     secret_token_received: bool = False
     wifi_connected: bool | None = None
+    night_light: NightLightState | None = None
+    child_lock: bool | None = None
 
 
 @dataclass(slots=True)
@@ -844,6 +1061,9 @@ class PlugSessionState:
     model: str
     verify_checksum: bool = True
     switch_states: tuple[bool, ...] | None = None
+    night_light: NightLightState | None = None
+    child_lock: bool | None = None
+    indicator_not_disturb: IndicatorNotDisturb | None = None
     electric: ElectricReading | None = None
     wifi_connected: bool | None = None
     authenticated: bool | None = None
@@ -896,6 +1116,11 @@ class PlugSessionState:
             return PlugEvent("invalid_frame")
 
         if parsed.pro_type == PRO_NOTIFY:
+            nl = parse_night_light_frame(
+                self.model, frame, verify_checksum=self.verify_checksum)
+            if nl is not None:
+                self.night_light = nl
+                return PlugEvent("notify_night_light", night_light=nl)
             note = parse_notify_frame(
                 frame, verify_checksum=self.verify_checksum
             )
@@ -927,6 +1152,21 @@ class PlugSessionState:
             if parsed.command_type == CMD_ELECTRIC_H5086:
                 self.electric = parse_electric_payload(parsed.payload)
                 return PlugEvent("electric", electric=self.electric)
+            nl = parse_night_light_frame(
+                self.model, frame, verify_checksum=self.verify_checksum)
+            if nl is not None:
+                self.night_light = nl
+                return PlugEvent("night_light_state", night_light=nl)
+            lock = parse_child_lock_frame(
+                self.model, frame, verify_checksum=self.verify_checksum)
+            if lock is not None:
+                self.child_lock = lock
+                return PlugEvent("child_lock_state", child_lock=lock)
+            ind = parse_indicator_not_disturb_frame(
+                self.model, frame, verify_checksum=self.verify_checksum)
+            if ind is not None:
+                self.indicator_not_disturb = ind
+                return PlugEvent("indicator_state")
             return PlugEvent("unknown_read")
 
         if parsed.pro_type == PRO_WRITE:

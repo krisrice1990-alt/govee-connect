@@ -139,3 +139,40 @@ set_dreamview_sound_effects:
   fields:
     enabled: {required: true, selector: {boolean:}}
     softness: {required: true, selector: {number: {min: 0, max: 100, step: 1}}}
+set_h6022_matrix_scene:
+  name: Set H6022 Matrix Scene
+  description: Send a custom matrix scene to an H6022 over LAN (132 LEDs, indices 0-131). Evidenced for H6022 over LAN only; every other model or transport refuses and nothing is sent. The light is powered on with the scene.
+  target: {entity: {integration: govee_connect, domain: light}}
+  fields:
+    groups:
+      required: true
+      example: '[{"leds": [0, 1, 2], "rgb_color": [255, 0, 0]}, {"leds": [12, 13], "rgb_color": [0, 0, 255]}]'
+      selector: {object:}
+    level:
+      default: 100
+      selector: {number: {min: 0, max: 100, step: 1}}
+    mode:
+      default: twinkle
+      selector: {select: {options: [twinkle, up, down, left, right, up-left, up-right, down-left, down-right]}}
+    rate:
+      default: 80
+      selector: {number: {min: 0, max: 255, step: 1}}
+    background:
+      selector: {color_rgb:}
+    bg_brightness:
+      default: 0
+      selector: {number: {min: 0, max: 100, step: 1}}
+set_h6022_matrix_scene_multi:
+  name: Set H6022 Matrix Scene (Multi-Block)
+  description: Send a layered multi-block matrix scene to an H6022 over LAN (132 LEDs, indices 0-131; blocks render in z-order, first block topmost). Evidenced for H6022 over LAN only; every other model or transport refuses and nothing is sent.
+  target: {entity: {integration: govee_connect, domain: light}}
+  fields:
+    blocks:
+      required: true
+      example: '[{"groups": [{"leds": [0, 1], "rgb_color": [255, 0, 0]}], "level": 100, "mode": "twinkle", "rate": 80}]'
+      selector: {object:}
+    background:
+      selector: {color_rgb:}
+    bg_brightness:
+      default: 0
+      selector: {number: {min: 0, max: 100, step: 1}}

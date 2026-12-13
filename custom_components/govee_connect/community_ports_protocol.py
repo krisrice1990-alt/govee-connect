@@ -34,20 +34,19 @@ with their models/firmware where they stated them.
    (MIT), captured 2026-11-15.  NOTE disagreement: our APK-derived
    ``appliance_family_protocol.build_shake_write`` sends
    ``33 1F 01 <0|1>``; the capture says ``33 16 <0|1> ff ff ff ff``
-   and ``0x1F`` appears only as a read.  Both are kept; do not
-   silently replace one with the other without hardware/APK
-   re-trace (see inventory "disagreements").  Wiring (0.5.0):
-   speed is wired -- ``build_fan_speed_frame`` is byte-identical
-   to the APK gear frame and is now the builder the appliance
-   coordinator sends for H7101/H7111 (step clamped 1..12 as
-   upstream).  Oscillation is deliberately NOT wired: the
-   captured frame was sent inside that source's V1 encrypted
-   fan session, whose handshake for fans is not in the recorded
-   evidence, and sending it plaintext (or replacing the APK
-   ``33 1F 01`` frame the coordinator sends today) would invent
-   transport/model gating.  It stays as a fixture builder until
-   a fan-session handshake capture or an APK re-trace settles
-   which frame a plaintext session accepts; see
+   inside a V1 encrypted session and ``0x1F`` appears only as a
+   read there.  Re-inspected 2026-12-13: that source DOES
+   implement the generic V1 session for H7101/H7111 (two-stage
+   e7 handshake under the public app key, session key from reply
+   bytes 2..18, AES-ECB+RC4 wrap -- the same scheme as section
+   2), and fans advertise on base MAC+1.  Pure helpers for both
+   are below (``FanEncryptedSession``, ``fan_advertised_address``
+   / ``fan_identity_match``).  Production oscillation wiring is
+   still refused: switching H7101/H7111 coordinator traffic to
+   the encrypted session would change power/speed transport
+   that today goes plaintext, and the capture was not
+   independently LAN-replayed; that transport switch needs a
+   hardware session test, not a guess.  See
    ``FAN_OSCILLATION_WIRING_REFUSAL``.
 5. H60B0 ripple/CT/sub-light switch frames.  Sources:
    lasswellt/govee-homeassistant @1bc6e2f ``api/ble_packet.py``
@@ -69,9 +68,9 @@ with their models/firmware where they stated them.
    label "music" for ``33 30 02`` is wrong -- BleProtocolH60B0
    defines sub_switch=0x30 with SUB_SWITCH_TOP=1/SIDE=2/BOTTOM=3,
    and ControlConfig4H60B0.j/k serializes [0x30, subSwitch, on].
-   Real music is sub_mode_music=0x13 (under sub_mode=0x05), but no
-   readable 7.6.21 caller/serializer establishes its payload
-   grammar, so no music frame is built or sent here.
+   Real music is sub_mode_music=0x13 (under sub_mode=0x05) with
+   the captured preset grammar ``33 05 13 <code> 63`` wired as
+   a select (Custom/palette excluded, inferred not replayed).
 6. H1232/H1252 ceiling zone frames.  Source: lasswellt
    ``api/ble_packet.py`` (MIT, issue #223; reporter-verified
    visually via ptReal on H1232, zone CT verified on H1252 at
@@ -117,6 +116,9 @@ __all__ = [
     "build_h60b0_ct_frame",
     "build_h60b0_sub_switch_frame",
     "build_h60b0_side_light_frame",
+    "H60B0_MUSIC_EFFECTS",
+    "build_h60b0_music_effect_frame",
+    "parse_h60b0_music_effect_frame",
     "H60B0_SUB_SWITCH_TOP",
     "H60B0_SUB_SWITCH_SIDE",
     "H60B0_SUB_SWITCH_BOTTOM",
@@ -140,6 +142,12 @@ __all__ = [
     "PLUG_ADVERTISEMENT_STATE_MODELS",
     "FAN_SPEED_MODELS",
     "FAN_OSCILLATION_WIRING_REFUSAL",
+    "FAN_ENCRYPTED_MODELS",
+    "FanEncryptedSession",
+    "fan_advertised_address",
+    "fan_base_address",
+    "fan_identity_match",
+    "build_fan_oscillation_frame_encrypted",
     "plug_advertisement_state_from_manufacturer_data",
 ]
 
@@ -164,13 +172,17 @@ FAN_SPEED_MODELS = frozenset({"H7101", "H7111"})
 
 #: Why build_fan_oscillation_frame is not sent by production code.
 FAN_OSCILLATION_WIRING_REFUSAL = (
-    "captured 33 16 oscillation was sent inside a V1 encrypted fan "
-    "session whose fan handshake is not in the recorded evidence, "
-    "and it disagrees with the APK-derived 33 1F 01 frame sent "
-    "today; wiring it plaintext or replacing the APK frame would "
-    "invent transport/model gating. Needs a fan-session handshake "
-    "capture or APK re-trace."
+    "captured 33 16 oscillation lives inside a V1 encrypted "
+    "H7101/H7111 session (handshake/session helpers implemented "
+    "pure); wiring it means switching those models' coordinator "
+    "transport from plaintext to encrypted, which changes "
+    "power/speed too and was not independently LAN-replayed. "
+    "Needs a hardware encrypted-session test on H7101/H7111 "
+    "before the transport switch; APK 33 1F 01 stays meanwhile."
 )
+
+#: Fans with captured encrypted-session + MAC+1 evidence.
+FAN_ENCRYPTED_MODELS = frozenset({"H7101", "H7111"})
 
 # ---------------------------------------------------------------------------
 # Pure-Python AES-128 (single block, ECB use only)
@@ -498,6 +510,93 @@ def build_fan_oscillation_frame(on: bool) -> bytes:
     return build_frame(0x33, 0x16, bytes((int(on), 0xFF, 0xFF, 0xFF, 0xFF)))
 
 
+class FanEncryptedSession(H5083EncryptedSession):
+    """V1 encrypted session for H7101/H7111 fans.
+
+    Same two-stage e7 handshake/wrap as the H5083 session
+    (digital-homesteaders ble_codec, MIT): handshake under the
+    public app key, session key = decrypted reply bytes 2..18,
+    frames AES-128-ECB first 16 bytes + RC4 last 4.  Pure
+    framing only; coordinator transport switch is refused
+    pending a hardware session test (see refusal above).
+    """
+
+    def __repr__(self) -> str:
+        return f"FanEncryptedSession(established={self.session_key is not None})"
+
+
+def build_fan_oscillation_frame_encrypted(
+    session: FanEncryptedSession, on: bool
+) -> bytes:
+    """Captured oscillation frame wrapped in the fan session."""
+    return session.wrap(build_fan_oscillation_frame(on))
+
+
+def _mac_int(address: str) -> int | None:
+    parts = address.strip().upper().split(":")
+    if len(parts) != 6:
+        return None
+    try:
+        value = 0
+        for part in parts:
+            if len(part) != 2:
+                return None
+            value = (value << 8) | int(part, 16)
+        return value
+    except ValueError:
+        return None
+
+
+def _mac_str(value: int) -> str:
+    return ":".join(f"{(value >> shift) & 0xFF:02X}"
+                    for shift in (40, 32, 24, 16, 8, 0))
+
+
+def fan_advertised_address(model: str, base_address: str) -> str | None:
+    """Advertised BLE address for a known fan: base MAC + 1.
+
+    Only for FAN_ENCRYPTED_MODELS; other models return the base
+    address unchanged.  Connect to the advertised address while
+    retaining the base identity.  None on a malformed address.
+    """
+    value = _mac_int(base_address)
+    if value is None:
+        return None
+    if model.strip().upper() in FAN_ENCRYPTED_MODELS:
+        value = (value + 1) & 0xFFFFFFFFFFFF
+    return _mac_str(value)
+
+
+def fan_base_address(model: str, advertised_address: str) -> str | None:
+    """Base identity for a known fan's advertised address (MAC - 1).
+
+    Inverse of fan_advertised_address, gated to the same models:
+    an unknown model's address is its own identity, unchanged, so
+    a neighbouring device is never folded into another identity.
+    None on a malformed address.
+    """
+    value = _mac_int(advertised_address)
+    if value is None:
+        return None
+    if model.strip().upper() in FAN_ENCRYPTED_MODELS:
+        value = (value - 1) & 0xFFFFFFFFFFFF
+    return _mac_str(value)
+
+
+def fan_identity_match(model: str, base_address: str,
+                       advertised_address: str) -> bool:
+    """True only when ``advertised_address`` is exactly the
+    expected advertisement address for this known fan identity.
+    Adjacent-MAC tolerance is never applied to unknown models,
+    so a neighbouring device is never merged by MAC proximity.
+    """
+    expected = fan_advertised_address(model, base_address)
+    if expected is None:
+        return False
+    seen = _mac_int(advertised_address)
+    return seen is not None and _mac_str(seen) == expected
+
+
 def build_fan_speed_frame(step: int) -> bytes:
     """``33 05 01 <step>``, step clamped 1..12 upstream."""
     return build_frame(0x33, 0x05, bytes((0x01, max(1, min(12, int(step))))))
@@ -539,11 +638,9 @@ def build_h60b0_ct_frame(kelvin: int) -> bytes:
 #: H60B0 sub-light power switches (APK 7.6.21 BleProtocolH60B0:
 #: sub_switch=0x30, SUB_SWITCH_TOP=1, SUB_SWITCH_SIDE=2,
 #: SUB_SWITCH_BOTTOM=3; ControlConfig4H60B0.j(byte, boolean)
-#: serializes [0x30, subSwitch, enabled]).  This is NOT music:
-#: sub_mode_music=0x13 exists as a constant, but its payload
-#: grammar was not established from the decompiled reference
-#: (no music serializer in ControlConfig4H60B0, no readable
-#: caller), so no music entity/frame is exposed.
+#: serializes [0x30, subSwitch, enabled]).  This is NOT music.
+#: Onboard music/ripple is sub_mode_music=0x13 with the captured
+#: grammar in build_h60b0_music_effect_frame below.
 H60B0_SUB_SWITCH_TOP = 0x01
 H60B0_SUB_SWITCH_SIDE = 0x02
 H60B0_SUB_SWITCH_BOTTOM = 0x03
@@ -560,6 +657,54 @@ def build_h60b0_sub_switch_frame(zone: int, on: bool) -> bytes:
 def build_h60b0_side_light_frame(on: bool) -> bytes:
     """``33 30 02 <0|1>`` side-light power (formerly mislabelled music)."""
     return build_h60b0_sub_switch_frame(H60B0_SUB_SWITCH_SIDE, on)
+
+
+#: H60B0 onboard music/ripple effects.  APK 7.6.21
+#: BleProtocolH60B0: sub_mode=0x05, sub_mode_music=0x13.
+#: Captured/LAN-confirmed grammar (digital-homesteaders MIT):
+#: ``33 05 13 <code> 63``.  The seven presets work with the
+#: select alone; "Custom" (0x30) additionally needs a palette
+#: upload whose non-default colours were inferred, not
+#: hardware-replayed, so Custom is deliberately excluded.
+#: The source also sends 33 30 02 01 first, but APK semantics
+#: make that side-light power, not music activation, so it is
+#: not sent or labelled as part of this control.
+H60B0_MUSIC_EFFECTS: dict[str, int] = {
+    "rippling": 0x31,
+    "hopping": 0x33,
+    "flowing_light": 0x51,
+    "luminous": 0x53,
+    "bloom": 0x72,
+    "rhythm": 0x82,
+    "shiny": 0x83,
+}
+
+
+def build_h60b0_music_effect_frame(effect: str) -> bytes:
+    """``33 05 13 <code> 63`` onboard music/ripple effect select."""
+    try:
+        code = H60B0_MUSIC_EFFECTS[effect]
+    except KeyError:
+        raise ValueError(
+            f"unknown H60B0 music effect {effect!r}; evidenced "
+            f"presets: {sorted(H60B0_MUSIC_EFFECTS)} (Custom "
+            "palette upload is not hardware-replayed)") from None
+    return build_frame(0x33, 0x05, bytes((0x13, code, 0x63)))
+
+
+def parse_h60b0_music_effect_frame(frame: bytes) -> str | None:
+    """Effect slug from an exact music-effect frame, else None."""
+    frame = bytes(frame)
+    if len(frame) != 20 or xor_checksum(frame) != frame[19]:
+        return None
+    if frame[:3] != bytes((0x33, 0x05, 0x13)) or frame[4] != 0x63:
+        return None
+    if any(frame[5:19]):
+        return None
+    for name, code in H60B0_MUSIC_EFFECTS.items():
+        if frame[3] == code:
+            return name
+    return None
 
 
 def parse_h60b0_ct_frame(frame: bytes) -> int | None:
@@ -582,7 +727,8 @@ def is_h60b0_native_frame(frame: bytes) -> bool:
 
     Used by the light packet validator as the model-gated
     allowance for frames the generated H600A grammar cannot parse:
-    ripple ``33 05 2c 01 03 <speed>``, CT (see
+    music effect ``33 05 13 <code> 63``, ripple
+    ``33 05 2c 01 03 <speed>``, CT (see
     :func:`parse_h60b0_ct_frame`) and sub-light power
     ``33 30 <1|2|3> <0|1>`` (top/side/bottom; not music -- see
     :func:`build_h60b0_sub_switch_frame`), each zero-padded with a
@@ -593,6 +739,8 @@ def is_h60b0_native_frame(frame: bytes) -> bool:
     if len(frame) != 20 or xor_checksum(frame) != frame[19]:
         return False
     if parse_h60b0_ct_frame(frame) is not None:
+        return True
+    if parse_h60b0_music_effect_frame(frame) is not None:
         return True
     if frame[:5] == bytes((0x33, 0x05, 0x2C, 0x01, 0x03)):
         return not any(frame[6:19])

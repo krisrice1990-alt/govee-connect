@@ -504,6 +504,54 @@
           "description": "Sound-effect softness (0-100)."
         }
       }
+    },
+    "set_h6022_matrix_scene": {
+      "name": "Set H6022 matrix scene",
+      "description": "Send a custom matrix scene to an H6022 over LAN. Evidenced for H6022 over LAN only; other models refuse.",
+      "fields": {
+        "groups": {
+          "name": "Groups",
+          "description": "List of {leds: [0-131], rgb_color: [R, G, B]} groups."
+        },
+        "level": {
+          "name": "Level",
+          "description": "Scene level 0-100."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "Movement mode: twinkle, up, down, left, right, up-left, up-right, down-left or down-right."
+        },
+        "rate": {
+          "name": "Rate",
+          "description": "Movement/twinkle cadence byte 0-255."
+        },
+        "background": {
+          "name": "Background",
+          "description": "Background colour as [R, G, B]."
+        },
+        "bg_brightness": {
+          "name": "Background brightness",
+          "description": "Background brightness 0-100."
+        }
+      }
+    },
+    "set_h6022_matrix_scene_multi": {
+      "name": "Set H6022 matrix scene (multi-block)",
+      "description": "Send a layered multi-block matrix scene to an H6022 over LAN. Evidenced for H6022 over LAN only; other models refuse.",
+      "fields": {
+        "blocks": {
+          "name": "Blocks",
+          "description": "List of blocks, each {groups: [{leds: [0-131], rgb_color: [R, G, B]}], level, mode, rate}; first block is topmost."
+        },
+        "background": {
+          "name": "Background",
+          "description": "Background colour as [R, G, B]."
+        },
+        "bg_brightness": {
+          "name": "Background brightness",
+          "description": "Background brightness 0-100."
+        }
+      }
     }
   },
   "options": {

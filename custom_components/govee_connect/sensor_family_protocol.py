@@ -79,6 +79,9 @@ __all__ = [
     "SourceOnlyAcquisitionError",
     "source_only_boundary",
     "require_live_acquisition",
+    "SENSOR_GAP_MODELS",
+    "gap_boundaries_for_model",
+    "sensor_gap_model_from_ble_name",
     "build_gateway_subdevice_info_request",
     "build_gateway_warning_request",
     "extract_gateway_reply_valid_bytes",
@@ -1295,17 +1298,210 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         "motion in dark/light, light-sensor on/off, repeated "
         "triggers, with hardware/firmware versions",
     ),
-    ("H5089", "night_light"): SourceOnlyBoundary(
-        "H5089", "night_light",
-        "two-outlet mask switch + secret handshake implemented; "
-        "earlier evidence names night-light cmd 0x00 (payload "
-        "untraced); 7.6.21 text has no NlSwitch/Frame4H5089 class",
-        "the night-light payload layout (on/off, colour, "
-        "brightness, wake/sleep 0x29/0x28 semantics) and its "
-        "readback/state frame",
-        "BLE capture of the app toggling/colouring the H5089 night "
-        "light over Bluetooth: exact write frames + any reply/"
-        "notification, plug firmware version",
+    ("H5089", "night_light_colour"): SourceOnlyBoundary(
+        "H5089", "night_light_colour",
+        "night-light switch/value traced from targeted smali "
+        "(33 1B 01 01 <on> / 01 02 <value>, read AA 1B 01) and "
+        "implemented in plug_protocol; RGB colour layout is not "
+        "in the extract (lasswellt RGB is account/AWS)",
+        "the night-light RGB colour payload and wake/sleep "
+        "0x29/0x28 field semantics",
+        "BLE capture of the app colouring the H5089 night light "
+        "and setting wake/sleep timers: exact write frames + "
+        "replies, plug firmware version",
+    ),
+    # --- sensor/gateway gaps with no live local path (2026-12-13) ---
+    # Each entry is the evidenced reason no parser/transport is wired;
+    # none of these models may fall through to a catalogue light profile
+    # or a guessed advertisement layout (config_flow guards on
+    # sensor_gap_model_from_ble_name).
+    **{
+        (model, "water_leak"): SourceOnlyBoundary(
+            model, "water_leak", evidenced, missing, capture,
+        )
+        for model, evidenced, missing, capture in (
+            ("H5054",
+             "433 MHz RF-only leaf (rtl_433 protocols 192/231 decode it; "
+             "APK com.govee.gateway.push.H5054Msg is a cloud push shape, "
+             "needBle-style gateway pairing via H5040); Developer API "
+             "lists a bodyAppearedEvent capability that never delivers "
+             "leak state (lasswellt research 2026-06-06, homebridge "
+             "sensorLeak is account-HTTP only)",
+             "any BLE/Wi-Fi radio on the sensor, a Developer-API leak "
+             "state, and an account-password/BFF lane (out of scope: "
+             "API-key-only cloud rule); local path would need SDR/"
+             "rtl_433 hardware this integration does not drive",
+             "rtl_433/SDR capture is already decoded upstream; what "
+             "would settle an in-integration path is a gateway-local "
+             "protocol capture (H5040) or a Developer-API state dump "
+             "showing a live leak value"),
+            ("H5058",
+             "gateway sub-device (APK h5043 Controller4SetVolume4H5058New, "
+             "gwsub LeakSubInfo; lasswellt ee34 multiSync decode is "
+             "account-MQTT push from the hub, wet bytes [14]/[16])",
+             "a gateway entry/coordinator + GATT UUIDs + sno enumeration "
+             "(as H5107), and any BLE advertisement parser; account "
+             "MQTT/BFF lane is out of scope",
+             "gateway BLE capture outside binding reading a bound "
+             "H5058 (GATT UUIDs, request/reply frames, sno, dry/wet "
+             "trips, gateway model + firmware)"),
+            ("H5059",
+             "gateway sub-device behind H5044 (lasswellt issue-87 "
+             "diagnostics: BFF sno 0-4, ee34 wet bytes [14]/[16] over "
+             "account MQTT; no APK BLE advertisement parser)",
+             "gateway entry/coordinator + GATT UUIDs + sno enumeration; "
+             "account MQTT/BFF lane is out of scope",
+             "gateway BLE capture as for H5058, with single-probe trips "
+             "to label probe bytes"),
+            ("H5830",
+             "H5151-family gateway sub-device in APK catalogue/UI "
+             "(h5151 leak dialogs, LeakSubInfo fields); no BLE "
+             "advertisement parser in 7.6.21",
+             "H5151 gateway entry/coordinator, its sub-device channel "
+             "layout and sno enumeration; account lane out of scope",
+             "H5151 gateway BLE capture reading a bound H5830 "
+             "(GATT UUIDs, frames, dry/wet/level trips, firmware)"),
+        )
+    },
+    **{
+        (model, "gateway"): SourceOnlyBoundary(
+            model, "gateway", evidenced, missing, capture,
+        )
+        for model, evidenced, missing, capture in (
+            ("H5040",
+             "Wi-Fi gateway for 433 MHz sub-devices (APK com.govee."
+             "gateway H5040DeviceModel/SkuH5040, H5023/H5024/H5054 pair "
+             "through it, needBle=false on the leaves)",
+             "gateway entry/discovery/coordinator, advertised BLE name/"
+             "identity, GATT UUIDs, sub-device enumeration and any "
+             "steady-state local read; sub-device state reaches the "
+             "app via cloud push only in evidence",
+             "BLE capture of the app connecting to an H5040 outside "
+             "pairing: advertisement name/hex, GATT UUIDs, frames, "
+             "firmware"),
+            ("H5041",
+             "gateway variant (APK gateway H5041MainModel/SkuH5041 only)",
+             "as H5040, plus which sub-device families it serves",
+             "as H5040, on an H5041"),
+            ("H5042",
+             "gateway BLE read frames evidenced for bound sub-devices "
+             "(Compose4ReadH5109 cmd 0x04 [sno], cmd 0x08 [sno, 0]; "
+             "controllers extend base2light AbsMustController4Read, "
+             "shared service 00010203-...-1910 / write ...-2b11 in "
+             "BleCommGroup)",
+             "gateway entry/discovery (advertised name unproven), sno "
+             "enumeration (Controller4SubDeviceNum cmd 0x03 reply "
+             "layout untraced), proof binding reads are safe as a "
+             "steady-state poll, encryption/session requirements",
+             "gateway BLE capture outside binding: advertisement, "
+             "GATT UUIDs actually used, sub-device list + info/warning "
+             "replies, firmware"),
+            ("H5043",
+             "gateway BLE reads evidenced (Compose4ReadH5107/H5310 "
+             "cmd 0x04, warnings cmd 0x08; Item4H5043 needBle=true, "
+             "goods 158; shared base2light UUIDs as H5042)",
+             "as H5042: discovery identity, sno enumeration reply, "
+             "steady-state safety, session requirements",
+             "as H5042, on an H5043 with H5107/H5310/H5058 bound"),
+            ("H5044",
+             "gateway item in APK (h5043.pact Item4H5044, needBle=true "
+             "via AbsItem4Gateway); leak hub in lasswellt diagnostics "
+             "(H5059 sno map, account MQTT)",
+             "as H5043, plus sprinkler H5901 sub-device unknowns",
+             "as H5042, on an H5044"),
+            ("R5044",
+             "catalogue gateway variant only (inventory-sensors-lan 1.2)",
+             "any APK class, advertisement identity or frame evidence "
+             "distinct from H5044",
+             "advertisement + gateway BLE capture on an R5044"),
+            ("H5151",
+             "Bluetooth Wi-Fi gateway (APK h5151 BleConstants command "
+             "bytes, ble/controller version/MAC/light controllers, "
+             "leak/thermo sub-device UI); no sub-device info-read "
+             "controller traced",
+             "gateway entry/discovery identity, GATT UUIDs, sub-device "
+             "enumeration and leak/thermo info-read layout",
+             "H5151 BLE capture outside binding with bound leak/thermo "
+             "sub-devices: advertisement, GATT UUIDs, frames, firmware"),
+        )
+    },
+    **{
+        (model, "meat_probe"): SourceOnlyBoundary(
+            model, "meat_probe", evidenced, missing, capture,
+        )
+        for model, evidenced, missing, capture in (
+            ("H5192",
+             "no class/broadcast parser in APK evidence (goods 282); "
+             "lasswellt probe_thermometer decode is account-MQTT "
+             "ptReal pull, not local BLE",
+             "BLE advertisement layout or direct GATT caller; account "
+             "MQTT lane out of scope; cloud entities only if the "
+             "Developer API reports known capabilities (no dump)",
+             "raw advertisement/scan-response capture + app BLE "
+             "session capture, or a Developer-API capability/state dump"),
+            ("H5194",
+             "4-probe sibling in account-MQTT decode only (lasswellt "
+             "issue 197 capture); APK 7.6.21 has UI resources, no "
+             "broadcast parser traced",
+             "as H5192",
+             "as H5192, on an H5194"),
+            ("H5196",
+             "Wi-Fi meat thermometer, catalogue only in evidence; no "
+             "broadcast parser, no cloud dump",
+             "local layout and Developer-API capability grammar",
+             "Developer-API dump and/or BLE capture"),
+            ("H5199",
+             "Wi-Fi meat thermometer; APK UI resources only, no "
+             "broadcast parser traced, no cloud dump",
+             "as H5196",
+             "as H5196, on an H5199"),
+            ("H5610",
+             "Wi-Fi meat thermometer, catalogue icon only in 7.6.21",
+             "as H5196",
+             "as H5196, on an H5610"),
+        )
+    },
+    **{
+        (model, "contact_motion"): SourceOnlyBoundary(
+            model, "contact_motion", evidenced, missing, capture,
+        )
+        for model, evidenced, missing, capture in (
+            ("H5023",
+             "discontinued contact sensor; APK SkuH5023 needBle=false, "
+             "pairs through H5040 gateway (433 MHz family)",
+             "any BLE advertisement (none: needBle=false), gateway "
+             "entry, and a local sub-device read layout",
+             "H5040 gateway-local capture, or rtl_433-style RF decode "
+             "evidence for this SKU"),
+            ("H5024",
+             "discontinued motion sensor; APK SkuH5024 needBle=false, "
+             "pairs through H5040 gateway",
+             "as H5023",
+             "as H5023, on an H5024"),
+            ("H5026",
+             "discontinued smart motion sensor; catalogue/UI only in "
+             "7.6.21, no layout extracted",
+             "advertisement layout, gateway dependence and transport",
+             "raw advertisement capture idle/motion + pairing flow "
+             "evidence"),
+            ("B5023",
+             "433 MHz door contact decoded by rtl_433 protocol 192 "
+             "alongside H5054; no BLE/cloud path evidenced",
+             "SDR/rtl_433 hardware path in this integration (not "
+             "driven) or a gateway-local layout",
+             "already decoded upstream; in-integration path needs a "
+             "gateway-local capture or an SDR ingest design decision"),
+        )
+    },
+    ("H5210", "climate"): SourceOnlyBoundary(
+        "H5210", "climate",
+        "thermo-hygrometer mini, catalogue only (goods 407); no "
+        "parser class in APK evidence and no community BLE parser "
+        "(govee-ble supported list has no H5210)",
+        "advertisement layout (company id, offsets, battery/error "
+        "byte) -- sibling layouts must not be inherited by name",
+        "raw advertisement + scan-response capture with displayed "
+        "temperature/humidity/battery and firmware/hardware versions",
     ),
 }
 
@@ -1330,6 +1526,49 @@ def require_live_acquisition(model: str, feature: str) -> None:
             f"{boundary.evidenced}. Missing: {boundary.missing}. "
             f"Capture that would settle it: {boundary.capture_needed}."
         )
+
+
+SENSOR_GAP_MODELS = frozenset(
+    model for model, _feature in SOURCE_ONLY_BOUNDARIES
+) - {"H5089", "H5107", "H5109", "H5310", "H5127", "H5129"}
+"""Models that must not get a local entry at all (boundary-registered).
+
+Excluded: H5107/H5127/H5129/H5089 have a live advertisement or switch
+path (only the named extra feature is source-only), and H5109/H5310
+keep their existing passive entry whose pool frames are ingest-only
+-- registered, not live, and labelled as such in SUPPORT.md.
+"""
+
+
+def gap_boundaries_for_model(model: str) -> tuple[SourceOnlyBoundary, ...]:
+    """All registered boundaries for one model (empty if none)."""
+    wanted = model.strip().upper()
+    return tuple(
+        boundary
+        for (registered, _feature), boundary in sorted(
+            SOURCE_ONLY_BOUNDARIES.items()
+        )
+        if registered == wanted
+    )
+
+
+_GAP_NAME_RE = re.compile(
+    r"(?<![0-9A-Z])("
+    + "|".join(sorted(SENSOR_GAP_MODELS, key=len, reverse=True))
+    + r")(?![0-9A-Z])"
+)
+
+
+def sensor_gap_model_from_ble_name(name: str | None) -> str | None:
+    """Gap model named by an advertisement, or None.
+
+    Discovery must refuse these explicitly instead of letting a
+    catalogue light profile or a sibling sensor layout claim them.
+    """
+    if not name:
+        return None
+    match = _GAP_NAME_RE.search(name.upper())
+    return match.group(1) if match else None
 
 
 def _gateway_frame(command: int, payload: bytes) -> bytes:
