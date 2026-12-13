@@ -586,6 +586,26 @@ def require_profile_packet(frame: bytes, profile: ModelProfile) -> None:
     from .light_commands import parse_static_write
     from .low_blue_light import parse_setting, require_low_blue_light
 
+    if "light_switch" in profile.boolean_controls:
+        from .native_light_settings import is_h6057_light_switch_frame
+
+        if is_h6057_light_switch_frame(frame):
+            return
+    if profile.device_music_effects and frame[:1] == b"\xa3":
+        from .device_music_protocol import DEVICE_MUSIC_EFFECTS, is_device_music_frame
+
+        # Profile name carries the SKU ("H6057 Govee Light"); the
+        # coordinator additionally revalidates the exact registry
+        # frame sequence before writing.
+        sku = profile.name.split(" ", 1)[0]
+        effects = tuple(
+            effect for effect in DEVICE_MUSIC_EFFECTS.get(sku, ())
+            if effect.slug in profile.device_music_effects
+        )
+        if is_device_music_frame(frame, effects):
+            return
+        raise ValueError("device-music upload is outside profile capabilities")
+
     if profile.supports_ceiling_zone_frames and is_ceiling_native_frame(
         frame, zone_switches=profile.supports_ceiling_zone_switches
     ):
@@ -1055,6 +1075,12 @@ def build_boolean_control(
 ) -> bytes:
     """Build a qualified shared register write; revision gating belongs to the profile."""
     profile = profile or get_profile(model)
+    if control == "light_switch":
+        if control not in profile.boolean_controls:
+            raise ValueError(f"{model} does not support boolean control {control}")
+        from .native_light_settings import build_h6057_light_switch
+
+        return build_h6057_light_switch(enabled)
     if profile.setting_grammar == "H6046":
         if control not in profile.boolean_controls or type(enabled) is not bool or type(sibling_enabled) is not bool:
             raise ValueError("Bar control requires both native bar states")
@@ -1132,6 +1158,12 @@ def build_boolean_control(
 def build_boolean_control_query(control: str, model: str, *, profile: ModelProfile | None = None) -> bytes:
     """Read a declared boolean register independently of ordinary read domains."""
     profile = profile or get_profile(model)
+    if control == "light_switch":
+        if control not in profile.boolean_controls:
+            raise ValueError(f"{model} does not support boolean control {control}")
+        from .native_light_settings import build_h6057_light_switch_query
+
+        return build_h6057_light_switch_query()
     if profile.setting_grammar == "H6046":
         if control not in profile.boolean_controls:
             raise ValueError("Bar control is outside profile capabilities")

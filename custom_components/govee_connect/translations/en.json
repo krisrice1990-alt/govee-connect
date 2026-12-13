@@ -7,6 +7,9 @@
       "gradual": {
         "name": "Gradual"
       },
+      "light_switch": {
+        "name": "Light switch"
+      },
       "limit": {
         "name": "Limit"
       },
@@ -82,6 +85,9 @@
           "on": "On",
           "off": "Off"
         }
+      },
+      "device_music_effect": {
+        "name": "Device music effect"
       }
     },
     "sensor": {

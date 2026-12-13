@@ -48,6 +48,8 @@ EXPECTED = {
     "H5023", "H5024", "H5026", "H5054",
     # Batch C b8061b6 remainder records.
     "H1162", "H5089", "H60B0", "CATALOGUE_BASIC_374",
+    # Queue-B 91650c5: secret-key lights now in unified registry.
+    "H613G", "H6192",
 }
 
 
@@ -89,7 +91,8 @@ class BlockedRouteRegistryTests(unittest.TestCase):
                      routes.SOURCES_CHECKED_BATCHB_B8061B6,
                      routes.SOURCES_CHECKED_BATCHC_B8061B6,
                      routes.SOURCES_CHECKED_INVESTIGATION_BATCH2,
-                     routes.SOURCES_CHECKED_BATCH5),
+                     routes.SOURCES_CHECKED_BATCH5,
+                     routes.SOURCES_CHECKED_QUEUEB_91650C5),
                 )
 
     def test_sources_checked_name_the_gaps(self):

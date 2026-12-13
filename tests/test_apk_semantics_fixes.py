@@ -176,14 +176,14 @@ class H5107Tests(unittest.TestCase):
 
 
 class GenericLightTests(unittest.TestCase):
-    def test_recount_374_generic_466_total(self):
+    def test_recount_369_generic_467_total(self):
         legacy = _tuple_strings(CONST["_LEGACY_GENERIC_RGB_MODELS"])
         homebridge = _tuple_strings(
             CONST["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"])
-        self.assertEqual(len(legacy), 58)
-        self.assertEqual(len(homebridge), 316)
+        self.assertEqual(len(legacy), 54)
+        self.assertEqual(len(homebridge), 315)
         generic = set(legacy) | set(homebridge)
-        self.assertEqual(len(generic), 374)
+        self.assertEqual(len(generic), 369)
         explicit = [k.value for k in CONST["MODEL_PROFILES"].keys
                     if isinstance(k, ast.Constant)]
         self.assertEqual(len(explicit), 40)  # incl. H619Z
@@ -216,6 +216,8 @@ class GenericLightTests(unittest.TestCase):
             "R1741", "R6861", "R2A80", "R2A81", "B7080", "B7081",
             "B7082", "R707B", "R707C", "H3700", "H3010", "H3011",
             "H3012", "H3013",
+            # Queue-A device-music profiles (5).
+            "H6057", "H6078", "H7033", "H7037", "H610B",
         })
         self.assertFalse(subscript & generic)
         # + H1232/H1252 ceiling profiles.
@@ -255,9 +257,9 @@ class GenericLightTests(unittest.TestCase):
     def test_light_family_counts_and_registry(self):
         rows = {r.family: r.models
                 for r in light_family.FAMILY_VERDICTS}
-        self.assertEqual(rows["ble_legacy_generic_rgb"], 374)
+        self.assertEqual(rows["ble_legacy_generic_rgb"], 369)
         self.assertEqual(
-            rows["ble_scene_music_segment_generic"], 374)
+            rows["ble_scene_music_segment_generic"], 369)
         for model in ("H618C", "H617F", "H5161"):
             self.assertIn(
                 model, light_family.KNOWN_RICHER_EVIDENCE_NOT_PORTED)

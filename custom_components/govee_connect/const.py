@@ -639,6 +639,10 @@ class ModelProfile:
     ic_per_segment: int | None = None
     music_sensitivity_min: int = 0
     music_sensitivity_max: int = 99
+    # Device-resident music effect slugs (device_music_protocol
+    # registry) whose concrete APK class names this SKU.  Upload
+    # only: no selector/sensitivity/readback is claimed.
+    device_music_effects: tuple[str, ...] = ()
     supports_music_color: bool = False
     supports_white_brightness: bool = False
     static_readback_echoes_color: bool = False
@@ -721,8 +725,17 @@ class ModelProfile:
             "ring_enabled",
             "left_bar_enabled",
             "right_bar_enabled",
+            "light_switch",
         }:
             raise ValueError("unknown boolean device setting")
+        if self.device_music_effects and (
+            len(set(self.device_music_effects)) != len(self.device_music_effects)
+            or any(not slug for slug in self.device_music_effects)
+            or self.command_grammar is None
+            or self.command_operations is None
+            or "music" not in self.command_operations
+        ):
+            raise ValueError("device music effects require unique slugs and a music operation")
         if self.configured_string_counts and (
             self.bulbs_per_string <= 0
             or any(type(count) is not int or count <= 0 for count in self.configured_string_counts)
@@ -2582,12 +2595,12 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
 # segment, effect, colour-temperature or state-readback semantics for them.
 _LEGACY_GENERIC_RGB_MODELS = (
     "H6009", "H6010", "H601A", "H601B", "H6047", "H604A", "H604B",
-    "H6054", "H6056", "H6057", "H6059", "H6061", "H6062", "H6065",
-    "H6066", "H6067", "H6078", "H6088", "H610A", "H610B", "H6135", "H6137",
+    "H6054", "H6056", "H6059", "H6061", "H6062", "H6065",
+    "H6066", "H6067", "H6088", "H610A", "H6135", "H6137",
     "H6143", "H6144", "H615E", "H6171", "H6173", "H618E", "H6196",
     "H619C", "H619E", "H61A0", "H61A1", "H61A2", "H61A5", "H61A8",
     "H61B2", "H61C3", "H61C5", "H61E0", "H61E1", "H6602", "H6609", "H7021",
-    "H7033", "H7041", "H7050", "H7051", "H7055", "H705B", "H705C",
+    "H7041", "H7050", "H7051", "H7055", "H705B", "H705C",
     "H7060", "H7061", "H7062", "H7065", "H7066", "H7090", "H70B1",
 )
 # Homebridge Govee applies this same default BLE builder to its RGB model
@@ -2623,7 +2636,7 @@ _HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS = (
     "H6870", "H6871", "H7001", "H7002", "H7004", "H7010", "H7011", "H7012",
     "H7013", "H7016", "H7017", "H7019", "H7022", "H7023", "H7024",
     "H7026", "H7027", "H7028", "H702A", "H702B", "H702C", "H7031",
-    "H7032", "H7037", "H7038", "H7039", "H703A", "H703B", "H7040", "H7042",
+    "H7032", "H7038", "H7039", "H703A", "H703B", "H7040", "H7042",
     "H7045", "H7046", "H7052", "H7053", "H7056", "H7057", "H7058", "H705D",
     "H705E", "H705F", "H7063", "H7067", "H7068", "H7069", "H706A", "H706B",
     "H706C", "H7070", "H7071", "H7072", "H7073", "H7075", "H7076", "H7078",
@@ -2668,9 +2681,9 @@ MODEL_PROFILES.update(
     {
         model: ModelProfile(
             f"{model} Govee Light",
-            # Catalogue-derived basic control only (374 models:
-            # 58 portable-list + 316 Homebridge-default = 374;
-            # 440 BLE light profiles total incl. 66 explicit).  Presence
+            # Catalogue-derived basic control only (369 models:
+            # 54 portable-list + 315 Homebridge-default = 369;
+            # 467 BLE light profiles total incl. 98 explicit).  Presence
             # in a catalogue is not per-model wire proof, and
             # scene/music/segment/CT/status are not claimed.
             # H6138/H6139/H6159/H6182 left this row when worker-a wired
@@ -2686,6 +2699,92 @@ MODEL_PROFILES.update(
         )
         for model in _LEGACY_GENERIC_RGB_MODELS
     }
+)
+# ---------------------------------------------------------------------------
+# Queue-A device-resident music profiles (2026-12-13).
+# H6057/H6078/H7033/H7037/H610B left the catalogue row: each has
+# concrete APK AbsNewMusicEffect subclasses naming the SKU
+# (device_music_protocol registry, exact getMusicCode +
+# makeDefParams defaults, MultipleController4Music A3/65 upload,
+# ACK value[3]==0).  Basic power/brightness/static keeps the
+# catalogue grammar claim only; music is experimental,
+# hardware-unproven, upload-ACK-confirmed with no selector,
+# sensitivity or readback claim.  H6057 additionally wires
+# LightSwitchH6057Controller (33 30 write / AA 30 readback) as
+# the light_switch boolean; status_grammar exists solely so that
+# readback parses, read_domains stays empty.
+# ---------------------------------------------------------------------------
+_DEVICE_MUSIC_QUALIFICATION = (
+    "experimental: APK-traced device-resident music upload "
+    "(concrete per-SKU AbsNewMusicEffect classes, A3 command-65 "
+    "companion, ACK-confirmed); hardware-unproven; no music "
+    "selector/sensitivity/readback claimed; basic controls keep "
+    "catalogue grammar only"
+)
+MODEL_PROFILES["H6057"] = ModelProfile(
+    "H6057 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    status_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static", "music"}),
+    outbound_transform=transform_legacy_generic_rgb_raw_brightness,
+    supports_rgb=True,
+    whole_device_mask=0x7FFF,
+    connection_idle_timeout=3.0,
+    boolean_controls=frozenset({"light_switch"}),
+    device_music_effects=("yuedong", "jiezou", "nengliang", "pinpu",
+                          "caihui", "guangbo", "pugongying"),
+    support_qualification=_DEVICE_MUSIC_QUALIFICATION + (
+        "; light_switch from LightSwitchH6057Controller "
+        "(33 30 / AA 30 verified readback)"),
+)
+MODEL_PROFILES["H6078"] = ModelProfile(
+    "H6078 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static", "music"}),
+    outbound_transform=transform_legacy_generic_rgb_raw_brightness,
+    supports_rgb=True,
+    whole_device_mask=0x7FFF,
+    connection_idle_timeout=3.0,
+    device_music_effects=("yuedong", "pinpu", "caihui", "jiaoti", "liusha"),
+    support_qualification=_DEVICE_MUSIC_QUALIFICATION,
+)
+MODEL_PROFILES["H7033"] = ModelProfile(
+    "H7033 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static", "music"}),
+    outbound_transform=transform_legacy_generic_rgb_raw_brightness,
+    supports_rgb=True,
+    whole_device_mask=0x7FFF,
+    connection_idle_timeout=3.0,
+    device_music_effects=("tanqiu", "jianshan"),
+    support_qualification=_DEVICE_MUSIC_QUALIFICATION,
+)
+MODEL_PROFILES["H7037"] = ModelProfile(
+    "H7037 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static", "music"}),
+    outbound_transform=transform_legacy_generic_rgb_raw_brightness,
+    supports_rgb=True,
+    whole_device_mask=0x7FFF,
+    connection_idle_timeout=3.0,
+    device_music_effects=("shanshuo", "chuansuo"),
+    support_qualification=_DEVICE_MUSIC_QUALIFICATION,
+)
+MODEL_PROFILES["H610B"] = ModelProfile(
+    "H610B Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static", "music"}),
+    outbound_transform=transform_legacy_generic_rgb_raw_brightness,
+    supports_rgb=True,
+    whole_device_mask=0x7FFF,
+    connection_idle_timeout=3.0,
+    device_music_effects=("dangyang",),
+    support_qualification=_DEVICE_MUSIC_QUALIFICATION,
 )
 # ---------------------------------------------------------------------------
 # Batch 5 omitted-set investigation profiles (2026-12-13).

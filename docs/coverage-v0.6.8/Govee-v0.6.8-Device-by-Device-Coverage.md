@@ -26,9 +26,9 @@ settings are not excluded merely because the app configures them.
 
 ## Implementation buckets (not supported-device totals)
 
-- CATALOGUE_BASIC_BLE: 374
+- CATALOGUE_BASIC_BLE: 369
 - DISPUTED_SENSOR_MAPPING: 1
-- EXPLICIT_BLE_LIGHT: 93
+- EXPLICIT_BLE_LIGHT: 98
 - GATEWAY_IMPLEMENTED_REVIEW_BLOCKED: 4
 - GATEWAY_LEAF_IMPLEMENTED_REVIEW_BLOCKED: 5
 - LAN_DECLARATION_ONLY: 5
@@ -2251,12 +2251,12 @@ settings are not excluded merely because the app configures them.
 ### H6057 — Govee Night Light
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: CATALOGUE_BASIC_BLE
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, music, power, static; RGB; settings: light_switch; qualification: experimental: APK-traced device-resident music upload (concrete per-SKU AbsNewMusicEffect classes, A3 command-65 companion, ACK-confirmed); hardware-unproven; no music selector/sensitivity/readback claimed; basic controls keep catalogue grammar only; light_switch from LightSwitchH6057Controller (33 30 / AA 30 verified readback)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Exact-SKU legacy RGB/brightness grammar acceptance unproven; no model-specific CT/scene/music/segment/readback claim; trace applicable APK features before richer port; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: const.MODEL_PROFILES[H6057]
 
@@ -2491,12 +2491,12 @@ settings are not excluded merely because the app configures them.
 ### H6078 — Cylinder Floor Lamp
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: CATALOGUE_BASIC_BLE
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, music, power, static; RGB; qualification: experimental: APK-traced device-resident music upload (concrete per-SKU AbsNewMusicEffect classes, A3 command-65 companion, ACK-confirmed); hardware-unproven; no music selector/sensitivity/readback claimed; basic controls keep catalogue grammar only
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: Declared by dependency (carried-forward bits/segment count): power/status (controller), RGB, Kelvin, brightness, scenes; segment count=0; CONDITIONAL on firmware LAN API
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Exact-SKU legacy RGB/brightness grammar acceptance unproven; no model-specific CT/scene/music/segment/readback claim; trace applicable APK features before richer port; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: const.MODEL_PROFILES[H6078] | govee-local-api GOVEE_LIGHT_CAPABILITIES[H6078] (carried fixture)
 
@@ -2947,12 +2947,12 @@ settings are not excluded merely because the app configures them.
 ### H610B — Glide Music Wall Light
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: CATALOGUE_BASIC_BLE
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, music, power, static; RGB; qualification: experimental: APK-traced device-resident music upload (concrete per-SKU AbsNewMusicEffect classes, A3 command-65 companion, ACK-confirmed); hardware-unproven; no music selector/sensitivity/readback claimed; basic controls keep catalogue grammar only
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: Declared by dependency (carried-forward bits/segment count): power/status (controller), RGB, Kelvin, brightness; segment count=0; CONDITIONAL on firmware LAN API
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Exact-SKU legacy RGB/brightness grammar acceptance unproven; no model-specific CT/scene/music/segment/readback claim; trace applicable APK features before richer port; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: const.MODEL_PROFILES[H610B] | govee-local-api GOVEE_LIGHT_CAPABILITIES[H610B] (carried fixture)
 
@@ -5371,24 +5371,24 @@ settings are not excluded merely because the app configures them.
 ### H7033 — LED Bulb String Lights
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: CATALOGUE_BASIC_BLE
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, music, power, static; RGB; qualification: experimental: APK-traced device-resident music upload (concrete per-SKU AbsNewMusicEffect classes, A3 command-65 companion, ACK-confirmed); hardware-unproven; no music selector/sensitivity/readback claimed; basic controls keep catalogue grammar only
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: Declared by dependency (carried-forward bits/segment count): power/status (controller), RGB, Kelvin, brightness, scenes; segment count=0; CONDITIONAL on firmware LAN API
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Exact-SKU legacy RGB/brightness grammar acceptance unproven; no model-specific CT/scene/music/segment/readback claim; trace applicable APK features before richer port; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: const.MODEL_PROFILES[H7033] | govee-local-api GOVEE_LIGHT_CAPABILITIES[H7033] (carried fixture)
 
 ### H7037 — LED Bulb String Lights
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: CATALOGUE_BASIC_BLE
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, music, power, static; RGB; qualification: experimental: APK-traced device-resident music upload (concrete per-SKU AbsNewMusicEffect classes, A3 command-65 companion, ACK-confirmed); hardware-unproven; no music selector/sensitivity/readback claimed; basic controls keep catalogue grammar only
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: Declared by dependency (carried-forward bits/segment count): power/status (controller), RGB, Kelvin, brightness, scenes; segment count=0; CONDITIONAL on firmware LAN API
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Exact-SKU legacy RGB/brightness grammar acceptance unproven; no model-specific CT/scene/music/segment/readback claim; trace applicable APK features before richer port; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: const.MODEL_PROFILES[H7037] | govee-local-api GOVEE_LIGHT_CAPABILITIES[H7037] (carried fixture)
 

@@ -46,7 +46,9 @@ from dataclasses import dataclass
 __all__ = [
     "OMITTED_EXACT_33",
     "OMITTED_UNMATCHED_49",
+    "OMITTED_UNMATCHED_49_BLOCKERS",
     "OmittedRow",
+    "omitted_unmatched_blocker",
 ]
 
 
@@ -230,3 +232,69 @@ OMITTED_UNMATCHED_49: frozenset[str] = frozenset({
     "H7212", "H7214", "H7316", "H8102", "H8120", "H8121", "H8122",
     "H8131", "H8150", "R1250", "R1310", "R1810", "R3A51", "R60B3",
 })
+
+#: Queue-B (91650c5) per-SKU precise blocker for the 49 unmatched:
+#: (category from the 91650c5 coverage name/assets, the single
+#: artifact that would unblock investigation).  Checked against the
+#: 91650c5 evidence supplement/traces: no caller, serializer or
+#: session for any of the 49 appears there (supplement is DIY/music/
+#: N3 constants; traces are generic controllers/comm + H5901), and
+#: none has an exact generated row, LAN row or profile in this tree.
+#: Category is identity evidence only -- no grammar, radio or
+#: sibling layout is inferred from it.
+OMITTED_UNMATCHED_49_BLOCKERS: dict[str, tuple[str, str]] = {
+    "H1141": ('light (Linear Pendant Light, 7.7.10 assets only)', 'exact goods/pact row or APK caller trace naming its BLE/LAN grammar'),
+    "H1161": ('sync accessory (Govee Sync)', 'exact caller/session trace for its sync/group functions (no light grammar inherited from H1162)'),
+    "H1370": ('ceiling fan light', 'exact goods/pact row separating fan and light grammars'),
+    "H3270": ('light (TriBeam Spotlights, 7.7.10 only)', 'exact goods/pact row or caller trace'),
+    "H3810": ('light (Outdoor Laser Light, 7.7.10 only)', 'exact goods/pact row or caller trace'),
+    "H5001": ('smart switch (no localSkuComponentConfigs)', 'transport evidence: BLE/LAN/Matter caller trace or manual stating radio'),
+    "H5010": ('body-fat scale', 'advertisement/GATT layout capture with displayed weight/composition'),
+    "H5020": ('jump rope', 'advertisement/GATT layout capture with displayed count'),
+    "H5186": ('unknown (sku_ic only)', 'product identity + transport evidence for this SKU'),
+    "H6101": ('TV backlight (7.7.10 drops local config)', 'exact goods/pact row; camera/video functions separately traced'),
+    "H6103": ('unknown light-family (local config only, 7.6.21)', 'product identity + exact goods/pact row'),
+    "H611B": ('unknown light-family', 'product identity + exact goods/pact row'),
+    "H611Z": ('unknown light-family', 'product identity + exact goods/pact row'),
+    "H6123": ('unknown light-family', 'product identity + exact goods/pact row'),
+    "H6149": ('unknown light-family', 'product identity + exact goods/pact row'),
+    "H6164": ('unknown light-family', 'product identity + exact goods/pact row'),
+    "H6197": ('unknown light-family', 'product identity + exact goods/pact row'),
+    "H61A4": ('unknown light-family (7.6.21 local config only)', 'product identity + exact goods/pact row'),
+    "H6250": ('string lights (2-in-1)', 'exact goods/pact row incl. encryption/session kind'),
+    "H6611": ('unknown light-family', 'product identity + exact goods/pact row'),
+    "H6660": ('unknown light-family', 'product identity + exact goods/pact row'),
+    "H6820": ('unknown light-family', 'product identity + exact goods/pact row'),
+    "H7005": ('unknown appliance (sku_ic only)', 'product identity + transport/caller trace'),
+    "H7006": ('unknown appliance (sku_ic only)', 'product identity + transport/caller trace'),
+    "H7007": ('unknown appliance (sku_ic only)', 'product identity + transport/caller trace'),
+    "H7008": ('unknown appliance (sku_ic only)', 'product identity + transport/caller trace'),
+    "H7014": ('smart plug (no local config)', 'BLE/LAN/Matter transport evidence; plug mask/secret layout must not be inherited by name'),
+    "H7085": ('unknown (sku_ic only)', 'product identity + transport evidence'),
+    "H70C6": ('unknown light-family (local config only)', 'product identity + exact goods/pact row'),
+    "H70C8": ('unknown light-family (local config only)', 'product identity + exact goods/pact row'),
+    "H7100": ('tower fan', 'exact fan family/controller serializer trace (H710x siblings not inherited)'),
+    "H717C": ('unknown appliance (sku_ic only)', 'product identity + transport/caller trace'),
+    "H7180": ('rice cooker', 'transport/caller trace for cook controls/status'),
+    "H7184": ('kitchen composter', 'transport/caller trace'),
+    "H7205": ('doorbell (Wi-Fi camera class)', 'local session/auth + motion/photo route evidence; no generic camera route invented'),
+    "H7212": ('baby monitor (Wi-Fi camera class)', 'local session/auth + stream/event route evidence'),
+    "H7214": ('baby monitor (Wi-Fi camera class)', 'local session/auth + stream/event route evidence'),
+    "H7316": ('unknown appliance (sku_ic only)', 'product identity + transport/caller trace'),
+    "H8102": ('ice-cream maker', 'transport/caller trace (ice-maker siblings not inherited)'),
+    "H8120": ('ice maker', 'exact controller serializer trace for this SKU'),
+    "H8121": ('ice maker', 'exact controller serializer trace for this SKU'),
+    "H8122": ('ice maker', 'exact controller serializer trace for this SKU'),
+    "H8131": ('ice maker', 'exact controller serializer trace for this SKU'),
+    "H8150": ('ice maker', 'exact controller serializer trace for this SKU'),
+    "R1250": ('ceiling light (R-prefix of H1250 family, unmatched)', 'exact row tying R1250 to a grammar; H1250 LAN/zone evidence not inherited by prefix'),
+    "R1310": ('ceiling fan light (R-prefix)', 'exact goods/pact row separating fan/light grammars'),
+    "R1810": ('star projector (R-prefix)', 'exact goods/pact row; H1880 projector evidence not inherited'),
+    "R3A51": ('permanent lights (R-prefix)', 'exact goods/pact row incl. segment layout'),
+    "R60B3": ('floor lamp (R-prefix)', 'exact goods/pact row; H60B3 LAN row not inherited by prefix'),
+}
+
+
+def omitted_unmatched_blocker(sku: str) -> tuple[str, str] | None:
+    """(category, single unblocking artifact) for a 49 SKU, else None."""
+    return OMITTED_UNMATCHED_49_BLOCKERS.get((sku or "").strip().upper())

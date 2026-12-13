@@ -209,7 +209,7 @@ class BlockedRemainderTests(unittest.TestCase):
         self.assertNotIn("H1162", const.WORKERD_OMITTED_STILL_BLOCKED)
         self.assertIn("H1162", const.SIMPLE_POWER_APPLIANCE_MODELS)
         catalogue = blocked.BLOCKED_ROUTE_RECORDS["CATALOGUE_BASIC_374"]
-        self.assertIn("374", catalogue.evidenced)
+        self.assertIn("369", catalogue.evidenced)
         self.assertIn("0 newly featured", catalogue.evidenced)
 
 

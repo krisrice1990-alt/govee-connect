@@ -132,19 +132,19 @@ NO_LIVE_LOCAL = sorted((set(SENSOR_FAMILY.SENSOR_GAP_MODELS) | {
 
 class CoverageMatrixCountsTests(unittest.TestCase):
     def test_headline_counts(self):
-        self.assertEqual(len(EXPLICIT), 93)
+        self.assertEqual(len(EXPLICIT), 98)
         self.assertEqual(collections.Counter(PROFILES.values()),
-                         {"SUPPORTED": 36, "EXPERIMENTAL": 55, "SOURCE_DERIVED": 2})
-        self.assertEqual(len(CATALOGUE), 374)
-        self.assertEqual(len(SETS["_PORTABLE_GENERIC_RGB_MODELS"]), 58)
-        self.assertEqual(len(SETS["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"]), 316)
+                         {"SUPPORTED": 36, "EXPERIMENTAL": 60, "SOURCE_DERIVED": 2})
+        self.assertEqual(len(CATALOGUE), 369)
+        self.assertEqual(len(SETS["_PORTABLE_GENERIC_RGB_MODELS"]), 54)
+        self.assertEqual(len(SETS["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"]), 315)
         self.assertEqual(len(EXPLICIT) + len(CATALOGUE), 467)  # light profiles total
         self.assertEqual(len(APPLIANCES), 61)   # 58 simple-power + 3 ice makers
         self.assertEqual(len(PLUGS), 8)
         self.assertEqual(len(SENSOR.PASSIVE_SENSOR_MODELS), 47)
         self.assertEqual(len(SENSORS_LIVE), 45)  # minus pool pair (gateway-live, not own entry)
         self.assertEqual(len(GATEWAY_LIVE), 9)  # 4 gateway entries + 5 mediated leaves
-        self.assertEqual(len(EVIDENCED_WIRED), 218)
+        self.assertEqual(len(EVIDENCED_WIRED), 223)
         self.assertEqual(len(NO_LIVE_LOCAL), 15)
 
     def test_buckets_disjoint_and_sum_to_known_universe(self):
@@ -187,7 +187,7 @@ class CoverageMatrixCountsTests(unittest.TestCase):
         if not doc.exists():
             self.skipTest("docs/COVERAGE-MATRIX.md not integrated yet")
         text = doc.read_text()
-        for needle in ("655", "662", "664", "218", "374", "15", "H613E",
+        for needle in ("655", "662", "664", "223", "369", "15", "H613E",
                        "catalogue presence is not"):
             self.assertIn(needle.lower(), text.lower(), needle)
         # One row per known SKU in the family tables (feature rows extra).

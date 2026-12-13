@@ -10,7 +10,7 @@ elsewhere:
 * the encrypted family (H3001, ``encryption_required_version=2``) and the
   alternate-characteristic family (H615B) already have dedicated profiles
   and transforms in ``const.py`` / ``legacy_family_protocol.py``;
-* scene/music/segment/native-white variants for the 374 legacy-generic RGB
+* scene/music/segment/native-white variants for the 369 legacy-generic RGB
   models are explicitly *not* established by their sources (those profiles
   expose only power, brightness and static RGB);
 * the zone-frame models H1250/H601F are named as protocol exceptions in
@@ -71,7 +71,7 @@ FAMILY_VERDICTS: tuple[FamilyVerdict, ...] = (
                   "explicit grammars/status/effects already in const.py + protocol_core.py"),
     FamilyVerdict("ble_basic_explicit", LocalVerdict.IMPLEMENTABLE_LOCAL, 11,
                   "power/brightness/static only; no CT/scene/status claimed"),
-    FamilyVerdict("ble_legacy_generic_rgb", LocalVerdict.IMPLEMENTABLE_LOCAL, 374,
+    FamilyVerdict("ble_legacy_generic_rgb", LocalVerdict.IMPLEMENTABLE_LOCAL, 369,
                   "legacy 02/RGB raw-brightness envelope; catalogue-derived basic operations only, not per-model supported proof"),
     FamilyVerdict("ble_encrypted_h3001", LocalVerdict.IMPLEMENTABLE_LOCAL, 1,
                   "encryption v2 + FF/00 mask transform already implemented"),
@@ -80,7 +80,7 @@ FAMILY_VERDICTS: tuple[FamilyVerdict, ...] = (
     FamilyVerdict("ble_zone_frame_h1250_h601f", LocalVerdict.INSUFFICIENT_EVIDENCE, 2,
                   "no BLE zone layout; H601F zones wired via cloud segmented caps, "
                   "H1250 zone path is account/AWS-only (dead cloud toggles, LAN ptReal ignored)"),
-    FamilyVerdict("ble_scene_music_segment_generic", LocalVerdict.INSUFFICIENT_EVIDENCE, 374,
+    FamilyVerdict("ble_scene_music_segment_generic", LocalVerdict.INSUFFICIENT_EVIDENCE, 369,
                   "feature gap overlapping ble_legacy_generic_rgb; not established per model"),
     FamilyVerdict("ble_native_ct_sentinel_generic", LocalVerdict.INSUFFICIENT_EVIDENCE, None,
                   "secondary-source sketch, ambiguous byte index, no per-model proof"),

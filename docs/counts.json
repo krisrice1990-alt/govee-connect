@@ -26,21 +26,21 @@
     "derivation": "evidenced-wired-live + catalogue-derived-basic + no-live-local; named/evidenced universe in staging code + gap registries, NOT the 655-SKU APK denominator"
   },
   "evidenced_wired_live": {
-    "value": 218,
-    "derivation": "explicit light profiles 93 + appliances 61 (simple-power 58 + ice makers 3) + plugs 8 + live passive sensors 45 (registered 47 - parser-only pool 2) + meat-probe local BLE 2 (H5196/H5199) + gateway live 9 (gateway entries 4 + gateway-mediated leaves 5); includes source-derived, experimental, family-inherited and H5129-unverified-diagnostic rows \u2014 see matrix caveats"
+    "value": 223,
+    "derivation": "explicit light profiles 98 + appliances 61 (simple-power 58 + ice makers 3) + plugs 8 + live passive sensors 45 (registered 47 - parser-only pool 2) + meat-probe local BLE 2 (H5196/H5199) + gateway live 9 (gateway entries 4 + gateway-mediated leaves 5); includes source-derived, experimental, family-inherited and H5129-unverified-diagnostic rows \u2014 see matrix caveats"
   },
   "explicit_light_profiles": {
-    "value": 93,
+    "value": 98,
     "derivation": "const.py MODEL_PROFILES non-catalogue rows (AST): literal dict rows + subscript assignments (incl. 26 batch-5 omitted-investigation rows, one modelled R1741) + H1232/H1252 ceiling loop",
     "by_support_quality": {
-      "EXPERIMENTAL": 55,
+      "EXPERIMENTAL": 60,
       "SOURCE_DERIVED": 2,
       "SUPPORTED": 36
     }
   },
   "catalogue_derived_basic_lights": {
-    "value": 374,
-    "derivation": "const.py _LEGACY_GENERIC_RGB_MODELS = portable 58 + Homebridge-default 316; power/brightness/static only, catalogue equivalence, not per-model wire proof"
+    "value": 369,
+    "derivation": "const.py _LEGACY_GENERIC_RGB_MODELS = portable 54 + Homebridge-default 315; power/brightness/static only, catalogue equivalence, not per-model wire proof"
   },
   "light_profiles_total": {
     "value": 467,
@@ -193,9 +193,9 @@
     "derivation": "sensor_family_protocol.SOURCE_ONLY_BOUNDARIES (SKU+feature rows, incl. feature-only gaps on otherwise-live SKUs)"
   },
   "tests": {
-    "test_files": 79,
-    "test_methods": 1333,
+    "test_files": 81,
+    "test_methods": 1359,
     "derivation": "staging tests/test_*.py, `(async )?def test` count at generation time (drifts as tests are added); offline, not hardware proof"
   },
-  "arithmetic_check": "218 evidenced-wired + 374 catalogue-basic + 15 no-live-local = 607 known SKUs; + 1 alias token = 608 tokens"
+  "arithmetic_check": "223 evidenced-wired + 369 catalogue-basic + 15 no-live-local = 607 known SKUs; + 1 alias token = 608 tokens"
 }

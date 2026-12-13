@@ -135,8 +135,8 @@ cloud is optional/second, labelled per device above.
 ## Support labels (0.6.8)
 
 Coverage counts: 608 known model tokens (607 SKUs; B5178 is an
-advertisement alias of H5178); 218 evidenced-wired live models;
-374 catalogue-derived basic light profiles; 15 evidenced models
+advertisement alias of H5178); 223 evidenced-wired live models;
+369 catalogue-derived basic light profiles; 15 evidenced models
 with no live local path; 1 hardware-verified model (H613E).
 "Evidenced-wired" is a wiring count, not a works count: it includes
 experimental profiles (55 of the 93 explicit light profiles),

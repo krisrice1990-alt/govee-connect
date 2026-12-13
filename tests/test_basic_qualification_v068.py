@@ -164,12 +164,12 @@ QUALIFY_SKUS = (
     "H6009", "H600B", "H600C", "H600D", "H6010", "H6011", "H6013", "H601A",
     "H601B", "H601D", "H601E", "H6038", "H6039", "H6042", "H6043", "H6047",
     "H6048", "H6049", "H604A", "H604B", "H604C", "H604D", "H6050", "H6051",
-    "H6054", "H6055", "H6056", "H6057", "H6059", "H605A", "H605B", "H605D",
+    "H6054", "H6055", "H6056", "H6059", "H605A", "H605B", "H605D",
     "H6061", "H6062", "H6063", "H6065", "H6066", "H6067", "H6069", "H606A",
-    "H6071", "H6073", "H6075", "H6078", "H6079", "H6085", "H6086", "H6087",
+    "H6071", "H6073", "H6075", "H6079", "H6085", "H6086", "H6087",
     "H6088", "H6089", "H608A", "H608B", "H608C", "H608D", "H6091", "H6092",
     "H6094", "H6095", "H6098", "H609D", "H60A0", "H60A4", "H60B1", "H60B3",
-    "H60C1", "H6104", "H6105", "H6107", "H6109", "H610A", "H610B", "H6110",
+    "H60C1", "H6104", "H6105", "H6107", "H6109", "H610A", "H6110",
     "H6113", "H6114", "H6116", "H6118", "H6119", "H611A", "H6121", "H6126",
     "H6129", "H612B", "H612C", "H612D", "H612E", "H612F", "H6135", "H6137",
     "H613C", "H613F", "H6141", "H6142", "H6143", "H6144", "H6145", "H6146",
@@ -188,7 +188,7 @@ QUALIFY_SKUS = (
     "H6861", "H6870", "H6871", "H7001", "H7002", "H7004", "H7010", "H7011",
     "H7012", "H7013", "H7016", "H7017", "H7019", "H7021", "H7022", "H7023",
     "H7024", "H7026", "H7027", "H7028", "H702A", "H702B", "H702C", "H7031",
-    "H7032", "H7033", "H7037", "H7038", "H7039", "H703A", "H703B", "H7040",
+    "H7032", "H7038", "H7039", "H703A", "H703B", "H7040",
     "H7041", "H7042", "H7045", "H7046", "H7050", "H7051", "H7052", "H7053",
     "H7055", "H7056", "H7057", "H7058", "H705B", "H705C", "H705D", "H705E",
     "H705F", "H7060", "H7061", "H7062", "H7063", "H7065", "H7066", "H7067",
@@ -251,8 +251,8 @@ QUALIFICATION = {
 
 class QualificationCoverageTests(unittest.TestCase):
     def test_coverage_split(self):
-        self.assertEqual(QUALIFICATION["checked"], 374)
-        self.assertEqual(QUALIFICATION["basic_confirmed"], 374)
+        self.assertEqual(QUALIFICATION["checked"], 369)
+        self.assertEqual(QUALIFICATION["basic_confirmed"], 369)
         self.assertEqual(QUALIFICATION["newly_featured"], 0)
         self.assertEqual(QUALIFICATION["still_blocked"], 0)
         self.assertEqual(
@@ -261,9 +261,9 @@ class QualificationCoverageTests(unittest.TestCase):
             QUALIFICATION["checked"])
 
     def test_qualify_rows_are_the_catalogue_minus_the_richer_remaining(self):
-        self.assertEqual(len(CATALOGUE), 374)
-        self.assertEqual(len(SETS["_LEGACY_GENERIC_RGB_MODELS"]), 58)
-        self.assertEqual(len(SETS["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"]), 316)
+        self.assertEqual(len(CATALOGUE), 369)
+        self.assertEqual(len(SETS["_LEGACY_GENERIC_RGB_MODELS"]), 54)
+        self.assertEqual(len(SETS["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"]), 315)
         self.assertEqual(set(QUALIFY_SKUS), set(CATALOGUE) - set(RICHER_CATALOGUE_REMAINING))
         self.assertEqual(len(RICHER_CATALOGUE_SKUS), 22)
         self.assertEqual(len(RICHER_CATALOGUE_REMAINING), 0)
@@ -343,7 +343,7 @@ class NegativeRefusalTests(unittest.TestCase):
             index.family("ble_legacy_generic_rgb").verdict,
             LIGHT_FAMILY.LocalVerdict.IMPLEMENTABLE_LOCAL)
         self.assertEqual(
-            index.family("ble_legacy_generic_rgb").models, 374)
+            index.family("ble_legacy_generic_rgb").models, 369)
 
 
 class LanTransportBoundaryTests(unittest.TestCase):

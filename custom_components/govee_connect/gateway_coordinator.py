@@ -108,6 +108,7 @@ from .gateway_protocol import (
     parse_h5901_gateway_status,
     gateway_family_tracker,
     gateway_leak_family_for,
+    gateway_leaf_qualification,
     gateway_pair_info_request,
     gateway_subdevice_info_request,
     gateway_subdevice_num_request,
@@ -174,6 +175,9 @@ class GatewayCoordinatorData:
     h5901_statuses: dict[int, H5901GatewayStatus] = field(default_factory=dict)
     # H5151 gateway-info acquisition result (None on other models).
     h5151_info: H5151GatewayInfo | None = None
+    # sno -> traced_pairing | enumerated_unqualified_pairing
+    # (Queue-B gateway qualification; computed from enumeration).
+    leaf_qualifications: dict[int, str] = field(default_factory=dict)
 
 
 class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
@@ -1228,6 +1232,11 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
                 self._snapshot_h5151_info()
                 if self.model == "H5151" else None
             ),
+            leaf_qualifications={
+                record.sno: gateway_leaf_qualification(
+                    self.model, record.device_type)
+                for record in self._sub_devices
+            },
         )
 
     # -- refresh -----------------------------------------------------------

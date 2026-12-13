@@ -315,6 +315,13 @@ class GoveeBLECoordinator(
         # entity still reads it as a fallback if present.
         self.h60b0_ripple_speed: int | None = None
         self.h60b0_music_effect: str | None = None
+        # Queue-A device-resident music: last upload-ACKed effect
+        # slug (None = never set here; no readback is evidenced).
+        self.device_music_effect: str | None = None
+        # R16D0 raw mode TLV / unknown status TLVs, retained for
+        # diagnostics; no colour/Kelvin is invented from them.
+        self.r16d0_mode_raw: bytes | None = None
+        self.r16d0_unknown_tlvs: tuple[tuple[int, bytes], ...] = ()
         self.h60b0_music_sensitivity: int | None = None
         self.h60b0_bottom_kelvin: int | None = None
         self.h60b0_top_light_on: bool | None = None

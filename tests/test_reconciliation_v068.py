@@ -47,8 +47,8 @@ class ReconciliationTests(unittest.TestCase):
         self.assertIn("One model is hardware-verified", support)
         self.assertIn("H613E (RGB + 5000 K)", support)
         self.assertIn("608 known model tokens", support)
-        self.assertIn("218 evidenced-wired live models", support)
-        self.assertIn("374 catalogue-derived basic light profiles", support)
+        self.assertIn("223 evidenced-wired live models", support)
+        self.assertIn("369 catalogue-derived basic light profiles", support)
         self.assertIn("speculative H6181-family", support)
 
     def test_reconciliation_docs_exist(self):

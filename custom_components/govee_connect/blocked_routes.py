@@ -60,6 +60,8 @@ __all__ = [
     "SOURCES_CHECKED_BATCHB_B8061B6",
     "SOURCES_CHECKED_BATCHC_B8061B6",
     "SOURCES_CHECKED_INVESTIGATION_BATCH2",
+    "SOURCES_CHECKED_QUEUEB_91650C5",
+    "QUEUEB_SCOPE",
 ]
 
 SOURCES_CHECKED_BATCH2: tuple[str, ...] = (
@@ -176,6 +178,29 @@ SOURCES_CHECKED_BATCH5: tuple[str, ...] = SOURCES_CHECKED_BATCHC_B8061B6 + (
     "H5127ParseUtils/Controller4TeRange; gateway push "
     "Type/Msg/H5054Msg; govee-ble-local 1.10.0 generated "
     "routes for the omitted set (MIT)",
+)
+
+SOURCES_CHECKED_QUEUEB_91650C5: tuple[str, ...] = SOURCES_CHECKED_BATCH5 + (
+    "queue-B 91650c5: Full Review + Remaining-Implementation-Queue.csv "
+    "+ Device-Coverage.csv rows for every Queue-B SKU; evidence "
+    "apk-supplement (AbsGroupFactor/Info4BleIotDevice/OtaType/"
+    "NewRgb2TLUtil/DiyConfig/DIY/music -- N3/DIY scope, no Queue-B "
+    "caller/serializer/session) and apk-traces controllers/comm "
+    "(generic SecretKeyController/B1-B2 grammar only, no H613G/H6192 "
+    "session/encryption-version caller; no H5040/H5041/R5044/H5054/"
+    "H5023/H5024/H5026/H5081/H5210/H5192/H5194/H5129/H1250/H1880/"
+    "H601F/R6842/H3010-13/H7106/H7112/H7149 caller) and "
+    "h5901-older-recovered (H5044 gateway only); 49 unmatched checked "
+    "against profiles/LAN table/generated rows in-tree: none present, "
+    "per-SKU single-artifact blockers in omitted_investigation",
+)
+
+#: Queue-B scope SKUs (91650c5 remaining evidenced local work).
+QUEUEB_SCOPE: tuple[str, ...] = (
+    "H5040", "H5041", "R5044", "H5054", "H5023", "H5024", "H5026",
+    "H5081", "H5210", "H5192", "H5194", "H5129", "H5109", "H5310",
+    "H1250", "H1880", "H601F", "R6842", "H3010", "H3011", "H3012",
+    "H3013", "H7106", "H7112", "H7149", "H613G", "H6192",
 )
 
 PURE_GRAMMAR_SIX: tuple[str, ...] = (
@@ -939,11 +964,78 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         ),
         sources_checked=SOURCES_CHECKED_BATCHC_B8061B6,
     ),
+    "H613G": BlockedRouteRecord(
+        model="H613G",
+        bucket="SECRET_KEY_SESSION_MISSING",
+        evidenced=(
+            "exact app-traced generated row (goods2, stringlightv2, "
+            "pacts (2,1)/(1,1)/(2,2)/(1,2)/(10,1)/(10,2), RGB/CT "
+            "2000-9000K, brightness 20-254 with by-pact 1..100 at "
+            "10,x) with encryption=secret_key_pairing; generic "
+            "SecretKeyController AA B1 read / 33 B2 check grammar "
+            "traced (91650c5 traces) and builders exist; plug "
+            "coordinator B1/B2 session exists but with plug frame-"
+            "encryption assumptions"
+        ),
+        missing_caller=(
+            "light-session caller tying H613G to B1/B2 ordering, "
+            "command-byte overrides and the stringlightv2 static "
+            "grammar after authentication"
+        ),
+        missing_serializer=(
+            "exact static RGB/CT frame form for goods2 after the "
+            "secret-key gate (not in the supplied traces)"
+        ),
+        missing_session=(
+            "whether a frame-encryption handshake (and which "
+            "version) precedes B1/B2 for this SKU, token "
+            "persistence/re-pair semantics in the light coordinator"
+        ),
+        missing_capture=(
+            "BLE capture of the app connecting to an H613G: "
+            "advertisement/pact, handshake, B1/B2, then power/"
+            "brightness/RGB/CT frames, firmware"
+        ),
+        next_unblocker=(
+            "that capture, or the exact generated-row wire forms "
+            "+ session kind for goods2; until then no profile is "
+            "registered rather than compounding a guessed session"
+        ),
+        sources_checked=SOURCES_CHECKED_QUEUEB_91650C5,
+    ),
+    "H6192": BlockedRouteRecord(
+        model="H6192",
+        bucket="SECRET_KEY_SESSION_MISSING",
+        evidenced=(
+            "exact app-traced generated row (goods143, "
+            "stringlightv2, pact (1,1), RGB/CT 2000-9000K) with "
+            "encryption=secret_key_pairing; generic B1/B2 grammar "
+            "as H613G"
+        ),
+        missing_caller="as H613G, for goods143",
+        missing_serializer=(
+            "exact static RGB/CT frame form for goods143 after "
+            "the secret-key gate"
+        ),
+        missing_session=(
+            "frame-encryption handshake/version before B1/B2, "
+            "token persistence/re-pair semantics (as H613G)"
+        ),
+        missing_capture=(
+            "BLE capture of the app connecting to an H6192, as "
+            "H613G"
+        ),
+        next_unblocker=(
+            "that capture, or exact goods143 wire forms + "
+            "session kind; no profile until then"
+        ),
+        sources_checked=SOURCES_CHECKED_QUEUEB_91650C5,
+    ),
     "CATALOGUE_BASIC_374": BlockedRouteRecord(
         model="CATALOGUE_BASIC_374",
         bucket="CATALOGUE_BASIC_QUALIFICATION_REMAINDER",
         evidenced=(
-            "374 catalogue-basic SKUs basic-confirmed on the "
+            "369 catalogue-basic SKUs basic-confirmed on the "
             "generic legacy RGB profile (power/brightness/static, "
             "RGB only); 0 newly featured on BLE; LAN Kelvin/"
             "scenes/segments declarations are not BLE evidence "

@@ -376,6 +376,22 @@ class _SegmentMixin(_CoordinatorBase):
             self.mark_segment_state_optimistic(colours=colours)
             self.async_set_updated_data(self.data or {})
             return
+        if ReadDomain.SEGMENTS not in self.profile.read_domains:
+            # Write-only profile (e.g. R2A80/R2A81 exact-pact rows:
+            # gradual readback only, no segment status claimed).
+            # The write is sent once and marked optimistic; claiming
+            # confirmation from a refresh that cannot run would be
+            # false, and raising after a successful write is wrong.
+            async with async_control_intent(self, ControlIntent.USER):
+                for packet in packets:
+                    await self.send_command(packet)
+            colours = list(self.segment_colors)
+            for segments, rgb in resolved:
+                for segment in segments:
+                    colours[segment - 1] = rgb
+            self.mark_segment_state_optimistic(colours=colours)
+            self.async_set_updated_data(self.data or {})
+            return
         expected_colors = {segment - 1: rgb for segments, rgb in resolved for segment in segments}
         expected_brightness: list[int] | None = None
         attempted = False
@@ -427,7 +443,13 @@ class _SegmentMixin(_CoordinatorBase):
         segments = list(segments)
         value = max(0, min(100, brightness))
         packet = build_segment_brightness(segments, value, self.model, profile=self.profile)
-        if self.profile.supports_ceiling_zone_frames:
+        if (
+            self.profile.supports_ceiling_zone_frames
+            or ReadDomain.SEGMENTS not in self.profile.read_domains
+        ):
+            # Ceiling: no readback grammar.  Write-only rows
+            # (R2A80/R2A81): segment status is not claimed, so the
+            # level is optimistic/unconfirmed, never verified.
             async with async_control_intent(self, ControlIntent.USER):
                 await self.send_command(packet)
             levels = list(self.segment_brightness)
@@ -464,3 +486,36 @@ class _SegmentMixin(_CoordinatorBase):
             finally:
                 if attempted:
                     self.async_set_updated_data(self.data or {})
+
+    def segment_brightness_group_levels(self) -> tuple[int | None, ...]:
+        """Uniform level per exact uneven group, else None.
+
+        Only where the profile declares exact
+        ``segment_brightness_groups`` (R2A80/R2A81 3/4/3/4); a
+        group whose segments disagree has no single level and
+        none is invented from the read-page group size.
+        """
+        levels: list[int | None] = []
+        for group in self.profile.segment_brightness_groups:
+            values = {self.segment_brightness[index] for index in group}
+            levels.append(values.pop() if len(values) == 1 else None)
+        return tuple(levels)
+
+    async def async_set_segment_brightness_group(
+        self, group_index: int, brightness: int
+    ) -> None:
+        """Set one exact uneven segment-brightness group as a unit.
+
+        The masked write carries exactly the group's segments
+        (R2A80/R2A81 groups (0,1,2)/(3,4,5,6)/(7,8,9)/
+        (10,11,12,13)); per-segment writes remain available and
+        are not silently expanded to the group, because whether
+        the device itself couples grouped brightness is not
+        evidenced -- only the grouping is.
+        """
+        groups = self.profile.segment_brightness_groups
+        if type(group_index) is not int or not 0 <= group_index < len(groups):
+            raise ValueError(
+                f"{self.model} has no segment brightness group {group_index!r}")
+        await self.async_set_segment_brightness(
+            [index + 1 for index in groups[group_index]], brightness)

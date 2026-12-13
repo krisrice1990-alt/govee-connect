@@ -142,6 +142,10 @@ __all__ = [
     "dispatch_gateway_info_reply",
     "gateway_leak_family_for",
     "GATEWAY_LEAK_FAMILY_TYPES",
+    "GATEWAY_LEAF_QUALIFICATION",
+    "gateway_leaf_qualified",
+    "gateway_leaf_qualification",
+    "gateway_warning_qualified",
     "is_gateway_model",
     "gateway_subdevice_info_request",
     "gateway_subdevice_num_request",
@@ -181,6 +185,60 @@ GATEWAY_LEAK_FAMILY_TYPES: dict[str, frozenset[int]] = {
     "h5043": frozenset({12, 13}),
     "h5044": frozenset({2, 4}),
 }
+
+# Traced gateway -> leaf qualification (Queue-B 91650c5).  Each entry
+# is the exact APK compose/caller pairing in evidence, not a family
+# inference: H5109 via h5042 Compose4ReadH5109, H5107/H5310 via
+# h5043 Compose4ReadH5107/Compose4ReadH5310, H5058 via the h5043
+# leak parser, H5059/H5830/H5901 via h5044.  A leaf enumerated on a
+# gateway with no traced pairing for its type stays uninterpreted
+# (same fail-closed rule already applied to leak/H5901), and no
+# warning read is sent for an unqualified pairing.  H5040/H5041/
+# R5044/H5151 have no qualified sub-device pairing at all.
+GATEWAY_LEAF_QUALIFICATION: dict[str, dict[int, str]] = {
+    "H5042": {1: "h5042 Compose4ReadH5109 (cmd 0x04 [sno], "
+                  "warning cmd 0x08 [sno, 0])"},
+    "H5043": {
+        241: "h5043 Compose4ReadH5107 (cmd 0x04 [sno], warnings "
+             "cmd 0x08 [sno, 3/4])",
+        8: "h5043 Compose4ReadH5310 (cmd 0x04 [sno])",
+        12: "h5043 H5043LeakageParse (H5058 type 12)",
+        13: "h5043 H5043LeakageParse (H5058 type 13)",
+    },
+    "H5044": {
+        2: "h5044 H5044LeakageParse (H5059 type 2)",
+        4: "h5044 H5044LeakageParse (H5830 type 4)",
+        5: "h5044 H5901GWBleManager/H5901Utils.D (type 5)",
+    },
+    "H5151": {},
+}
+
+
+def gateway_leaf_qualified(gateway_model: str, device_type: int) -> bool:
+    """True only for a traced gateway/leaf-type pairing (above)."""
+    return device_type in GATEWAY_LEAF_QUALIFICATION.get(
+        (gateway_model or "").strip().upper(), {})
+
+
+def gateway_leaf_qualification(gateway_model: str, device_type: int) -> str:
+    """``traced_pairing`` or ``enumerated_unqualified_pairing``.
+
+    Enumeration by the gateway itself proves the leaf is bound to
+    it, and the pool/status parsers are leaf-type layouts, so an
+    unqualified pairing still parses -- but it is labelled as such
+    everywhere it surfaces, never upgraded to traced evidence.
+    Leak/H5901 routes keep their stricter uninterpreted rule
+    because their parsers differ by gateway family.
+    """
+    return ("traced_pairing" if gateway_leaf_qualified(gateway_model, device_type)
+            else "enumerated_unqualified_pairing")
+
+
+def gateway_warning_qualified(gateway_model: str, sku: str | None) -> bool:
+    """Warning reads exist only for H5109-on-H5042 / H5107-on-H5043."""
+    return ((gateway_model or "").strip().upper(), (sku or "").upper()) in {
+        ("H5042", "H5109"), ("H5043", "H5107")}
+
 
 # Gateway models that stay blocked, with the exact missing evidence
 # (mirrors SOURCE_ONLY_BOUNDARIES in sensor_family_protocol.py).
@@ -570,6 +628,8 @@ class GatewayInfoResult:
     raw_valid_bytes: bytes | None = None
     uninterpreted_reason: str | None = None
     h5901_status: "H5901GatewayStatus | None" = None
+    # Queue-B: traced_pairing | enumerated_unqualified_pairing
+    qualification: str = "enumerated_unqualified_pairing"
 
 
 # The traced H5901 gateway caller (H5901GWBleManager) runs over an
@@ -916,6 +976,7 @@ def dispatch_gateway_info_reply(
     if valid is None:
         raise GatewayReadError("info-read reply failed XOR validation")
     model = gateway_model.strip().upper()
+    qual = gateway_leaf_qualification(model, device_type)
     sku = _INFO_READ_TYPES.get(device_type) or SUB_DEVICE_TYPE_SKUS.get(device_type)
     sno = valid[0]
     # Every traced gateway AA 04 reply puts sno at valid[0] and the
@@ -936,12 +997,12 @@ def dispatch_gateway_info_reply(
         if status is None:
             raise GatewayReadError("H5107 status frame did not parse")
         return GatewayInfoResult(sno, device_type, sku, "h5107_status",
-                                 h5107_status=status)
+                                 h5107_status=status, qualification=qual)
     if device_type in (1, 8):
         pool = parse_pool_subdevice_frame(valid)
         if pool is None or pool.model != sku or pool.sno != sno:
             raise GatewayReadError("pool frame did not parse")
-        return GatewayInfoResult(sno, device_type, sku, "pool", pool=pool)
+        return GatewayInfoResult(sno, device_type, sku, "pool", pool=pool, qualification=qual)
     family = gateway_leak_family_for(model)
     if (
         device_type in (12, 13, 2, 4)
@@ -958,7 +1019,7 @@ def dispatch_gateway_info_reply(
             or leak.device_type != device_type
         ):
             raise GatewayReadError("leak frame was not a reading")
-        return GatewayInfoResult(sno, device_type, sku, "leak", leak=leak)
+        return GatewayInfoResult(sno, device_type, sku, "leak", leak=leak, qualification=qual)
     if device_type in (12, 13, 2, 4):
         return GatewayInfoResult(
             sno, device_type, sku, "uninterpreted", raw_valid_bytes=valid,
@@ -969,6 +1030,7 @@ def dispatch_gateway_info_reply(
                 f"{sorted(GATEWAY_LEAK_FAMILY_TYPES.get(family, ()))}); "
                 "reply kept uninterpreted"
             ),
+            qualification=qual,
         )
     if device_type == 5:
         if model != H5901_GATEWAY_MODEL:
@@ -989,12 +1051,14 @@ def dispatch_gateway_info_reply(
                     sno=sno, device_type=5, raw_valid_hex=valid.hex(),
                     interpretation="uninterpreted",
                 ),
+                qualification=qual,
             )
         return GatewayInfoResult(
             sno, device_type, sku, "h5901_status",
             h5901_status=parse_h5901_gateway_status(
                 valid, expected_sno=sno
             ),
+            qualification=qual,
         )
     return GatewayInfoResult(
         sno, device_type, sku, "uninterpreted", raw_valid_bytes=valid,
@@ -1002,6 +1066,7 @@ def dispatch_gateway_info_reply(
             f"sub-device type {device_type} has no traced gateway "
             "info-read layout; reply kept uninterpreted"
         ),
+        qualification=qual,
     )
 
 

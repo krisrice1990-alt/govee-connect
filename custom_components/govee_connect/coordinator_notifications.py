@@ -379,9 +379,11 @@ class _NotificationMixin(_CoordinatorBase):
             self.static_gradual = status.gradual
             self._mark_received(StatusDomain.OTHER, "boolean_gradual")
         if "mode" in status.observed:
-            # gradual_14 mode value kept raw in the parser; no
-            # colour/Kelvin is invented from it here.
+            # gradual_14 mode value kept raw; retained for
+            # diagnostics, no colour/Kelvin invented from it.
+            self.r16d0_mode_raw = status.mode_raw
             self._mark_received(StatusDomain.COLOUR_MODE, "color_mode")
+        self.r16d0_unknown_tlvs = status.unknown_tlvs
         self._bulk_query_incomplete = False
         self._r16d0_assembler = None
         self._mark_received(StatusDomain.OTHER, "bulk_status")
@@ -511,6 +513,19 @@ class _NotificationMixin(_CoordinatorBase):
         self._last_rx_monotonic = time.monotonic()
         if self._handle_bulk_notification(frame):
             return
+        if "light_switch" in self.profile.boolean_controls:
+            from .native_light_settings import parse_h6057_light_switch_reply
+
+            light_switch = parse_h6057_light_switch_reply(frame)
+            if light_switch is not None:
+                self.boolean_control_state["light_switch"] = light_switch
+                self._mark_received(StatusDomain.OTHER, "boolean_light_switch")
+                self._record_packet(
+                    "rx", frame, outcome="parsed",
+                    reason="native_light_switch_status",
+                    parser="native_light_settings")
+                self.async_set_updated_data(self.data or {})
+                return
         from .low_blue_light import parse_setting, setting_state
 
         low_blue_light = parse_setting(frame, self.profile)

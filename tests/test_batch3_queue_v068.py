@@ -88,7 +88,7 @@ class CoverageBuilderTests(unittest.TestCase):
             # (R16D0 + 26 batch-5 rows), wired passive 43->44
             # (H5610), plug/appliance 65->69 (batch-5 appliances),
             # no-registry 97->65.
-            "CATALOGUE_BASIC_BLE": 374, "EXPLICIT_BLE_LIGHT": 93,
+            "CATALOGUE_BASIC_BLE": 369, "EXPLICIT_BLE_LIGHT": 98,
             "WIRED_PLUG_OR_APPLIANCE": 69, "WIRED_PASSIVE_SENSOR": 44,
             "DISPUTED_SENSOR_MAPPING": 1,
             "GATEWAY_IMPLEMENTED_REVIEW_BLOCKED": 4, "WIRED_MEAT_BLE": 2,

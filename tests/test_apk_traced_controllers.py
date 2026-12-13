@@ -17,10 +17,16 @@ for _name, _path in (("custom_components", _PKG.parent),
 importlib.import_module("custom_components.govee_connect.apk_traced_controllers")
 
 from custom_components.govee_connect.apk_traced_controllers import (
+    DIY_CONFIG_ABSGROUPFACTOR_GOODS,
     DIY_CONFIG_GOODS_RULES,
+    DIY_CONFIG_UNRESOLVED_GOODS_KEYS,
     DIY_CONFIG_MODEL_RULES,
     DIY_TEMPLATE_CONTROLLERS,
     DIY_UPLOAD_ROUTES,
+    DiyConfigUnresolvedError,
+    NEW_RGB2TL_BLE_IOT_SKUS,
+    NEW_RGB2TL_SENTINEL_PACT,
+    NEW_RGB2TL_SKUS,
     MUSIC_EFFECT_CLASSES,
     MUSIC_EFFECT_CODE_LISTS,
     NEW_MUSIC_DISPATCH,
@@ -29,6 +35,7 @@ from custom_components.govee_connect.apk_traced_controllers import (
     build_auto_time,
     build_delay_close,
     build_diy_protocol_upload_frames,
+    build_diy_protocol_upload_frames_for_identity,
     build_diy_template_frames,
     build_diy_upload_frames,
     build_diy_v7_frames,
@@ -53,6 +60,12 @@ from custom_components.govee_connect.apk_traced_controllers import (
     diy_protocol_legacy_bytes,
     diy_v7_ack_index,
     frame20,
+    is_bk_ota_v1,
+    is_frk_ota_v1,
+    is_new_rgb2tl,
+    is_new_rgb2tl_4_ble_iot,
+    is_telink_ota,
+    parse_ota_type,
     h6057_music_bytes,
     multi_v2_frames,
     music_effect_bytes,
@@ -297,6 +310,150 @@ class N2DiyProtocolTests(unittest.TestCase):
             diy_config_version(model="H613E")
         self.assertIn(40, DIY_CONFIG_GOODS_RULES)
         self.assertIn("H613E", DIY_CONFIG_MODEL_RULES)
+
+    def test_n3_six_abs_group_factor_goods_keys(self):
+        # AbsGroupFactor B1/z1/j2/f11z2/f8w2 -> modern handlers
+        # t0/x0/z0/B0/C0; c1=108 -> S0 NewRgb2TL4BleIot predicate.
+        self.assertEqual(DIY_CONFIG_UNRESOLVED_GOODS_KEYS, ())
+        self.assertEqual(DIY_CONFIG_ABSGROUPFACTOR_GOODS, {
+            "B1": 136, "z1": 123, "j2": 176,
+            "f11z2": 187, "f8w2": 178, "c1": 108})
+        for goods in (136, 123, 176, 187, 178):
+            self.assertEqual(DIY_CONFIG_GOODS_RULES[goods], "modern")
+            self.assertEqual(diy_config_version(goods), 0)
+            # Goods-over-model conflict: H6185 alone is legacy 1,
+            # the goods rule must win and stay modern.
+            self.assertEqual(
+                diy_config_version(goods, model="H6185"), 0)
+        self.assertEqual(
+            DIY_CONFIG_GOODS_RULES[108],
+            "new_rgb2tl_ble_iot_old_else_modern")
+        # The review's independent example, predicate stated.
+        self.assertEqual(diy_config_version(
+            goods_type=108, is_new_rgb2tl_ble_iot=True), 1)
+        self.assertEqual(diy_config_version(
+            goods_type=108, is_new_rgb2tl_ble_iot=False), 0)
+        # Goods-over-model conflict for 108 both ways.
+        self.assertEqual(diy_config_version(
+            108, model="H6185", is_new_rgb2tl_ble_iot=False), 0)
+        self.assertEqual(diy_config_version(
+            108, model="H6102", pact_type=10,
+            is_new_rgb2tl_ble_iot=True), 1)
+
+    def test_n3_new_rgb2tl_predicates_from_identity(self):
+        sentinel = NEW_RGB2TL_SENTINEL_PACT
+        self.assertEqual(sentinel, (65535, 255))
+        self.assertEqual(NEW_RGB2TL_SKUS, frozenset(
+            ("H613B", "H613D", "H613A", "H613C", "H613E", "H613F")))
+        self.assertEqual(NEW_RGB2TL_BLE_IOT_SKUS, frozenset(
+            ("H615A", "H615B", "H615C", "H615D", "H615E")))
+        for sku in sorted(NEW_RGB2TL_BLE_IOT_SKUS):
+            self.assertTrue(is_new_rgb2tl_4_ble_iot(sku, *sentinel))
+            self.assertFalse(is_new_rgb2tl(sku, *sentinel))
+            # Derived through the selector: goods 108/40 legacy.
+            self.assertEqual(diy_config_version(
+                108, model=sku, pact_type=65535, pact_code=255), 1)
+            self.assertEqual(diy_config_version(
+                40, model=sku, pact_type=65535, pact_code=255), 1)
+            # Non-sentinel pact -> modern.
+            self.assertEqual(diy_config_version(
+                108, model=sku, pact_type=2, pact_code=1), 0)
+        for sku in sorted(NEW_RGB2TL_SKUS):
+            self.assertTrue(is_new_rgb2tl(sku, *sentinel))
+            self.assertFalse(is_new_rgb2tl_4_ble_iot(sku, *sentinel))
+            self.assertEqual(diy_config_version(
+                39, model=sku, pact_type=65535, pact_code=255), 1)
+            self.assertEqual(diy_config_version(
+                39, model=sku, pact_type=10, pact_code=1), 0)
+        # SKU outside the set: false regardless of pact, and the
+        # pact need not even be stated.
+        self.assertEqual(diy_config_version(108, model="H6185"), 0)
+        self.assertEqual(diy_config_version(39, model="H6185"), 0)
+
+    def test_n3_ota_type_hard_version_parsing(self):
+        cases = {
+            "1.00.00": "Telink", "1.99.99": "Telink",
+            "2.01.00": "BK_01", "2.02.00": None,
+            "3.01.00": "FRK_01", "3.02.00": "FRK_02",
+            "3.03.00": "FRK_03", "3.04.00": "FRK_AI",
+            "3.06.00": "FRK_06", "3.07.00": "FRK_O7",
+            "3.08.00": "FRK_O8", "3.05.00": "FRK_DEF",
+            "3.99.00": "FRK_DEF",
+            "4.01.00": None, "": None, None: None,
+            "3.1.0": None, "3.01": None, "3010000": None,
+        }
+        for hard, expected in cases.items():
+            self.assertEqual(parse_ota_type(hard), expected, hard)
+        self.assertTrue(is_telink_ota("1.02.03"))
+        self.assertFalse(is_telink_ota("3.01.00"))
+        self.assertTrue(is_bk_ota_v1("2.01.00"))
+        self.assertFalse(is_bk_ota_v1("2.02.00"))
+        for minor in ("01", "02", "03", "06", "07", "08", "05"):
+            self.assertTrue(is_frk_ota_v1(f"3.{minor}.00"), minor)
+        self.assertFalse(is_frk_ota_v1("3.04.00"))  # FRK_AI
+        # Derived through the selector (goods 2 / 6, Telink model).
+        self.assertEqual(diy_config_version(
+            2, model="H6001", hard_version="3.01.00"), 0)
+        self.assertEqual(diy_config_version(
+            2, model="H6001", hard_version="2.01.00"), 0)
+        self.assertEqual(diy_config_version(
+            2, model="H6001", hard_version="1.00.00"), 1)
+        self.assertEqual(diy_config_version(
+            6, model="H6194", hard_version="3.04.00"), 1)
+        self.assertEqual(diy_config_version(
+            model="H614A", hard_version="1.00.00"), 1)
+        self.assertEqual(diy_config_version(
+            model="H614A", hard_version="3.01.00"), 0)
+
+    def test_n3_unresolved_selection_fails_closed(self):
+        # No identity at all, and goods-miss without a SKU: the
+        # model map might select legacy, so no guessed 0.
+        with self.assertRaises(DiyConfigUnresolvedError):
+            diy_config_version()
+        with self.assertRaises(DiyConfigUnresolvedError):
+            diy_config_version(9999)
+        # Winning rule needs pact / SKU / hard version unstated.
+        with self.assertRaises(DiyConfigUnresolvedError):
+            diy_config_version(108, model="H615A")
+        with self.assertRaises(DiyConfigUnresolvedError):
+            diy_config_version(108)
+        with self.assertRaises(DiyConfigUnresolvedError):
+            diy_config_version(17, model="H6185")
+        with self.assertRaises(DiyConfigUnresolvedError):
+            diy_config_version(2, model="H6001")
+        with self.assertRaises(DiyConfigUnresolvedError):
+            diy_config_version(model="H614A")
+        with self.assertRaises(DiyConfigUnresolvedError):
+            diy_config_version(20)
+        # Stated predicate contradicting the hard version.
+        with self.assertRaises(DiyConfigUnresolvedError):
+            diy_config_version(model="H614A", hard_version="3.01.00",
+                               is_telink_ota=True)
+        # It is a ValueError, so existing callers still catch it.
+        with self.assertRaises(ValueError):
+            diy_config_version(model="H613E")
+        # Decided short-circuits stay resolved without extra input.
+        self.assertEqual(diy_config_version(25, pact_type=2), 0)
+        self.assertEqual(diy_config_version(
+            2, model="H6001", is_frk_ota_v1=True), 0)
+        self.assertEqual(diy_config_version(6, model="H6001"), 1)
+        # Complete maps: unlisted pair is the exact APK default.
+        self.assertEqual(diy_config_version(9999, model="H9999"), 0)
+
+    def test_n3_identity_gate_selects_envelope_or_refuses(self):
+        legacy = build_diy_protocol_upload_frames_for_identity(
+            7, 1, 2, 50, ((255, 0, 0),), goods_type=108,
+            model="H615A", pact_type=65535, pact_code=255)
+        self.assertEqual(legacy, build_diy_protocol_upload_frames(
+            1, 7, 1, 2, 50, ((255, 0, 0),)))
+        modern = build_diy_protocol_upload_frames_for_identity(
+            7, 1, 2, 50, ((255, 0, 0),), goods_type=136,
+            model="H6185")
+        self.assertEqual(modern, build_diy_protocol_upload_frames(
+            0, 7, 1, 2, 50, ((255, 0, 0),)))
+        with self.assertRaises(DiyConfigUnresolvedError):
+            build_diy_protocol_upload_frames_for_identity(
+                7, 1, 2, 50, goods_type=108, model="H615A")
 
     def test_template_and_v7_and_in_scenes_envelopes(self):
         self.assertEqual(DIY_TEMPLATE_CONTROLLERS, {

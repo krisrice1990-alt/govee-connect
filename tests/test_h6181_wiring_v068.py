@@ -287,8 +287,8 @@ class ProfileTests(unittest.TestCase):
             with self.subTest(model=model):
                 self.assertNotIn(model, combined)
                 self.assertNotIn(model, const._HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS)
-        self.assertEqual(len(combined), 374)
-        self.assertEqual(len(const._HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS), 316)
+        self.assertEqual(len(combined), 369)
+        self.assertEqual(len(const._HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS), 315)
 
     def test_repo_h6181_sku_untouched(self) -> None:
         profile = const.MODEL_PROFILES["H6181"]

@@ -255,6 +255,12 @@ class R16D0Status:
     # or Kelvin is invented from its unevidenced byte layout.
     mode_raw: bytes | None = None
     observed: frozenset[str] = frozenset()
+    # Queue-A walk retention: unknown TLVs and any trailing
+    # 1-2 bytes the app walker stops before, kept verbatim for
+    # diagnostics instead of being silently dropped.  Their
+    # semantics are not invented.
+    unknown_tlvs: tuple[tuple[int, bytes], ...] = ()
+    trailing: bytes = b""
 
 
 def parse_r16d0_status_stream(buf: bytes) -> R16D0Status | None:
@@ -273,6 +279,7 @@ def parse_r16d0_status_stream(buf: bytes) -> R16D0Status | None:
     gradual: bool | None = None
     mode_raw: bytes | None = None
     observed: set[str] = set()
+    unknown_tlvs: list[tuple[int, bytes]] = []
     pos = 0
     while len(buf) - pos >= 3:
         tag, length = buf[pos], buf[pos + 1]
@@ -318,7 +325,10 @@ def parse_r16d0_status_stream(buf: bytes) -> R16D0Status | None:
                 seg_brightness[start + k] = rec[0]
                 colors[start + k] = (rec[1], rec[2], rec[3])
             observed.add("segments")
-        # Unknown tags are walked past, as the app's fallback does.
+        else:
+            # Unknown tags are walked past, as the app's fallback
+            # does, but retained verbatim (Queue-A).
+            unknown_tlvs.append((tag, value))
     if not observed:
         return None
     return R16D0Status(
@@ -329,6 +339,8 @@ def parse_r16d0_status_stream(buf: bytes) -> R16D0Status | None:
         gradual=gradual,
         mode_raw=mode_raw,
         observed=frozenset(observed),
+        unknown_tlvs=tuple(unknown_tlvs),
+        trailing=bytes(buf[pos:]),
     )
 
 

@@ -35,6 +35,7 @@ from .omitted_investigation import OMITTED_UNMATCHED_49
 from .richer_light_upload_protocol import multi_v1_frames
 
 __all__ = [
+    "DIY_CONFIG_ABSGROUPFACTOR_GOODS",
     "DIY_CONFIG_GOODS_RULES",
     "DIY_CONFIG_MODEL_RULES",
     "DIY_CONFIG_UNRESOLVED_GOODS_KEYS",
@@ -43,13 +44,18 @@ __all__ = [
     "MUSIC_EFFECT_CLASSES",
     "MUSIC_EFFECT_CODE_LISTS",
     "NEW_MUSIC_DISPATCH",
+    "DiyConfigUnresolvedError",
     "MusicEffectClass",
+    "NEW_RGB2TL_BLE_IOT_SKUS",
+    "NEW_RGB2TL_SENTINEL_PACT",
+    "NEW_RGB2TL_SKUS",
     "QUEUE_REGISTRY",
     "R2A80_SEGMENT_GROUPS",
     "QueueItem",
     "build_auto_time",
     "build_delay_close",
     "build_diy_protocol_upload_frames",
+    "build_diy_protocol_upload_frames_for_identity",
     "build_diy_template_frames",
     "build_diy_v7_frames",
     "build_multiple_diy_in_scenes_frames",
@@ -88,6 +94,12 @@ __all__ = [
     "parse_only_colours_music_bytes",
     "reassemble_multi_v2",
     "frame20",
+    "is_bk_ota_v1",
+    "is_frk_ota_v1",
+    "is_new_rgb2tl",
+    "is_new_rgb2tl_4_ble_iot",
+    "is_telink_ota",
+    "parse_ota_type",
     "multi_music_payload",
     "parse_auto_time",
     "parse_delay_close",
@@ -882,37 +894,143 @@ def diy_protocol_legacy_bytes(diy_code: int, effect: int,
         effect, sub_effect, speed, colours, mix_pairs)
 
 
-# --- DiyConfig version selection (classes11, supplement) -------------
+# --- DiyConfig version selection (classes11, 91650c5 supplement) ----
 #
 # DiyConfig.Config.a(info): goods-type map first, then model map,
 # else 0.  Version 1 selects DiyControllerNoEventV0Old, anything
-# else DiyControllerNoEventV0 (Companion.b/c/d/e).  Rule names
-# below are this module's labels for the traced predicates over
-# Info4BleIotDevice fields: F()/E() are passed in as f_value /
-# e_value (their semantic names are not in the supplement), S() is
-# the model string, k() the goods type, Z() the OTA type -- the
-# OtaType/NewRgb2TLUtil predicates over Z()/S()/F()/E() were not
-# supplied, so callers state those booleans explicitly.
-# Six goods keys are AbsGroupFactor constants whose values were
-# not supplied (DIY_CONFIG_UNRESOLVED_GOODS_KEYS); a goods type
-# equal to one of them would take that rule instead of the
-# model/default rule returned here, so treat a default result for
-# an unlisted goods type as provisional, never as proof.
+# else DiyControllerNoEventV0 (Companion.b/c/d/e).  Identity fields
+# are Info4BleIotDevice's, now named from its source: S() is the
+# SKU (``model`` here), k() the goods type, F() field ``p`` which
+# d1() assigns to BleIotInfo.pactType, E() field ``v`` assigned to
+# pactCode, and Z() the hard-version string fed to OtaType.
+# The six AbsGroupFactor goods keys omitted before review N3 are
+# resolved from AbsGroupFactor.java (B1=136, z1=123, j2=176,
+# f11z2=187, f8w2=178, c1=108) and ported below, so both maps are
+# now the complete static-init maps: an unlisted goods+model pair
+# really does take the APK default 0.  Selection still fails
+# closed: when the winning rule needs an identity input the caller
+# has not stated (SKU, pact, hard version) and it cannot be
+# derived, DiyConfigUnresolvedError is raised instead of returning
+# a usable guessed version.
 
-DIY_CONFIG_UNRESOLVED_GOODS_KEYS: tuple[str, ...] = (
-    "AbsGroupFactor.B1", "AbsGroupFactor.z1", "AbsGroupFactor.j2",
-    "AbsGroupFactor.f11z2", "AbsGroupFactor.f8w2",
-    "AbsGroupFactor.c1",
-)
+class DiyConfigUnresolvedError(ValueError):
+    """DiyConfig selection cannot be resolved from stated identity.
+
+    Distinct from a resolved version: callers must not fall back
+    to a guessed envelope when this is raised.
+    """
+
+
+#: No AbsGroupFactor goods keys remain unresolved (review N3);
+#: kept exported so callers can assert completeness.
+DIY_CONFIG_UNRESOLVED_GOODS_KEYS: tuple[str, ...] = ()
+
+#: AbsGroupFactor constant -> goods type, for the six keys whose
+#: values were missing before the 91650c5 supplement.
+DIY_CONFIG_ABSGROUPFACTOR_GOODS: dict[str, int] = {
+    "B1": 136, "z1": 123, "j2": 176,
+    "f11z2": 187, "f8w2": 178, "c1": 108,
+}
+
+# NewRgb2TLUtil (classes9): SKU sets plus the sentinel pact pair.
+# c = BleUtil.getUnsignedInt((byte)-1, (byte)-1) = 0xFFFF and
+# d = BleUtil.getUnsignedByte((byte)-1) = 0xFF.
+NEW_RGB2TL_SKUS: frozenset[str] = frozenset(
+    ("H613B", "H613D", "H613A", "H613C", "H613E", "H613F"))
+NEW_RGB2TL_BLE_IOT_SKUS: frozenset[str] = frozenset(
+    ("H615A", "H615B", "H615C", "H615D", "H615E"))
+NEW_RGB2TL_SENTINEL_PACT: tuple[int, int] = (0xFFFF, 0xFF)
+
+
+def is_new_rgb2tl(sku: str | None, pact_type: int | None,
+                  pact_code: int | None) -> bool:
+    """``NewRgb2TLUtil.isNewRgb2TL(sku, pactType, pactCode)``."""
+    return (sku in NEW_RGB2TL_SKUS
+            and (pact_type, pact_code) == NEW_RGB2TL_SENTINEL_PACT)
+
+
+def is_new_rgb2tl_4_ble_iot(sku: str | None, pact_type: int | None,
+                            pact_code: int | None) -> bool:
+    """``NewRgb2TLUtil.isNewRgb2TL4BleIot(sku, pactType, pactCode)``."""
+    return (sku in NEW_RGB2TL_BLE_IOT_SKUS
+            and (pact_type, pact_code) == NEW_RGB2TL_SENTINEL_PACT)
+
+
+# OtaType (classes9) hard-version parsing.  parseHardVersion
+# requires a 7-char "a.bb.cc" string; major "3" is FRK (minor
+# selects the variant, anything unlisted is FRK_DEF).  The Telink
+# and BK majors are Category.type_data_post / type_data_roadmap,
+# whose defining class was not in the supplement: major "1" =
+# Telink is corroborated by this tree's earlier OtaType trace
+# (video_applicability), and major "2" = BK is the remaining
+# single-digit major between Telink 1 and FRK 3, in enum order.
+# That one value is an inference, flagged here and in the report,
+# not a supplied constant.
+OTA_TELINK_MAJOR = "1"
+OTA_BK_MAJOR = "2"
+OTA_FRK_MAJOR = "3"
+_OTA_FRK_MINORS = {
+    "01": "FRK_01", "02": "FRK_02", "03": "FRK_03",
+    "04": "FRK_AI", "06": "FRK_06", "07": "FRK_O7",
+    "08": "FRK_O8",
+}
+_OTA_FRK_V1 = frozenset(
+    ("FRK_01", "FRK_02", "FRK_03", "FRK_06", "FRK_O7", "FRK_O8",
+     "FRK_DEF"))
+
+
+def parse_ota_type(hard_version: str | None) -> str | None:
+    """``OtaType.parseHardVersion``: enum name or ``None``.
+
+    ``None``/empty/wrong-length/non-3-part input parses to
+    ``None`` exactly as in the APK, so the predicates below are
+    simply false for it -- that is resolved, not unresolved.
+    """
+    if not hard_version or len(hard_version) != 7:
+        return None
+    parts = hard_version.split(".")
+    if len(parts) != 3:
+        return None
+    major, minor = parts[0], parts[1]
+    if major == OTA_TELINK_MAJOR:
+        return "Telink"
+    if major == OTA_BK_MAJOR:
+        return "BK_01" if minor == "01" else None
+    if major != OTA_FRK_MAJOR:
+        return None
+    return _OTA_FRK_MINORS.get(minor, "FRK_DEF")
+
+
+def is_telink_ota(hard_version: str | None) -> bool:
+    """``OtaType.isTelinkOta(hardVersion)``."""
+    return parse_ota_type(hard_version) == "Telink"
+
+
+def is_frk_ota_v1(hard_version: str | None) -> bool:
+    """``OtaType.isFRKOtaV1(hardVersion)`` (FRK_AI excluded)."""
+    return parse_ota_type(hard_version) in _OTA_FRK_V1
+
+
+def is_bk_ota_v1(hard_version: str | None) -> bool:
+    """``OtaType.isBKOtaV1(hardVersion)``."""
+    return parse_ota_type(hard_version) == "BK_01"
+
 
 #: goods type -> rule.  Goods 6 is put twice in the APK static
 #: init; the second put (H6194/FRK rule) wins, as in a HashMap.
+#: The six AbsGroupFactor keys (136/123/176/187/178 modern, 108
+#: NewRgb2TL4BleIot) are included -- review N3.
 DIY_CONFIG_GOODS_RULES: dict[int, str] = {
     17: "f_eq_10_old_else", 18: "f_eq_10_old_else",
     70: "modern", 73: "modern", 71: "modern", 74: "modern",
     75: "modern", 83: "modern", 204: "modern", 207: "modern",
     234: "modern", 175: "modern", 193: "modern",
     274: "modern", 275: "modern",
+    136: "modern",      # AbsGroupFactor.B1 -> t0
+    123: "modern",      # AbsGroupFactor.z1 -> x0
+    176: "modern",      # AbsGroupFactor.j2 -> z0
+    187: "modern",      # AbsGroupFactor.f11z2 -> B0
+    178: "modern",      # AbsGroupFactor.f8w2 -> C0
     19: "f_ge_2_modern_else_old", 11: "f_ge_2_modern_else_old",
     21: "f_ge_2_modern_else_old",
     13: "f_le_1_old_else_modern", 24: "f_le_1_old_else_modern",
@@ -922,6 +1040,7 @@ DIY_CONFIG_GOODS_RULES: dict[int, str] = {
     20: "not_h6001_old_else_modern",
     1: "f_gt_1_modern_else_old",
     40: "new_rgb2tl_ble_iot_old_else_modern",
+    108: "new_rgb2tl_ble_iot_old_else_modern",  # AbsGroupFactor.c1 -> S0
     12: "old", 16: "old",
     39: "new_rgb2tl_old_else_modern",
 }
@@ -947,53 +1066,115 @@ DIY_CONFIG_MODEL_RULES: dict[str, str] = {
 
 
 def _diy_config_rule(rule: str, *, model: str | None,
-                     f_value: int | None, e_value: int | None,
-                     is_telink_ota: bool | None,
-                     is_frk_ota_v1: bool | None,
-                     is_bk_ota_v1: bool | None,
-                     is_new_rgb2tl: bool | None,
-                     is_new_rgb2tl_ble_iot: bool | None) -> int:
-    def need(value, name):
-        if value is None:
-            raise ValueError(
-                f"DiyConfig rule {rule} needs {name} stated explicitly")
-        return value
+                     pact_type: int | None, pact_code: int | None,
+                     hard_version: str | None,
+                     is_telink: bool | None,
+                     is_frk: bool | None,
+                     is_bk: bool | None,
+                     is_new_rgb2tl_value: bool | None,
+                     is_new_rgb2tl_ble_iot_value: bool | None) -> int:
+    def unresolved(what: str):
+        raise DiyConfigUnresolvedError(
+            f"DiyConfig rule {rule} needs {what} stated explicitly; "
+            "refusing to guess a version")
+
+    def need_pact_type() -> int:
+        if pact_type is None:
+            unresolved("pactType (Info4BleIotDevice.F())")
+        return pact_type  # type: ignore[return-value]
+
+    def ota(explicit: bool | None, predicate, name: str) -> bool:
+        derived = (predicate(hard_version)
+                   if hard_version is not None else None)
+        if explicit is not None and derived is not None \
+                and explicit != derived:
+            raise DiyConfigUnresolvedError(
+                f"DiyConfig {name} stated as {explicit} but hard "
+                f"version {hard_version!r} derives {derived}")
+        if explicit is not None:
+            return explicit
+        if derived is not None:
+            return derived
+        unresolved(f"{name} or the hard version (Z())")
+
+    def new_rgb(explicit: bool | None, skus, predicate,
+                name: str) -> bool:
+        if explicit is not None:
+            return explicit
+        if model is None:
+            unresolved(f"{name} or the SKU (S())")
+        if model not in skus:
+            return False  # SKU set decides, pact irrelevant
+        if pact_type is None or pact_code is None:
+            unresolved(f"{name} or pactType/pactCode (F()/E())")
+        return predicate(model, pact_type, pact_code)
 
     if rule == "modern":
         return 0
     if rule == "old":
         return 1
     if rule == "f_eq_10_old_else":
-        return 0 if need(f_value, "F() value") == 10 else 1
+        return 0 if need_pact_type() == 10 else 1
     if rule == "f_ge_2_modern_else_old":
-        return 0 if need(f_value, "F() value") >= 2 else 1
+        return 0 if need_pact_type() >= 2 else 1
     if rule == "f_le_1_old_else_modern":
-        return 1 if need(f_value, "F() value") <= 1 else 0
+        return 1 if need_pact_type() <= 1 else 0
     if rule == "f_gt_1_modern_else_old":
-        return 0 if need(f_value, "F() value") > 1 else 1
+        return 0 if need_pact_type() > 1 else 1
     if rule == "f1_e1_old_else_modern":
-        return 1 if (need(f_value, "F() value") == 1
-                     and need(e_value, "E() value") == 1) else 0
+        if need_pact_type() != 1:
+            return 0
+        if pact_code is None:
+            unresolved("pactCode (Info4BleIotDevice.E())")
+        return 1 if pact_code == 1 else 0
     if rule == "telink_old_else_modern":
-        return 1 if need(is_telink_ota, "OtaType.isTelinkOta(Z())") else 0
+        return 1 if ota(is_telink, is_telink_ota,
+                        "OtaType.isTelinkOta(Z())") else 0
     if rule == "frk_or_bk_modern_else_old":
-        return 0 if (need(is_frk_ota_v1, "OtaType.isFRKOtaV1(Z())")
-                     or need(is_bk_ota_v1, "OtaType.isBKOtaV1(Z())")) else 1
+        # Short-circuit only where the outcome is already decided.
+        frk = ota(is_frk, is_frk_ota_v1, "OtaType.isFRKOtaV1(Z())") \
+            if (is_frk is not None or hard_version is not None) else None
+        if frk:
+            return 0
+        bk = ota(is_bk, is_bk_ota_v1, "OtaType.isBKOtaV1(Z())") \
+            if (is_bk is not None or hard_version is not None) else None
+        if bk:
+            return 0
+        if frk is False and bk is False:
+            return 1
+        unresolved("OtaType.isFRKOtaV1/isBKOtaV1 or the hard "
+                   "version (Z())")
     if rule == "h6194_frk_modern_else_old":
-        return 0 if (model == "H6194"
-                     and need(is_frk_ota_v1, "OtaType.isFRKOtaV1(Z())")) else 1
+        if model is not None and model != "H6194":
+            return 1
+        frk = ota(is_frk, is_frk_ota_v1, "OtaType.isFRKOtaV1(Z())") \
+            if (is_frk is not None or hard_version is not None) else None
+        if frk is False:
+            return 1
+        if model == "H6194" and frk:
+            return 0
+        unresolved("the SKU (S()) and OtaType.isFRKOtaV1(Z())")
     if rule == "not_h6001_old_else_modern":
+        if model is None:
+            unresolved("the SKU (S())")
         return 1 if model != "H6001" else 0
     if rule == "new_rgb2tl_old_else_modern":
-        return 1 if need(is_new_rgb2tl, "NewRgb2TLUtil.isNewRgb2TL") else 0
+        return 1 if new_rgb(is_new_rgb2tl_value, NEW_RGB2TL_SKUS,
+                            is_new_rgb2tl,
+                            "NewRgb2TLUtil.isNewRgb2TL") else 0
     if rule == "new_rgb2tl_ble_iot_old_else_modern":
-        return 1 if need(is_new_rgb2tl_ble_iot,
-                         "NewRgb2TLUtil.isNewRgb2TL4BleIot") else 0
+        return 1 if new_rgb(is_new_rgb2tl_ble_iot_value,
+                            NEW_RGB2TL_BLE_IOT_SKUS,
+                            is_new_rgb2tl_4_ble_iot,
+                            "NewRgb2TLUtil.isNewRgb2TL4BleIot") else 0
     raise ValueError(f"unknown DiyConfig rule {rule!r}")
 
 
 def diy_config_version(goods_type: int | None = None,
                        model: str | None = None, *,
+                       pact_type: int | None = None,
+                       pact_code: int | None = None,
+                       hard_version: str | None = None,
                        f_value: int | None = None,
                        e_value: int | None = None,
                        is_telink_ota: bool | None = None,
@@ -1003,23 +1184,48 @@ def diy_config_version(goods_type: int | None = None,
                        is_new_rgb2tl_ble_iot: bool | None = None) -> int:
     """``DiyConfig.Config.a``: 1 = V0Old envelope, 0 = V0 envelope.
 
-    Goods map wins over model map, exactly as traced; unlisted
-    goods+model default to 0 (subject to the unresolved
-    AbsGroupFactor keys noted above).  Predicate inputs the rule
-    needs must be stated -- they are never guessed.
+    Goods map wins over model map, exactly as traced; with both
+    maps complete (review N3) an unlisted goods+model pair takes
+    the APK default 0.  ``model`` is the SKU S(), ``pact_type`` /
+    ``pact_code`` are F()/E() (``f_value``/``e_value`` are legacy
+    aliases), ``hard_version`` is Z().  Predicate booleans may be
+    stated directly or derived from SKU+pact / hard version;
+    a stated boolean contradicting the derived one, a missing
+    input the winning rule needs, or an unstated SKU when the
+    goods type misses (the model map might still win) raises
+    :class:`DiyConfigUnresolvedError` -- never a guessed version.
     """
+    if goods_type is not None and type(goods_type) is not int:
+        raise DiyConfigUnresolvedError(
+            f"goods type must be an int, got {goods_type!r}")
+    for alias, value, name in ((f_value, pact_type, "pact_type"),
+                               (e_value, pact_code, "pact_code")):
+        if alias is not None and value is not None and alias != value:
+            raise DiyConfigUnresolvedError(
+                f"conflicting {name} values {value!r} and {alias!r}")
+    if pact_type is None:
+        pact_type = f_value
+    if pact_code is None:
+        pact_code = e_value
     rule = None
     if goods_type is not None:
         rule = DIY_CONFIG_GOODS_RULES.get(goods_type)
-    if rule is None and model is not None:
+    if rule is None:
+        if model is None:
+            raise DiyConfigUnresolvedError(
+                "DiyConfig selection needs the SKU (S()) when the "
+                f"goods type {goods_type!r} has no goods rule; "
+                "the model map might still select the legacy "
+                "envelope, so no version is guessed")
         rule = DIY_CONFIG_MODEL_RULES.get(model)
     if rule is None:
         return 0
     return _diy_config_rule(
-        rule, model=model, f_value=f_value, e_value=e_value,
-        is_telink_ota=is_telink_ota, is_frk_ota_v1=is_frk_ota_v1,
-        is_bk_ota_v1=is_bk_ota_v1, is_new_rgb2tl=is_new_rgb2tl,
-        is_new_rgb2tl_ble_iot=is_new_rgb2tl_ble_iot)
+        rule, model=model, pact_type=pact_type, pact_code=pact_code,
+        hard_version=hard_version, is_telink=is_telink_ota,
+        is_frk=is_frk_ota_v1, is_bk=is_bk_ota_v1,
+        is_new_rgb2tl_value=is_new_rgb2tl,
+        is_new_rgb2tl_ble_iot_value=is_new_rgb2tl_ble_iot)
 
 
 def build_diy_protocol_upload_frames(version: int, diy_code: int,
@@ -1043,6 +1249,28 @@ def build_diy_protocol_upload_frames(version: int, diy_code: int,
     payload = diy_protocol_bytes(effect, sub_effect, speed,
                                  colours, mix_pairs)
     return multi_v1_frames(payload, 4)
+
+def build_diy_protocol_upload_frames_for_identity(
+        diy_code: int, effect: int, sub_effect: int, speed: int,
+        colours=(), mix_pairs=(), *, goods_type: int | None = None,
+        model: str | None = None, pact_type: int | None = None,
+        pact_code: int | None = None,
+        hard_version: str | None = None) -> tuple[bytes, ...]:
+    """Per-SKU selection gate: DiyConfig version, then envelope.
+
+    This is the eligible caller wiring for the selector: the
+    envelope is chosen only from stated identity (goods/SKU/
+    pact/hard version).  Unresolved selection raises
+    :class:`DiyConfigUnresolvedError` and no frames are emitted,
+    rather than uploading through a guessed envelope.  It does
+    not by itself claim any SKU's DIY caller/session support.
+    """
+    version = diy_config_version(
+        goods_type, model, pact_type=pact_type, pact_code=pact_code,
+        hard_version=hard_version)
+    return build_diy_protocol_upload_frames(
+        version, diy_code, effect, sub_effect, speed, colours,
+        mix_pairs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1352,9 +1580,10 @@ QUEUE_REGISTRY: tuple[QueueItem, ...] = (
               "no SKU coverage claimed",
               "per-SKU controller/command selection caller "
               "(DiyTemplate/DiyStudio/DiySendData producers, "
-              "DiyGraffiti/DiyGraffitiV3 payload serializers, "
-              "AbsGroupFactor goods-key values, OtaType/"
-              "NewRgb2TLUtil predicate bodies)"),
+              "DiyGraffiti/DiyGraffitiV3 payload serializers); "
+              "DiyConfig goods/model selection incl. the six "
+              "AbsGroupFactor keys and OtaType/NewRgb2TLUtil "
+              "predicates is ported and fail-closed (N3)"),
     # Group 8 -- unmatched / generic.
     QueueItem("49 unmatched omitted", "blocked",
               f"{len(OMITTED_UNMATCHED_49)} SKUs with no exact "

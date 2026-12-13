@@ -461,6 +461,54 @@ class _ActiveModeMixin(_CoordinatorBase):
             retained_body_revision=retained_body_revision,
         )
 
+    async def async_set_device_music_effect(
+        self,
+        slug: str,
+        colours: tuple[tuple[int, int, int], ...] | None = None,
+    ) -> None:
+        """Upload one evidenced device-resident music effect (Queue-A).
+
+        Exact per-SKU registry frames (MultipleController4Music
+        A3/65 companion with the class's makeDefParams defaults),
+        device ACK required (reply value[3] == 0 via the shared
+        upload-ACK machinery).  No selector/sensitivity frame and
+        no readback are evidenced, so state is only the last
+        ACKed effect; a rejected/timed-out upload leaves the
+        previous state untouched and is never replayed blindly
+        (effect_retry_after_upload policy of the sequence writer).
+        """
+        self._enforce_not_cloud_only("device-resident music effect")
+        from .device_music_protocol import (
+            build_device_music_frames,
+            device_music_effect,
+        )
+
+        if slug not in self.profile.device_music_effects:
+            raise ValueError(
+                f"{self.model} does not support device-music effect {slug!r}")
+        effect = device_music_effect(self.model, slug)
+        frames = build_device_music_frames(effect, colours)
+        profile = self.profile
+
+        def guard(index: int) -> None:
+            if self.profile != profile or slug not in self.profile.device_music_effects:
+                raise ValueError(
+                    "Device profile changed during music upload; retry")
+
+        await self.async_write_effect_sequence(
+            frames,
+            intent=ControlIntent.USER,
+            packet_write_guard=guard,
+            require_upload_ack=True,
+            upload_ack_index=len(frames) - 1,
+        )
+        self.device_music_effect = slug
+        self.music_mode = slug
+        self.color_mode = ParsedMode.MUSIC
+        self.effect = None
+        self.diy_code = None
+        self.async_set_updated_data(self.data or {})
+
     async def async_restore_pre_mode(self) -> None:
         async with self.async_mask_transaction():
             snap = self._pre_mode_snapshot

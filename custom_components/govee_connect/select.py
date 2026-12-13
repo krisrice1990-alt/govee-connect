@@ -99,6 +99,8 @@ async def async_setup_entry(
     entry.async_on_unload(coordinator.async_add_listener(add_qualified))
     if coordinator.profile.supports_h60b0_native_frames:
         async_add_entities([GoveeH60B0MusicEffectSelect(entry)])
+    if coordinator.profile.device_music_effects:
+        async_add_entities([GoveeDeviceMusicEffectSelect(entry)])
 
 
 class GoveeBLEControlSelect(GoveeBLEEntity, SelectEntity):
@@ -244,6 +246,53 @@ class GoveeH60B0MusicEffectSelect(GoveeBLEEntity, SelectEntity):
         _enforce_not_cloud_only(self, "H60B0 onboard music effect")
         try:
             await self.coordinator.async_set_h60b0_music_effect(option)
+        except (BleakError, ValueError, TimeoutError) as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="device_command_failed") from err
+
+
+class GoveeDeviceMusicEffectSelect(GoveeBLEEntity, SelectEntity):
+    """Device-resident music effect upload (Queue-A).
+
+    Options are the concrete APK ``AbsNewMusicEffect`` classes
+    naming this SKU; selecting one uploads the effect with its
+    ``makeDefParams`` defaults and requires the device ACK.
+    No selector/sensitivity/readback is evidenced: current
+    option is the last ACKed upload, unknown at start.
+    """
+
+    _attr_name = "Device music effect"
+    _attr_translation_key = "device_music_effect"
+
+    def __init__(self, entry: GoveeBLEConfigEntry) -> None:
+        super().__init__(entry.runtime_data)
+        self._attr_options = list(self.coordinator.profile.device_music_effects)
+        self._attr_unique_id = (
+            f"{self.coordinator.address.replace(':', '').lower()}"
+            "_device_music_effect"
+        )
+        self._attr_device_info = self.coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        return (
+            bool(self.coordinator.profile.device_music_effects)
+            and super().available
+        )
+
+    @property
+    def current_option(self) -> str | None:
+        return getattr(self.coordinator, "device_music_effect", None)
+
+    async def async_select_option(self, option: str) -> None:
+        if option not in self.options:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="invalid_control_request")
+        _enforce_not_cloud_only(self, "device-resident music effect")
+        try:
+            await self.coordinator.async_set_device_music_effect(option)
         except (BleakError, ValueError, TimeoutError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

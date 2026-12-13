@@ -270,6 +270,16 @@ async def async_get_config_entry_diagnostics(
             for group in coordinator.profile.segment_brightness_groups
         ],
         "boolean_controls": sorted(coordinator.profile.boolean_controls),
+        "device_music_effects": list(coordinator.profile.device_music_effects),
+        "device_music_effect": getattr(coordinator, "device_music_effect", None),
+        "r16d0_mode_raw": (
+            coordinator.r16d0_mode_raw.hex()
+            if getattr(coordinator, "r16d0_mode_raw", None) else None
+        ),
+        "r16d0_unknown_tlvs": [
+            [tag, value.hex()]
+            for tag, value in getattr(coordinator, "r16d0_unknown_tlvs", ())
+        ],
         "physical_ic_count": coordinator.profile.physical_ic_count,
         "physical_ic_count_source": coordinator.physical_ic_count_source,
         "configured_strings": coordinator.configured_strings,
