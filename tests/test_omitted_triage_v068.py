@@ -336,6 +336,11 @@ class WorkerDStaticEvidenceTests(unittest.TestCase):
                 self.assertIn(sku, rows, sku)
                 self.assertEqual(rows[sku]["meaning"], ASSET_ONLY_MEANING, sku)
 
+    @unittest.skipUnless(
+        (ROOT / "inputs" / "Govee-v0.6.8-Device-Coverage-Details.json").exists(),
+        "inputs/ coverage-details evidence is not shipped in the repo "
+        "(checked locally where inputs/ is present)",
+    )
     def test_coverage_details_records_no_lan_dependency_for_all_82(self):
         with open(ROOT / "inputs" / "Govee-v0.6.8-Device-Coverage-Details.json") as handle:
             details = json.load(handle)
@@ -344,6 +349,15 @@ class WorkerDStaticEvidenceTests(unittest.TestCase):
                 self.assertIn(sku, details, sku)
                 self.assertIsNone(details[sku].get("lan_dependency_features"), sku)
 
+    @unittest.skipUnless(
+        (
+            ROOT / "inputs" / "hippo-7a9b07a" / "custom_components"
+            / "ha_govee_led_ble" / "const.py"
+        ).exists()
+        and (ROOT / "inputs" / "hippo-7a9b07a" / "README.md").exists(),
+        "inputs/ teh-hippo snapshot evidence is not shipped in the repo "
+        "(checked locally where inputs/ is present)",
+    )
     def test_no_blocked_sku_appears_in_the_hippo_snapshot(self):
         hippo_const = (
             ROOT / "inputs" / "hippo-7a9b07a" / "custom_components"

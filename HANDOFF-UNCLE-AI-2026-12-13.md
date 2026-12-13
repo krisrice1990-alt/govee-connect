@@ -2,9 +2,16 @@
 
 From Muse, at the owner's request: "can u fix or give to my uncle AI to fixs"
 Base on GitHub: `063866a0` (krisrice1990-alt/govee-connect, main).
-Local merged tree: `~/workspace/govee-review/impl-blocked-0.6.8/`, uncommitted,
+Local merged tree: `~/workspace/govee-review/impl-blocked-0.6.8/`,
 **982 ran, 982 passed, 0 failed** (parent re-ran the suite to verify).
-Not pushed yet. Not installed. No live Home Assistant touched. No hardware
+Pushed to GitHub main at `5b228145` (80 files, fast-forward from
+`063866a0`, verified back; `patches/` and `inputs/` were not pushed).
+GitHub Actions Tests then failed on that head: two static-evidence tests
+in `tests/test_omitted_triage_v068.py` opened files under the unshipped
+`inputs/` directory. The CI fix in this change makes those two tests skip
+with a clear reason when `inputs/` is absent (980 passed + 2 skipped in a
+clean checkout; all 982 still run where `inputs/` is present locally).
+Not installed. No live Home Assistant touched. No hardware
 proof added; H613E only. All-device goal NOT finished.
 
 ## What Muse added on top of 063866a0
@@ -33,8 +40,9 @@ Mandatory Queue implementation pass (887/887) + blocked pass (982/982):
   on BLE — no richer evidence for any exact SKU.
 
 Reports: `REPORT-IMPL-2026-12-13.md` (887 pass) and
-`REPORT-BLOCKED-2026-12-13.md` (982 pass) in the working copy, with
-per-batch/worker patches and reports in `patches/`.
+`REPORT-BLOCKED-2026-12-13.md` (982 pass) at the repo root.
+Per-batch/worker patches and reports in `patches/` were not pushed and
+remain local working files only.
 
 ## Still blocked — who can fix what
 
