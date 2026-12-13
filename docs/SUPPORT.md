@@ -6,25 +6,18 @@ upstream catalogues, the Govee app, or protocol research. A row only
 becomes "hardware-proven" after it works on a real device in a real
 Home Assistant, with the model, transport and date recorded.
 
-## Brand images — known packaging gap
+## Brand images
 
-The four brand PNGs are intended release assets, at exactly these
+The four brand PNGs are included release assets, at exactly these
 paths and sizes:
 `custom_components/govee_connect/brand/icon.png` (256×256),
 `custom_components/govee_connect/brand/icon@2x.png` (512×512),
 `custom_components/govee_connect/brand/logo.png` (256×128), and
 `custom_components/govee_connect/brand/logo@2x.png` (512×256).
-They exist in local staging but are currently absent from the GitHub
-checkout because the snapshot push route is UTF-8-only and cannot
-push binary files. Until they are added by manual web upload (GitHub
-web UI upload into `custom_components/govee_connect/brand/`) or by a
-normal git commit/push from a clone that has them, a fresh GitHub
-checkout, a HACS download, and any ZIP built from that checkout will
-not contain them, so Home Assistant and HACS show default/no brand
-icon or logo. The integration loads without them; they are
-display-only. Verify a fresh checkout and the distributed ZIP before
-claiming the brand assets ship, and update this section, the README
-section, and `tests/test_packaging.py` together when they land.
+All four files are tracked in this revision and included in archives
+built from it. They are display-only. Packaging tests require the complete
+set and validate dimensions without a missing-assets skip. Earlier
+releases remain unbranded until updated.
 
 ## Transport rule
 

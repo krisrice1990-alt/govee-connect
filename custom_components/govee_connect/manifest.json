@@ -30,34 +30,34 @@
       "local_name": "B5178*"
     },
     {
-      "local_name": "*H6005*"
+      "local_name": "H6005*"
     },
     {
-      "local_name": "*H6008*"
+      "local_name": "H6008*"
     },
     {
-      "local_name": "*H6052*"
+      "local_name": "H6052*"
     },
     {
-      "local_name": "*H6053*"
+      "local_name": "H6053*"
     },
     {
-      "local_name": "*H6058*"
+      "local_name": "H6058*"
     },
     {
-      "local_name": "*H613A*"
+      "local_name": "H613A*"
     },
     {
-      "local_name": "*H613B*"
+      "local_name": "H613B*"
     },
     {
-      "local_name": "*H613D*"
+      "local_name": "H613D*"
     },
     {
-      "local_name": "*H6172*"
+      "local_name": "H6172*"
     },
     {
-      "local_name": "*H618F*"
+      "local_name": "H618F*"
     },
     {
       "local_name": "ihoment_H613E*"
@@ -228,7 +228,7 @@
       "local_name": "H617E_*"
     },
     {
-      "local_name": "*H618C*"
+      "local_name": "H618C*"
     },
     {
       "local_name": "ihoment_H617F*"
@@ -621,22 +621,22 @@
       "local_name": "GV508*"
     },
     {
-      "local_name": "*H508*"
+      "local_name": "H508*"
     },
     {
-      "local_name": "*H5107*"
+      "local_name": "H5107*"
     },
     {
-      "local_name": "*H5109*"
+      "local_name": "H5109*"
     },
     {
-      "local_name": "*H5310*"
+      "local_name": "H5310*"
     },
     {
-      "local_name": "*H5127*"
+      "local_name": "H5127*"
     },
     {
-      "local_name": "*H516*"
+      "local_name": "H516*"
     }
   ],
   "codeowners": [

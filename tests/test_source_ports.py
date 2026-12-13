@@ -215,7 +215,7 @@ class H5160ProductionPathTests(unittest.TestCase):
         const = (PKG / "const.py").read_text()
         self.assertIn('"H5160", "H5161"', const)  # PLUG_MODELS row
         manifest = (PKG / "manifest.json").read_text()
-        self.assertIn("*H516*", manifest)
+        self.assertIn("H516*", manifest)
         # Coordinator + switch platform route plugs generically
         coord = (PKG / "appliance_coordinator.py").read_text()
         self.assertIn("PLUG_MODELS", coord)

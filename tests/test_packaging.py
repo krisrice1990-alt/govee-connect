@@ -188,38 +188,31 @@ class ServiceStringsTests(unittest.TestCase):
 
 
 class ReleaseConsistencyTests(unittest.TestCase):
+    def test_bluetooth_local_names_have_indexable_prefixes(self):
+        # HA indexes name matchers by their first three characters.
+        # Leading wildcards crash Bluetooth setup before this integration
+        # can load, even when the model-name fnmatch tests pass.
+        for matcher in _manifest()["bluetooth"]:
+            pattern = matcher.get("local_name")
+            if pattern is not None:
+                self.assertGreaterEqual(len(pattern), 3, pattern)
+                self.assertFalse(any(c in pattern[:3] for c in "*?["), pattern)
+
     def test_manifest_version_matches_readme(self):
         version = _manifest()["version"]
         self.assertRegex(version, r"^\d+\.\d+\.\d+$")
         self.assertIn(f"Version {version} beta", (ROOT / "README.md").read_text())
 
-    # Brand-asset policy (U3): the four PNGs below are intended release
-    # assets at exactly these paths/sizes. They exist in local staging
-    # but are absent from the GitHub checkout because the snapshot push
-    # route is UTF-8-only and cannot push binary files. README.md and
-    # docs/SUPPORT.md state that gap plainly (asserted by
-    # test_brand_asset_policy_documented, which always runs), so the
-    # skip below can never silently hide it: if the docs stop stating
-    # the gap, that test fails instead. When the PNGs are added to
-    # GitHub (manual web upload or a normal git push), update the docs
-    # and this contract in the same change and verify a fresh checkout
-    # and the distributed ZIP/HACS download contain all four files.
+    # These four files are tracked release assets. Missing files are
+    # packaging failures, including when the entire set is absent.
     BRAND_IMAGES = {
         "icon.png": (256, 256),
         "icon@2x.png": (512, 512),
         "logo.png": (256, 128),
         "logo@2x.png": (512, 256),
     }
-    # Phrases the docs must carry while the gap exists. Keep these in
-    # sync with the "Brand images" sections of README.md/SUPPORT.md.
-    BRAND_POLICY_PHRASES = (
-        "intended release assets",
-        "absent from the GitHub checkout",
-        "UTF-8-only",
-        "loads without them",
-        "manual web upload",
-        "will not contain them",
-    )
+    # The documentation must describe the same required asset set.
+    BRAND_POLICY_PHRASES = ("included release assets",)
 
     def _assert_brand_policy_documented(self):
         for rel in ("README.md", "docs/SUPPORT.md"):
@@ -236,14 +229,11 @@ class ReleaseConsistencyTests(unittest.TestCase):
                 self.assertIn(
                     phrase,
                     text,
-                    f"{rel} must state the brand-asset gap ({phrase!r})",
+                    f"{rel} must describe packaged assets ({phrase!r})",
                 )
 
     def test_brand_asset_policy_documented(self):
-        # Always runs, present or absent: the documented packaging
-        # contract must match reality, so removing the gap wording
-        # (or the assets) without updating the other side fails here
-        # rather than letting a skip claim green.
+        # The documented packaging contract must match the actual files.
         self._assert_brand_policy_documented()
 
     def test_brand_images_present(self):
@@ -251,25 +241,11 @@ class ReleaseConsistencyTests(unittest.TestCase):
             name for name in self.BRAND_IMAGES if (PKG / "brand" / name).is_file()
         ]
         missing = [name for name in self.BRAND_IMAGES if name not in present]
-        if missing and present:
-            # A partial set is broken packaging, not the known gap:
-            # fail, never skip.
-            self.fail(
-                "partial brand image set in checkout: present "
-                f"{present}, missing {missing}; ship all four or none "
-                "with the documented gap"
-            )
         if missing:
-            # All four absent = the documented known gap. Prove the
-            # docs state it before skipping, so this skip is truthful
-            # and cannot hide an undocumented regression.
-            self._assert_brand_policy_documented()
-            self.skipTest(
-                "brand PNGs absent from the GitHub checkout (known "
-                "packaging gap, documented in README.md and "
-                "docs/SUPPORT.md: intended release assets that the "
-                "UTF-8-only snapshot push cannot push; integration "
-                "loads without them): " + ", ".join(missing)
+            # Missing assets must fail, never skip.
+            self.fail(
+                "required brand image set missing: "
+                f"present {present}, missing {missing}"
             )
         for name, (width, height) in self.BRAND_IMAGES.items():
             path = PKG / "brand" / name
