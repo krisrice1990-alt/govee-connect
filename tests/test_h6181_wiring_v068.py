@@ -287,8 +287,8 @@ class ProfileTests(unittest.TestCase):
             with self.subTest(model=model):
                 self.assertNotIn(model, combined)
                 self.assertNotIn(model, const._HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS)
-        self.assertEqual(len(combined), 378)
-        self.assertEqual(len(const._HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS), 319)
+        self.assertEqual(len(combined), 374)
+        self.assertEqual(len(const._HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS), 316)
 
     def test_repo_h6181_sku_untouched(self) -> None:
         profile = const.MODEL_PROFILES["H6181"]
@@ -315,26 +315,22 @@ class ProfileTests(unittest.TestCase):
             },
         )
 
-    def test_blocked_four_still_catalogue_derived(self) -> None:
+    def test_grammar_port_four_now_experimental(self) -> None:
+        # Batch-1 grammar port (2026-12-13) wired these four
+        # experimental speculative; see test_grammar_port_batch1.py.
         for model in ("H1771", "H1AB2", "H705A", "H607C"):
             with self.subTest(model=model):
                 profile = const.MODEL_PROFILES[model]
-                self.assertEqual(
-                    profile.support_quality, SupportQuality.CATALOGUE_DERIVED
-                )
-                self.assertEqual(profile.command_grammar, "H617A")
-                self.assertEqual(
-                    profile.command_operations,
-                    frozenset({"power", "brightness", "static"}),
-                )
-                self.assertIn(model, const._LEGACY_GENERIC_RGB_MODELS)
+                self.assertEqual(profile.support_quality, SupportQuality.EXPERIMENTAL)
+                self.assertEqual(profile.command_grammar, model)
+                self.assertNotIn(model, const._LEGACY_GENERIC_RGB_MODELS)
 
     def test_family_verdicts_no_longer_list_the_four(self) -> None:
         remaining = light_family.KNOWN_RICHER_EVIDENCE_NOT_PORTED
         for model in ("H6138", "H6139", "H6159", "H6182"):
             self.assertNotIn(model, remaining)
         for model in ("H1771", "H1AB2", "H705A", "H607C"):
-            self.assertIn(model, remaining)
+            self.assertNotIn(model, remaining)
 
 
 class AdapterBuildTests(unittest.TestCase):

@@ -11,7 +11,15 @@ import voluptuous as vol
 from .const import CONF_LAN_DEVICE_ID, CONF_LAN_IP, CONF_LAN_SKU
 from .lan_coordinator import GoveeLANCoordinator
 
-_SKU_PATTERN = re.compile(r"^H[0-9A-F]{4}$")
+# Every scoped SKU is 5 characters: a letter prefix plus four
+# alphanumerics (665/665 in the remaining-queue census).  The old
+# ^H[0-9A-F]{4}$ shape wrongly refused manual LAN entry for SKUs
+# this tree already rows elsewhere -- H618G/H619Z (letters past F)
+# and the recorded develop-table LAN rows R1630/R6871/R707A
+# (const.BATCH4_LAN_ROUTED_SKUS) -- even though the probe below
+# still requires the device at the address to report the typed
+# SKU before any entry is created.
+_SKU_PATTERN = re.compile(r"^[A-Z][0-9A-Z]{4}$")
 
 
 def _valid_manual_ip(value: str) -> bool:

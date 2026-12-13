@@ -297,6 +297,23 @@ def parse_static_write(
             kelvin=kelvin or None,
             kelvin_companion_rgb=companion if kelvin else None,
         )
+    if profile.command_grammar in {"H1771", "H1AB2", "H705A", "H607C"}:
+        from .speculative_grammar_protocol import parse_command as _parse_speculative
+
+        command = _parse_speculative(profile.command_grammar, packet)
+        if command is None or command.mode != "static":
+            return None
+        if command.static_sub == 2:
+            return ParsedStaticWrite(
+                operation=2, segment_mask=command.segment_mask,
+                whole_device_mask=profile.whole_device_mask,
+                brightness_pct=command.segment_percent)
+        kelvin = command.kelvin or None
+        return ParsedStaticWrite(
+            operation=1, segment_mask=command.segment_mask,
+            whole_device_mask=profile.whole_device_mask,
+            rgb=None if kelvin else command.rgb, kelvin=kelvin,
+            kelvin_companion_rgb=command.companion_rgb if kelvin else None)
     generated = parse_command(packet, model, profile=profile)
     if generated is None or not hasattr(generated.opcode, "name"):
         return None

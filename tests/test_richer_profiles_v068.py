@@ -7,7 +7,9 @@ H70C2), 2 existing-profile upgrades (H617E, H617F), 10 partial ports
 and 8 blocked on missing grammars (H6138, H6139, H6159, H6182, H1771,
 H1AB2, H705A, H607C). Worker-a (2026-12-13) has since wired the
 H6181-family four (H6138/H6139/H6159/H6182) via the pure-Python
-h6181_protocol module; 4 remain blocked (H1771, H1AB2, H705A, H607C).
+h6181_protocol module; batch-1 grammar port (2026-12-13) has since
+wired the last 4 (H1771, H1AB2, H705A, H607C) experimental speculative
+via speculative_grammar_protocol (test_grammar_port_batch1.py).
 
 Evidence rule: only features hippo evidences for the exact SKU are
 ported. Nothing here is hardware-proven. Exact-frame fixtures below
@@ -126,17 +128,15 @@ class ProfileResolutionTests(unittest.TestCase):
         # command_grammar ("H617A"), the same effective path as H612A.
         self.assertIsNone(profile.music_grammar)
 
-    def test_blocked_profiles_stay_catalogue_derived(self):
+    def test_grammar_port_profiles_are_experimental(self):
         for sku in BLOCKED:
             with self.subTest(sku=sku):
                 profile = P(sku)
-                self.assertEqual(profile.support_quality, SupportQuality.CATALOGUE_DERIVED)
-                self.assertEqual(
-                    profile.command_operations, frozenset({"power", "brightness", "static"})
-                )
-                self.assertIsNone(profile.status_grammar)
-                self.assertIsNone(profile.scene_catalogue_sku)
-                self.assertEqual(profile.segment_count, 0)
+                self.assertEqual(profile.support_quality, SupportQuality.EXPERIMENTAL)
+                self.assertEqual(profile.command_grammar, sku)
+                self.assertEqual(profile.status_grammar, sku)
+                self.assertEqual(profile.scene_catalogue_sku, sku)
+                self.assertIn("speculative", profile.support_qualification)
 
     def test_h6181_is_not_mapped_to_hippo_h6181(self):
         # Hippo H6181 (mode 0x02 colour_effect, 0x13 music, raw-register
@@ -151,7 +151,7 @@ class ProfileResolutionTests(unittest.TestCase):
     def test_known_richer_evidence_tracks_blocked_only(self):
         known = light_family.KNOWN_RICHER_EVIDENCE_NOT_PORTED
         for sku in BLOCKED:
-            self.assertIn(sku, known, sku)
+            self.assertNotIn(sku, known, sku)
         for sku in PROFILE_EXPECTATIONS:
             self.assertNotIn(sku, known, sku)
 

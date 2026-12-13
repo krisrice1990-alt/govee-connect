@@ -178,7 +178,13 @@ FAN_OSCILLATION_WIRING_REFUSAL = (
     "transport from plaintext to encrypted, which changes "
     "power/speed too and was not independently LAN-replayed. "
     "Needs a hardware encrypted-session test on H7101/H7111 "
-    "before the transport switch; APK 33 1F 01 stays meanwhile."
+    "before the transport switch (capture: e7 handshake, wrapped "
+    "33 16 on/off, wrapped power/speed + AA 1F readback on the "
+    "same session, model + firmware); APK 33 1F 01 stays "
+    "meanwhile. Re-checked 2026-12-13 against the uncle 5b22814 "
+    "handoff (fans: resolve 33 16 capture vs 33 1F 01 in the "
+    "correct model/transport context): no new capture or caller "
+    "evidence there, so the refusal stands."
 )
 
 #: Fans with captured encrypted-session + MAC+1 evidence.

@@ -1335,10 +1335,18 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
         "occupancy/motion advertisement parsed and wired; status-"
         "frame fields parsed from earlier APK evidence "
         "(H5127ParseUtils.parseIotStatus4Detail, IoT dispatch); "
-        "none of those class/field names occur in 7.6.21 text",
+        "none of those class/field names occur in 7.6.21 text; "
+        "pure direct-BLE setter builders exist from targeted smali "
+        "(apk_trace_protocol: radar sensitivity AA/33 1A [4], "
+        "only-identify-human 1F, config params 05 [1]+3x int16be) "
+        "and are production-unimported",
         "any evidenced local transport caller: GATT service/"
-        "characteristic, request frame or notification registration "
-        "that elicits the status frames from the sensor itself",
+        "characteristic, session, or notification registration that "
+        "elicits the status frames or accepts the setter frames "
+        "from the sensor itself; the setters' reply parsers, value "
+        "ranges/units, config-param meanings and firmware gates "
+        "(beyond the radar BLE SW >= 1.00.10 status gate) are also "
+        "untraced, so no setter is wired",
         "BLE capture of the app opening H5127 settings/detail over "
         "Bluetooth (not Wi-Fi/IoT): GATT UUIDs, writes, notification "
         "frames, firmware version (radar gate is BLE SW >= 1.00.10)",

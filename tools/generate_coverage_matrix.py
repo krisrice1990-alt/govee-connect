@@ -211,6 +211,9 @@ TEH_HIPPO_RICHER_NOT_PORTED = [
 # APK-proven or hardware-verified.  Mirrors
 # const.SPECULATIVE_H6181_FAMILY_SKUS.
 SPECULATIVE_H6181_FAMILY = ["H6138", "H6139", "H6159", "H6182"]
+# Batch-1 grammar port: explicit EXPERIMENTAL profiles on teh-hippo
+# speculative .ksy grammars (const.SPECULATIVE_GRAMMAR_PORT_SKUS).
+SPECULATIVE_GRAMMAR_PORT = ["H1771", "H1AB2", "H705A", "H607C"]
 
 LIGHT_EVIDENCE = ("APK serializers 7.5.30 + 7.7.10 catalogue resources; "
                   "7.6.21 anchors cited (sensor rows direct-checked) — docs/EVIDENCE-LEDGER.md")
@@ -432,6 +435,14 @@ def build(staging: pathlib.Path):
                           "not exact-SKU APK proof and not hardware-verified; "
                           "A3 companion uploads unwired, raw brightness range "
                           "unqualified, selector-only scenes/music"},
+        "speculative_grammar_port": {"value": len(SPECULATIVE_GRAMMAR_PORT),
+            "models": SPECULATIVE_GRAMMAR_PORT,
+            "derivation": "explicit EXPERIMENTAL profiles on teh-hippo speculative "
+                          ".ksy grammars (const.SPECULATIVE_GRAMMAR_PORT_SKUS); "
+                          "counted inside evidenced-wired/explicit as wiring only, "
+                          "not exact-SKU APK proof and not hardware-verified; "
+                          "effect/music companion uploads, native settings and "
+                          "installation writes unwired; selector-only scenes"},
         "teh_hippo_richer_not_ported": {"value": len(TEH_HIPPO_RICHER_NOT_PORTED),
             "models": TEH_HIPPO_RICHER_NOT_PORTED,
             "derivation": "cannot-do handoff item 1; richer features not claimed, current "
@@ -462,7 +473,12 @@ def build(staging: pathlib.Path):
             blocker = "source-derived sibling profile, no exact-SKU serializer trace; hardware-unproven"
         elif q == "experimental":
             blocker = "experimental profile; hardware-unproven"
-        if sku in SPECULATIVE_H6181_FAMILY:
+        if sku in SPECULATIVE_GRAMMAR_PORT:
+            blocker = ("experimental speculative teh-hippo .ksy grammar port "
+                       "(not exact-SKU APK proof); hardware-unproven; effect/music "
+                       "companion uploads, native settings and installation "
+                       "writes unwired; selector-only scenes")
+        elif sku in SPECULATIVE_H6181_FAMILY:
             blocker = ("experimental speculative H6181-family grammar (.ksy, "
                        "not exact-SKU APK proof); hardware-unproven; A3 "
                        "companion uploads unwired; raw brightness range "
@@ -473,9 +489,10 @@ def build(staging: pathlib.Path):
         elif sku in TEH_HIPPO_RICHER_NOT_PORTED:
             blocker += "; richer teh-hippo profile not ported"
         evidence = (
-            "teh-hippo speculative H6181-family .ksy grammar; "
+            "teh-hippo speculative .ksy grammar port; "
             "not exact-SKU APK serializer proof"
-            if sku in SPECULATIVE_H6181_FAMILY else LIGHT_EVIDENCE
+            if sku in SPECULATIVE_H6181_FAMILY or sku in SPECULATIVE_GRAMMAR_PORT
+            else LIGHT_EVIDENCE
         )
         rows.append((sku, f"{light_capabilities(kw)} [{q}]",
                      evidence + (f"; grammar {kw['command_grammar']}" if kw.get("command_grammar") else ""),
@@ -647,7 +664,7 @@ def build(staging: pathlib.Path):
          "tests/test_light_family_protocol.py", "per-family serializer evidence + fixtures"),
         ("teh-hippo richer profiles", "full parity (scene/music/effect/status)",
          "upstream teh-hippo profiles need grammars/catalogues/fields this tree lacks; "
-         "H1771/H1AB2/H705A/H607C remain catalogue-basic, H6181-family A3 uploads unwired",
+         "H1771/H1AB2/H705A/H607C wired experimental speculative (batch 1); A3 effect/music companion uploads unwired",
          "none local (feature)", "current basic/explicit/experimental rows kept",
          "tests/test_light_family_protocol.py", "upstream-core parity batch + per-model hardware reports"),
         ("LAN lights (registry)", "whole-light + ptReal segments/scenes where listed",

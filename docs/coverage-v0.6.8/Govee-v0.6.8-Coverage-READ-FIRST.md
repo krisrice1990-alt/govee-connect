@@ -1,14 +1,20 @@
 # Device coverage handoff — read first (v0.6.8)
 
 Prepared December 13, 2026, against v0.6.8 commit `3c62cae0e399af7f45f53b7935a1003e6dbaa097`
-(manifest 0.6.8). This regenerates/reconciles the v0.6.6 coverage set against v0.6.8;
-it supplements the full independent review, not a new integration release.
+(manifest 0.6.8); regenerated December 13, 2026 (batch 3) against the
+54b5ca11 tree plus batch-3 changes. The builder now runs against the tree
+it lives in (no hardcoded checkout paths; `--check` reports drift).
+Scope is 665 rows: the 664-SKU APK census plus H713D (supplemental APK
+Support class). Product names and installed-dependency LAN bits/segment
+counts are carried forward and labelled per row; registries, profiles,
+buckets and recorded develop-table LAN rows are extracted fresh.
+It supplements the full independent review, not a new integration release.
 
 ## Files
 
-- **Govee-v0.6.8-Device-Coverage.csv** — filterable device-by-device work list, 664 rows, one per unique supplied APK asset SKU.
+- **Govee-v0.6.8-Device-Coverage.csv** — filterable device-by-device work list, 665 rows (664 census SKUs + H713D).
 - **Govee-v0.6.8-Device-by-Device-Coverage.md** — readable version with a separate section for every SKU.
-- **Govee-v0.6.8-Device-Coverage-Details.json** — exact declared profiles, conservative unknown-identity profiles, appliance families/features/gates, raw acquisition boundaries and LAN flags behind each row.
+- **Govee-v0.6.8-Device-Coverage-Details.json** — not in this tree (5.4 MB, rejected on upload); the batch-3 builder does not regenerate it. LAN bits survive in the tracked hermetic fixture `tests/fixtures/coverage_details_v068_lan_dependency.json`.
 - **build-device-coverage-v0.6.8.py** — the adapted generator used for this set (registry extraction, carried-data verification, stale-cell corrections).
 - **REPORT-2026-12-13.md** — method, verification counts, and what is still stale or blocked.
 - **Govee-v0.6.6-Coverage-READ-FIRST.md** (v0.6.6 set, in the For Uncle folder) — superseded by this file for R1/R2/R3 and LAN-defect status; its steps 2–6 remain the work list.

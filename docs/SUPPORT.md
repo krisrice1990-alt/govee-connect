@@ -76,7 +76,7 @@ account password — only an optional Developer API key.
 | Kettles, ice makers, diffusers | Bluetooth power/temperature on some listed models | Capability-based where reported; ice-maker capability dump still needed | Listed, not proven here |
 | Thermometers/hygrometers (Wi-Fi/gateway), pool thermometer | Bluetooth models listed | Where reported by the API | Listed, not proven here |
 | Water-leak detectors and hubs | H5058/H5059/H5830 are live **via a manual H5042/H5043/H5044 gateway entry** (leak entities from gateway reads + unsolicited EE reports; hardware-unproven). H5054 is 433 MHz RF-only (rtl_433 decodes it; needs SDR hardware this integration does not drive). Gateways H5040/H5041/R5044/H5151 have no entry/discovery/coordinator here (no traced sub-device info-read controller); H5042/H5043/H5044 have a manual gateway entry (address + model; advertised name unproven, so no advertisement discovery). Discovery refuses the blocked models explicitly rather than claiming them under a catalogue profile | Leak alerts are **not** in the Developer API — not promised; the `bodyAppearedEvent` capability listed for leak SKUs is a dead stub and creates no entity here | Unproven; do not rely on it |
-| Meat probes H5192/H5194/H5196/H5199/H5610, contact/motion H5023/H5024/H5026/B5023, thermo mini H5210 | **Unsupported locally** — no BLE advertisement layout in APK/community evidence (H5023/H5024 are `needBle=false` H5040-gateway leaves; B5023 is 433 MHz rtl_433; H5192/H5194 decoding elsewhere is account-MQTT, which this integration does not use) | Wi-Fi meat models only if the Developer API reports known capabilities (no dump in evidence) | Unproven |
+| Meat probes H5192/H5194/H5196/H5199/H5610, contact/motion H5023/H5024/H5026/B5023, thermo mini H5210 | **Unsupported locally** — H5192/H5194 are AWS IoT ptReal pull only (no such transport here; account-MQTT decoding elsewhere is not direct BLE); H5196/H5199 have no per-SKU register map; H5610's BLE advertisement route is identified (homebridge-govee #1425, beta 11.41.1-beta.17) but its byte layout is not retrieved, so no parser is wired; H5210 has no parser anywhere; H5023/H5024 are `needBle=false` H5040-gateway leaves; B5023 is 433 MHz rtl_433. Exact missing caller/serializer/session/capture per model: `blocked_routes.py` (batch-2 reassessment, 2026-12-13) | Wi-Fi meat models only if the Developer API reports known capabilities (no dump in evidence) | Unproven |
 | Sprinkler/water timer (e.g. H5901) | Pure grammar traced (status/reads/valve frame); no live local path, valve not operated pending fail-safe proof | Capability unknown; needs a real account dump | Unproven |
 | Cameras | No proven Govee security/IP camera found (TV colour cameras are not cameras) | None found | Unsupported until a model/path exists |
 | Matter models | Setup offers a Matter route pointing to Home Assistant's Matter integration (no duplicate entry); if the same plug is already in HA via Matter, basic entities are suppressed and only extras are added; Govee extras via Bluetooth/LAN where available. LAN basic-entity suppression and reliable same-device Matter detection are not implemented and are labelled as such in code | Extras where reported | Listed; Matter support varies by hardware revision, not just model |
@@ -135,14 +135,15 @@ cloud is optional/second, labelled per device above.
 ## Support labels (0.6.8)
 
 Coverage counts: 577 known model tokens (576 SKUs; B5178 is an
-advertisement alias of H5178); 179 evidenced-wired live models;
-378 catalogue-derived basic light profiles; 19 evidenced models
+advertisement alias of H5178); 183 evidenced-wired live models;
+374 catalogue-derived basic light profiles; 19 evidenced models
 with no live local path; 1 hardware-verified model (H613E).
 "Evidenced-wired" is a wiring count, not a works count: it includes
-experimental profiles (24 of the 62 explicit light profiles),
-among them the 4 speculative H6181-family rows below.
+experimental profiles (28 of the 66 explicit light profiles),
+among them the 4 speculative H6181-family rows and the 4
+speculative grammar-port rows below.
 
-- 378 generic BLE light profiles (440 total) are **catalogue-derived
+- 374 generic BLE light profiles (440 total) are **catalogue-derived
   basic** profiles, not "supported": power/brightness/static colour
   only, no per-model protocol proof.
 - H5161, H618C and H617F are source-derived (sibling evidence), not
@@ -215,8 +216,14 @@ among them the 4 speculative H6181-family rows below.
   frame/serializer evidence in tree — unsupported locally.
   B5023 is absent from that census: outside required scope
   (discovery guard retained, not counted in matrix totals).
-- teh-hippo richer-profile parity is not complete: upstream
-  profiles need grammars/fields/catalogues this tree lacks (e.g.
-  H1771/H1AB2/H705A/H607C remain catalogue-basic; the H6181-family
-  A3 effect/music companion uploads are not wired). Partial or
-  experimental rows are not full parity.
+- H1771, H1AB2, H705A and H607C are **experimental** profiles on
+  teh-hippo's speculative .ksy grammars (batch-1 grammar port): not
+  exact-SKU APK proof and not hardware-verified. Ordinary
+  power/brightness/masked static/scene-selector/DIY-selector/status
+  only; only scene_type-0 selector scenes are exposed, and
+  effect/music companion uploads, native zone/setting writes,
+  H705A configured-strings/refresh-IC and H607C DreamView are not
+  wired. H607C is not mapped to H617A.
+- teh-hippo richer-profile parity is not complete: A3 effect/music
+  companion uploads remain unwired for the speculative families.
+  Partial or experimental rows are not full parity.

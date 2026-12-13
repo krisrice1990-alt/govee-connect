@@ -20,6 +20,7 @@ from .generated_protocol_adapter import (
 )
 from .h6181_protocol import H6181ColourMode, H6181Status
 from .music_protocol import music_slug_for
+from .speculative_grammar_protocol import SpeculativeStatus
 from .protocol_core import ProtocolParseResult
 from .protocol_h6179 import ParsedH6179Status, parse_h6179_status_result
 from .scenes import scene_key_for_code
@@ -220,6 +221,33 @@ def parse_color_mode(generated: Any, model: str, *, profile: ModelProfile | None
                 if mode == int(H6181ColourMode.music)
                 else None,
             )
+        return ParsedColorModeResponse()
+    if isinstance(generated, SpeculativeStatus):
+        if generated.domain != "colour_mode":
+            return ParsedColorModeResponse()
+        if generated.mode_name == "scene":
+            scene_code = int(generated.scene_code or 0)
+            return ParsedColorModeResponse(
+                mode=ParsedMode.SCENE,
+                effect=scene_key_for_code(model, scene_code, profile=profile),
+                scene_code=scene_code)
+        if generated.mode_name == "diy":
+            return ParsedColorModeResponse(
+                mode=ParsedMode.DIY, diy_code=int(generated.diy_code or 0))
+        if generated.mode_name == "music":
+            # Music writes are refused (companion upload unwired); a
+            # device-side music mode is reported without inventing a
+            # slug this profile does not offer.
+            return ParsedColorModeResponse(
+                mode=ParsedMode.MUSIC,
+                music_sensitivity=generated.music_sensitivity)
+        if generated.mode_name == "static":
+            # Static replies carry flag + Kelvin only; rendered RGB
+            # arrives via A5 segment pages, never from the flag byte.
+            return ParsedColorModeResponse(
+                mode=ParsedMode.COLOUR,
+                color_temp_kelvin=generated.kelvin or None,
+                raw_mode=generated.colour_mode)
         return ParsedColorModeResponse()
     if profile.status_grammar == "H6179":
         if not isinstance(generated, ParsedH6179Status) or generated.domain != "mode":

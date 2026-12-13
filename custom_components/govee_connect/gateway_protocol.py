@@ -110,6 +110,7 @@ __all__ = [
     "GatewayInfoResult",
     "dispatch_gateway_info_reply",
     "gateway_leak_family_for",
+    "GATEWAY_LEAK_FAMILY_TYPES",
     "is_gateway_model",
     "gateway_subdevice_info_request",
     "gateway_subdevice_num_request",
@@ -131,6 +132,17 @@ GATEWAY_MODEL_FAMILIES: dict[str, str | None] = {
     "H5042": None,
     "H5043": "h5043",
     "H5044": "h5044",
+}
+
+# Sub-device types each traced leak-report parser actually covers:
+# h5043 = H5058 types 12/13 (H5043LeakageParse), h5044 = H5059
+# type 2 / H5830 type 4 (H5044LeakageParse).  A leak leaf of any
+# other type bound to that gateway has no traced reply layout for
+# that gateway and must stay uninterpreted -- feeding it to the
+# other family's parser would publish fields at the wrong offsets.
+GATEWAY_LEAK_FAMILY_TYPES: dict[str, frozenset[int]] = {
+    "h5043": frozenset({12, 13}),
+    "h5044": frozenset({2, 4}),
 }
 
 # Gateway models that stay blocked, with the exact missing evidence
@@ -461,6 +473,12 @@ class GatewayPairInfoCollector:
                 "pair-info reply is incomplete; no sub-device list"
             )
         records = parse_gateway_pair_info_records(bytes(self._chunks))
+        snos = [record.sno for record in records]
+        if len(set(snos)) != len(snos):
+            raise GatewayEnumerationError(
+                "pair-info enumeration lists a duplicate sno; "
+                "no sub-device list was claimed"
+            )
         if len(records) * 20 + 1 != self._expected:
             raise GatewayEnumerationError(
                 "pair-info records do not fill the reassembled body"
@@ -508,6 +526,19 @@ def dispatch_gateway_info_reply(
     model = gateway_model.strip().upper()
     sku = _INFO_READ_TYPES.get(device_type) or SUB_DEVICE_TYPE_SKUS.get(device_type)
     sno = valid[0]
+    # Every traced gateway AA 04 reply puts sno at valid[0] and the
+    # sub-device type at valid[1].  A reply whose type byte does not
+    # match the enumerated leaf is not that leaf's reading (stale /
+    # reordered / reassigned leaf): refuse it as a failed read so
+    # the coordinator invalidates instead of publishing another
+    # type's fields under this sno (e.g. an H5310 pool frame for an
+    # enumerated H5109, or type-13 contacts for a type-12 H5058
+    # whose moisture must stay unknown).
+    if valid[1] != device_type:
+        raise GatewayReadError(
+            f"info-read reply type {valid[1]} does not match the "
+            f"enumerated sub-device type {device_type} for sno {sno}"
+        )
     if device_type == 241:
         status = parse_h5107_status_frame(valid)
         if status is None:
@@ -516,23 +547,34 @@ def dispatch_gateway_info_reply(
                                  h5107_status=status)
     if device_type in (1, 8):
         pool = parse_pool_subdevice_frame(valid)
-        if pool is None:
+        if pool is None or pool.model != sku or pool.sno != sno:
             raise GatewayReadError("pool frame did not parse")
         return GatewayInfoResult(sno, device_type, sku, "pool", pool=pool)
     family = gateway_leak_family_for(model)
-    if device_type in (12, 13, 2, 4) and family is not None:
+    if (
+        device_type in (12, 13, 2, 4)
+        and family is not None
+        and device_type in GATEWAY_LEAK_FAMILY_TYPES[family]
+    ):
         try:
             leak = parse_gateway_leak_frame(frame, gateway_family=family)
         except ValueError as err:
             raise GatewayReadError(f"leak frame did not parse: {err}") from err
-        if leak is None:
+        if (
+            leak is None
+            or leak.sno != sno
+            or leak.device_type != device_type
+        ):
             raise GatewayReadError("leak frame was not a reading")
         return GatewayInfoResult(sno, device_type, sku, "leak", leak=leak)
     if device_type in (12, 13, 2, 4):
         return GatewayInfoResult(
             sno, device_type, sku, "uninterpreted", raw_valid_bytes=valid,
             uninterpreted_reason=(
-                f"no traced leak-report family for gateway {model}; "
+                f"no traced leak-report family/layout for sub-device type "
+                f"{device_type} on gateway {model} "
+                f"(family {family or 'none'} covers types "
+                f"{sorted(GATEWAY_LEAK_FAMILY_TYPES.get(family, ()))}); "
                 "reply kept uninterpreted"
             ),
         )

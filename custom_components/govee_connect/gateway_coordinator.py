@@ -75,6 +75,7 @@ from .gateway_protocol import (
     GatewayPairInfoCollector,
     GatewayReadError,
     GatewaySessionError,
+    GATEWAY_LEAK_FAMILY_TYPES,
     dispatch_gateway_info_reply,
     gateway_family_tracker,
     gateway_leak_family_for,
@@ -88,6 +89,7 @@ from .sensor_family_protocol import (
     FamilySensorTracker,
     build_gateway_warning_request,
     extract_gateway_reply_valid_bytes,
+    parse_warning_range,
 )
 from .transport import READ_UUID, WRITE_UUID
 
@@ -418,7 +420,12 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         record = next(
             (r for r in self._sub_devices if r.sno == reading.sno), None
         )
-        if record is None or record.device_type != reading.device_type:
+        if (
+            record is None
+            or record.device_type != reading.device_type
+            or reading.device_type
+            not in GATEWAY_LEAK_FAMILY_TYPES.get(family, frozenset())
+        ):
             _LOGGER.debug(
                 "Gateway rx %s: leak report for unenumerated/mismatched "
                 "sno=%s type=%s dropped",
@@ -550,7 +557,18 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
                 tracker.remove_warning(record.sno, kind)
                 continue
             valid = extract_gateway_reply_valid_bytes(reply, command=0x08)
-            if valid is None:
+            # The reply must be for the requested sno AND kind: the
+            # tracker keys warnings by the frame's own sno/kind
+            # bytes, so an unvalidated reply could overwrite another
+            # leaf's range while this leaf's stale range kept
+            # publishing.  A mismatched/unparseable reply drops the
+            # requested range instead (unknown, not stale).
+            warning = (
+                parse_warning_range(sku, bytes(valid[:7]), sno=record.sno)
+                if valid is not None
+                else None
+            )
+            if warning is None or warning.kind != kind:
                 _LOGGER.debug(
                     "Gateway %s: warning reply sno=%s %s failed validation",
                     self.address, record.sno, kind)

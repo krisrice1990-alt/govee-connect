@@ -176,22 +176,23 @@ class H5107Tests(unittest.TestCase):
 
 
 class GenericLightTests(unittest.TestCase):
-    def test_recount_378_generic_440_total(self):
+    def test_recount_374_generic_440_total(self):
         legacy = _tuple_strings(CONST["_LEGACY_GENERIC_RGB_MODELS"])
         homebridge = _tuple_strings(
             CONST["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"])
-        self.assertEqual(len(legacy), 59)
-        self.assertEqual(len(homebridge), 319)
+        self.assertEqual(len(legacy), 58)
+        self.assertEqual(len(homebridge), 316)
         generic = set(legacy) | set(homebridge)
-        self.assertEqual(len(generic), 378)
+        self.assertEqual(len(generic), 374)
         explicit = [k.value for k in CONST["MODEL_PROFILES"].keys
                     if isinstance(k, ast.Constant)]
         self.assertEqual(len(explicit), 40)  # incl. H619Z
         self.assertFalse(set(explicit) & generic)
         # Explicit profiles assigned after the generic update block
         # (MODEL_PROFILES["H..."] = ...): H3001 + H615B specials, the
-        # 14 batch-1 teh-hippo ports, and the 4 worker-a H6181-family
-        # ports (H6138/H6139/H6159/H6182, 2026-12-13).
+        # 14 batch-1 teh-hippo ports, the 4 worker-a H6181-family
+        # ports, and the 4 batch-1 grammar-port profiles
+        # (H1771/H1AB2/H705A/H607C, 2026-12-13).
         tree = ast.parse(CONST_TEXT)
         subscript = {
             node.targets[0].slice.value
@@ -207,6 +208,7 @@ class GenericLightTests(unittest.TestCase):
             "H1A43", "H6020", "H60B2", "H6117", "H612A",
             "H618A", "H619A", "H605C", "H8604", "H6093",
             "H6138", "H6139", "H6159", "H6182",
+            "H1771", "H1AB2", "H705A", "H607C",
         })
         self.assertFalse(subscript & generic)
         # + H1232/H1252 ceiling profiles.
@@ -246,9 +248,9 @@ class GenericLightTests(unittest.TestCase):
     def test_light_family_counts_and_registry(self):
         rows = {r.family: r.models
                 for r in light_family.FAMILY_VERDICTS}
-        self.assertEqual(rows["ble_legacy_generic_rgb"], 378)
+        self.assertEqual(rows["ble_legacy_generic_rgb"], 374)
         self.assertEqual(
-            rows["ble_scene_music_segment_generic"], 378)
+            rows["ble_scene_music_segment_generic"], 374)
         for model in ("H618C", "H617F", "H5161"):
             self.assertIn(
                 model, light_family.KNOWN_RICHER_EVIDENCE_NOT_PORTED)

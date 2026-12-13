@@ -94,7 +94,10 @@ GATEWAY_BLOCKED_RECORDS: dict[str, GatewayBlockedRecord] = {
         "BLE capture of the app connecting to an H5040 outside "
         "pairing: advertisement name/hex, GATT UUIDs, frames, firmware",
         "that capture, tracing a sub-device info-read controller for "
-        "H5040 in the APK",
+        "H5040 in the APK; re-checked against the uncle 5b22814 "
+        "queue/coverage (PURE_GRAMMAR_ONLY, catalogue assets only): "
+        "no caller, serializer, session or GATT UUID for H5040 "
+        "appears there either",
     ),
     "H5041": GatewayBlockedRecord(
         "H5041",
@@ -105,7 +108,9 @@ GATEWAY_BLOCKED_RECORDS: dict[str, GatewayBlockedRecord] = {
         "as H5040, plus which sub-device families it serves",
         "as H5040, on an H5041",
         "that capture, tracing a sub-device info-read controller for "
-        "H5041 in the APK",
+        "H5041 in the APK; re-checked against the uncle 5b22814 "
+        "queue/coverage (PURE_GRAMMAR_ONLY): no caller, serializer, "
+        "session or sub-device family list for H5041 appears there",
     ),
     "R5044": GatewayBlockedRecord(
         "R5044",
@@ -118,7 +123,9 @@ GATEWAY_BLOCKED_RECORDS: dict[str, GatewayBlockedRecord] = {
         "distinct from H5044",
         "advertisement + gateway BLE capture on an R5044",
         "that capture, or an APK class tying R5044 to the traced "
-        "H5044 read controllers",
+        "H5044 read controllers; re-checked against the uncle "
+        "5b22814 queue/coverage (PURE_GRAMMAR_ONLY): R5044 is a "
+        "catalogue row there too, with no APK class or frame",
     ),
     "H5151": GatewayBlockedRecord(
         "H5151",
@@ -134,7 +141,11 @@ GATEWAY_BLOCKED_RECORDS: dict[str, GatewayBlockedRecord] = {
         "H5151 BLE capture outside binding with bound leak/thermo "
         "sub-devices: advertisement, GATT UUIDs, frames, firmware",
         "that capture, tracing the H5151 sub-device info-read "
-        "controller and its reply layout in the APK",
+        "controller and its reply layout in the APK; re-checked "
+        "against the uncle 5b22814 queue/coverage "
+        "(PURE_GRAMMAR_ONLY): the BleConstants command-byte values "
+        "and any caller sending them outside binding are still not "
+        "in the supplied evidence, so no frame is built from them",
     ),
     "H5054": GatewayBlockedRecord(
         "H5054",
@@ -155,7 +166,11 @@ GATEWAY_BLOCKED_RECORDS: dict[str, GatewayBlockedRecord] = {
         "showing a live leak value",
         "an SDR/rtl_433 ingest design decision for this integration "
         "(no SDR capture was performed in this pass), or the H5040 "
-        "gateway-local capture above",
+        "gateway-local capture above; re-checked against the uncle "
+        "5b22814 queue (NO_DEDICATED_LOCAL_REGISTRY, RF leaf): no "
+        "SDR/rtl_433 ingest code exists in this tree and none was "
+        "added -- upstream rtl_433 decoding is not an in-integration "
+        "acquisition path",
     ),
 }
 
@@ -217,13 +232,27 @@ GATEWAY_UNPROVEN_ASPECTS: dict[str, GatewayUnprovenAspect] = {
         "grammar (subtype 1 payload [2], Message4ReadMatterSubs) "
         "and is production-unimported",
         "hardware confirmation of the 0xAC continuation framing: "
-        "no real gateway capture has verified the assembler, the "
-        "byte-3 metadata field, or any single-packet form (both "
-        "refused as unknown until traced), so live acquisition is "
-        "still not hardware-validated",
+        "no real gateway capture has verified the assembler or the "
+        "byte-3 metadata field (nonzero byte 3 refused as unknown "
+        "until traced). Byte-3 trace attempt from the supplied "
+        "evidence: SingleReadMultiReplyComm is cited only for "
+        "metadata bytes 2-6 / offsets / terminal / final-length, "
+        "with no field name for byte 3, and the uncle probe header "
+        "carries byte3=0 -- the evidence does not distinguish "
+        "reserved-zero from a packet-count high byte or a "
+        "total-length high byte. Single-packet form: structurally impossible "
+        "for a real enumeration in one 20-byte frame (body is "
+        "1 + 20*count, so >= 21 bytes for count >= 1, exceeding "
+        "even 19 data bytes; the start frame carries 12), and the "
+        "coordinator never requests pair info for count 0 -- so "
+        "packet_count < 2 stays refused, not merely untraced. "
+        "Live acquisition is still not hardware-validated",
         "gateway BLE capture of enumeration with more than one "
         "sub-device bound, showing the exact 0xAC notification "
-        "sequence",
+        "sequence; to settle byte 3, capture with "
+        ">= 13 sub-devices bound (body > 255 bytes): byte3=1 there "
+        "would prove a total-length high byte, byte3=0 would rule "
+        "that out (packet-count high byte / reserved remain)",
     ),
     "advertised_gateway_name": GatewayUnprovenAspect(
         "advertised_gateway_name",

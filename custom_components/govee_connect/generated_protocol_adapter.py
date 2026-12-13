@@ -11,7 +11,7 @@ from kaitaistruct import KaitaiStream, KaitaiStructError
 
 from .community_ports_protocol import is_ceiling_native_frame, is_h60b0_native_frame
 from .const import WHOLE_BULB_GRAMMARS, ModelProfile, ReadDomain, get_profile
-from . import h6181_protocol
+from . import h6181_protocol, speculative_grammar_protocol
 from .music_protocol import music_slug_for
 from .music_semantics import music_variant
 from .protocol_core import (
@@ -131,12 +131,41 @@ def _parse_h6181_ack(frame: bytes) -> ProtocolParseResult:
     return ProtocolParseResult(parsed, "h6181_protocol", None)
 
 
+_SPECULATIVE = speculative_grammar_protocol.GRAMMARS
+
+
+def _parse_speculative(frame: bytes, grammar: str, kind: str,
+                       profile: ModelProfile | None = None) -> ProtocolParseResult:
+    if len(frame) != 20:
+        return ProtocolParseResult(None, "speculative_grammar_protocol",
+                                   ProtocolParseRejection.INVALID_LENGTH)
+    if xor_checksum(frame[:-1]) != frame[-1]:
+        return ProtocolParseResult(None, "speculative_grammar_protocol",
+                                   ProtocolParseRejection.INVALID_CHECKSUM)
+    if kind == "status":
+        capacity = None
+        if profile is not None:
+            capacity = profile.segment_count_capacity or profile.segment_count
+        parsed = speculative_grammar_protocol.parse_status_reply(
+            grammar, frame, segment_capacity=capacity)
+    elif kind == "command":
+        parsed = speculative_grammar_protocol.parse_command(grammar, frame)
+    else:
+        parsed = speculative_grammar_protocol.parse_ack(grammar, frame)
+    if parsed is None:
+        return ProtocolParseResult(None, "speculative_grammar_protocol",
+                                   ProtocolParseRejection.SCHEMA_REJECTED)
+    return ProtocolParseResult(parsed, "speculative_grammar_protocol", None)
+
+
 def parse_status_result(
     frame: bytes, model: str = "H617A", *, profile: ModelProfile | None = None
 ) -> ProtocolParseResult:
     from .low_blue_light import parse_setting
 
     profile = profile or get_profile(model)
+    if profile.status_grammar in _SPECULATIVE:
+        return _parse_speculative(frame, profile.status_grammar, "status", profile)
     if profile.status_grammar in H6181_STATUS_VARIANTS:
         result = _parse_h6181_status(frame, profile.status_grammar)
         # Raw brightness register range is unqualified for this
@@ -203,6 +232,18 @@ def parse_command_result(
             if getattr(music.parsed.selector.mode_id, "name", None) is None:
                 return ProtocolParseResult(None, music.parser, ProtocolParseRejection.SEMANTIC_REJECTED)
             return music
+    if effective_profile.command_grammar in _SPECULATIVE:
+        result = _parse_speculative(
+            frame, effective_profile.command_grammar, "command", effective_profile)
+        if result.parsed is not None and (
+            result.parsed.opcode.startswith("refused:")
+            or result.parsed.mode == "music"
+        ):
+            # Music selectors and native/installation writes stay
+            # refused: no companion codec / qualification in this tree.
+            return ProtocolParseResult(
+                None, result.parser, ProtocolParseRejection.SEMANTIC_REJECTED)
+        return result
     if effective_profile.command_grammar == "H6181":
         result = _parse_h6181_command(frame)
         if result.parsed is not None and (
@@ -261,6 +302,10 @@ def parse_command_ack_result(frame: bytes, model: str, *, profile: ModelProfile 
             return music
     if (profile.command_ack_grammar or profile.command_grammar) == "H6181":
         return _parse_h6181_ack(frame)
+    if (profile.command_ack_grammar or profile.command_grammar) in _SPECULATIVE:
+        return _parse_speculative(
+            frame, profile.command_ack_grammar or profile.command_grammar,
+            "ack", profile)
     return _parse_xor_frame(frame, profile.command_ack_grammar or profile.command_grammar, _COMMAND_ACK_ROOTS)
 
 
@@ -439,6 +484,61 @@ def _require_h6181_packet(frame: bytes, profile: ModelProfile) -> None:
             raise ValueError("fixed music colour is outside profile capabilities")
 
 
+_SPECULATIVE_QUERY_DOMAINS = {
+    "power": ReadDomain.POWER, "brightness": ReadDomain.BRIGHTNESS,
+    "colour_mode": ReadDomain.COLOUR_MODE, "firmware": ReadDomain.FIRMWARE,
+    "hardware": ReadDomain.HARDWARE, "subordinate_20": ReadDomain.SUBORDINATE_20,
+    "subordinate_21": ReadDomain.SUBORDINATE_21,
+    "physical_ic_count": ReadDomain.PHYSICAL_IC_COUNT,
+    "segments": ReadDomain.SEGMENTS,
+}
+
+
+def _require_speculative_packet(frame: bytes, profile: ModelProfile) -> None:
+    """Gate one speculative-grammar packet against profile operations.
+
+    AA queries only for readable domains the SKU grammar names; 0x33
+    commands only for authorized operations, with mask/Kelvin/scene
+    bounds.  A3/A1/A4 uploads, music selectors and refused native or
+    installation writes never pass.
+    """
+    grammar = profile.command_grammar or ""
+    if len(frame) != 20 or xor_checksum(frame[:-1]) != frame[-1]:
+        raise ValueError(f"Invalid {grammar} packet length or checksum")
+    if frame[0] == 0xAA:
+        name = speculative_grammar_protocol.DOMAIN_NAMES.get(frame[1])
+        domain = _SPECULATIVE_QUERY_DOMAINS.get(name or "")
+        if domain is not None and profile.can_read(domain):
+            # Validate the query body shape through the builder rules.
+            speculative_grammar_protocol.build_status_query(
+                grammar, name or "",
+                selector=frame[2] if name == "colour_mode" else 0,
+                segment_group=frame[2] if name == "segments" else None)
+            return
+        raise ValueError(f"{profile.name} does not support {grammar} status domain {name}")
+    command = speculative_grammar_protocol.parse_command(grammar, frame)
+    if command is None or command.opcode.startswith("refused:") or command.mode == "music":
+        raise ValueError(f"{profile.name} does not support this operation")
+    operation = command.opcode if command.opcode in {"power", "brightness"} else command.mode
+    if profile.command_operations is not None and operation not in profile.command_operations:
+        raise ValueError(f"{profile.name} does not support {operation}")
+    if command.mode == "static":
+        if command.segment_mask is None or command.segment_mask & ~profile.whole_device_mask:
+            raise ValueError("segment mask outside profile geometry")
+        if command.static_sub == 2 and not profile.supports_segment_brightness:
+            raise ValueError(f"{profile.name} does not support segment brightness")
+        if command.kelvin:
+            if not profile.supports_color_temperature:
+                raise ValueError(f"{profile.name} does not support colour temperature")
+            if not profile.min_color_temp_kelvin <= command.kelvin <= profile.max_color_temp_kelvin:
+                raise ValueError("static Kelvin outside profile range")
+            if command.segment_mask != profile.whole_device_mask and not profile.supports_segment_color_temperature:
+                raise ValueError(f"{profile.name} does not support segment colour temperature")
+    if command.mode == "scene" and profile.scene_codes is not None:
+        if command.scene_code not in profile.scene_codes:
+            raise ValueError("scene selector requires the unwired companion upload")
+
+
 def require_profile_packet(frame: bytes, profile: ModelProfile) -> None:
     """Revalidate operation capabilities and geometry at each physical attempt."""
     from .light_commands import parse_static_write
@@ -509,6 +609,9 @@ def require_profile_packet(frame: bytes, profile: ModelProfile) -> None:
         return
     if profile.command_grammar == "H6181":
         _require_h6181_packet(frame, profile)
+        return
+    if profile.command_grammar in _SPECULATIVE:
+        _require_speculative_packet(frame, profile)
         return
     if profile.music_grammar in _MUSIC_WRITE_ROOTS:
         music = _parse_xor_frame(frame, profile.music_grammar, _MUSIC_WRITE_ROOTS).parsed
@@ -781,6 +884,11 @@ def _build_status_query(
     segment_group: int | None = None,
     colour_mode_selector: int = 0,
 ) -> bytes:
+    if grammar in _SPECULATIVE:
+        return speculative_grammar_protocol.build_status_query(
+            grammar, domain,
+            selector=colour_mode_selector if domain == "colour_mode" else 0,
+            segment_group=segment_group)
     if grammar == "H6181":
         # Pure-Python H6181 queries: AA <domain> + selector body + XOR.
         # Colour-mode queries carry the profile's selector (1 for the
@@ -1195,7 +1303,8 @@ def build_camera_health_query(model: str, *, profile: ModelProfile | None = None
 
 
 def parse_physical_ic_count(generated: Any) -> int | None:
-    if getattr(generated.domain, "name", None) != "physical_ic_count":
+    domain = generated.domain
+    if (domain if isinstance(domain, str) else getattr(domain, "name", None)) != "physical_ic_count":
         return None
     count = int(generated.body.count)
     return count if count > 0 else None
@@ -1267,6 +1376,10 @@ def build_black_border_query(model: str, *, profile: ModelProfile | None = None)
 def build_segment_query(group: int, model: str = "H617A", *, profile: ModelProfile | None = None) -> bytes:
     profile = profile or get_profile(model)
     resolved = profile.command_grammar
+    if resolved in _SPECULATIVE:
+        if type(group) is not int:
+            raise ValueError("segment query group must be an integer")
+        return _build_status_query("segments", resolved, segment_group=group)
     if resolved not in _STATUS_QUERY_ROOTS or (
         resolved != "H6072-legacy" and not hasattr(_STATUS_QUERY_ROOTS[resolved][1], "SegmentQueryBody")
     ):
@@ -1440,6 +1553,8 @@ def build_h617a_diy_multi_body(
 
 def build_power(on: bool, model: str = "H617A", *, profile: ModelProfile | None = None) -> bytes:
     profile = profile or get_profile(model)
+    if profile.command_grammar in _SPECULATIVE:
+        return speculative_grammar_protocol.build_power(profile.command_grammar, on)
     if profile.command_grammar == "H6181":
         return h6181_protocol.build_power(on)
     root_type, power_type, _ = _command_types(model, profile)
@@ -1460,6 +1575,9 @@ def build_power(on: bool, model: str = "H617A", *, profile: ModelProfile | None 
 
 def build_brightness(percent: int, model: str = "H617A", *, profile: ModelProfile | None = None) -> bytes:
     profile = profile or get_profile(model)
+    if profile.command_grammar in _SPECULATIVE:
+        return speculative_grammar_protocol.build_brightness(
+            profile.command_grammar, percent)
     if profile.command_grammar == "H6181":
         # The byte is the revision's raw register, NOT a percent scale:
         # hippo sets no brightness_wire_range on any H6181-family
@@ -1628,6 +1746,9 @@ def build_segment_colour(
     resolved = profile.command_grammar
     if resolved == "H6072-legacy":
         return _build_h6072_legacy_colour(mask, (red, green, blue), 0, (0, 0, 0))
+    if resolved in _SPECULATIVE:
+        return speculative_grammar_protocol.build_static_colour(
+            resolved, mask, (red, green, blue), 0, (0, 0, 0))
     if resolved == "H6181":
         return _build_h6181_static_colour(mask, (red, green, blue), 0, profile)
     if resolved in WHOLE_BULB_GRAMMARS:
@@ -1685,6 +1806,12 @@ def build_colour_temperature(
     resolved = profile.command_grammar
     if resolved == "H6072-legacy":
         return _build_h6072_legacy_colour(mask, profile.kelvin_direct_rgb, value, preview)
+    if resolved in _SPECULATIVE:
+        if kelvin and kelvin not in _TABLE_KELVIN_RGB:
+            raise ValueError(f"{resolved} Kelvin must use the 100 K grid")
+        return speculative_grammar_protocol.build_static_colour(
+            resolved, mask, profile.kelvin_direct_rgb, value,
+            table_kelvin_rgb(value))
     if resolved == "H6181":
         return _build_h6181_static_colour(mask, (255, 255, 255), kelvin, profile)
     if resolved in WHOLE_BULB_GRAMMARS:
@@ -1755,6 +1882,9 @@ def build_segment_brightness(
         root.body = mode
         return _serialize_xor(root)
 
+    if resolved in _SPECULATIVE:
+        return speculative_grammar_protocol.build_segment_brightness(
+            resolved, mask, value)
     if resolved not in {"H6072", "H617A", "H7020"}:
         raise ValueError(f"{model} has no generated segment-brightness grammar")
     root_type = _COMMAND_ROOTS[resolved][1]
@@ -1797,6 +1927,11 @@ def build_scene_activation(
         return build_h6179_scene(scene_code)
     if grammar == "H6199":
         return build_h6199_scene(scene_code, music_code)
+    if grammar in _SPECULATIVE:
+        if music_code:
+            raise ValueError(f"{grammar} scene selector has no music-code field")
+        return speculative_grammar_protocol.build_scene(
+            grammar, scene_code, scene_type)
     if grammar == "H6181":
         if music_code or scene_type:
             raise ValueError("H6181 scene selector has no music-code or scene-type field")
@@ -1855,6 +1990,8 @@ def build_diy_activation(diy_code: int, model: str, *, profile: ModelProfile | N
     grammar = (profile or get_profile(model)).command_grammar
     if grammar in {"H6072", "H6072-legacy", "H617A", "H7020"}:
         return build_h617a_diy_activation(diy_code, root_type=_COMMAND_ROOTS[grammar][1])
+    if grammar in _SPECULATIVE:
+        return speculative_grammar_protocol.build_diy(grammar, diy_code)
     if grammar == "H6181":
         return h6181_protocol.build_diy(diy_code)
     if grammar in WHOLE_BULB_GRAMMARS | {"H6046"}:

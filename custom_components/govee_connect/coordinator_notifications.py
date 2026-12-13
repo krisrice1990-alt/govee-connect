@@ -45,6 +45,7 @@ from .music_semantics import (
 from .protocol_core import decode_wire_brightness
 from .protocol_h6179 import ParsedH6179Status
 from .protocol_h6199 import parse_h6199_control
+from .speculative_grammar_protocol import SpeculativeStatus
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -578,7 +579,7 @@ class _NotificationMixin(_CoordinatorBase):
                     bool(generated.values["is_on"])
                     if isinstance(generated, ParsedH6179Status)
                     else bool(generated.is_on)
-                    if isinstance(generated, H6181Status)
+                    if isinstance(generated, H6181Status | SpeculativeStatus)
                     else bool(generated.body.is_on)
                 )
                 if self._accept_expected("is_on", value):
@@ -597,6 +598,8 @@ class _NotificationMixin(_CoordinatorBase):
                     # by the range check below, not misread.
                     else int(generated.brightness_register)
                     if isinstance(generated, H6181Status)
+                    else int(generated.percent)
+                    if isinstance(generated, SpeculativeStatus)
                     else int(generated.body.percent)
                     if self.profile.status_grammar in PERCENT_BRIGHTNESS_STATUS_GRAMMARS
                     else int(generated.body.register)
@@ -697,7 +700,7 @@ class _NotificationMixin(_CoordinatorBase):
                     generated.values["version"]
                     if isinstance(generated, ParsedH6179Status)
                     else generated.version
-                    if isinstance(generated, H6181Status)
+                    if isinstance(generated, H6181Status | SpeculativeStatus)
                     else generated.body.text
                 )
                 if self._observe_identity_field("fw_version", version):
@@ -707,7 +710,7 @@ class _NotificationMixin(_CoordinatorBase):
                     generated.values["version"]
                     if isinstance(generated, ParsedH6179Status)
                     else generated.version
-                    if isinstance(generated, H6181Status)
+                    if isinstance(generated, H6181Status | SpeculativeStatus)
                     else generated.body.text
                 )
                 if self._observe_identity_field("hw_version", version):
@@ -731,7 +734,37 @@ class _NotificationMixin(_CoordinatorBase):
                     if self._client is not None and self._client.is_connected:
                         self._physical_ic_count_confirmed = True
                     if self.profile.physical_ic_count != count:
-                        if self.profile.ic_per_segment is not None:
+                        divisor = self.profile.ic_per_segment or self.profile.segment_count_ic_divisor
+                        if divisor is not None and self.profile.segment_count_capacity is not None:
+                            # Grammar-port geometry (e.g. H705A): live
+                            # sections derive from the observed IC count,
+                            # capped at the declared capacity, never
+                            # beyond it and never from catalogue data.
+                            capped = count
+                            if self.profile.physical_ic_capacity is not None:
+                                capped = min(capped, self.profile.physical_ic_capacity)
+                            segments = min(
+                                self.profile.segment_count_capacity,
+                                max(1, ceil(capped / divisor)),
+                            )
+                            self.profile = replace(
+                                self.profile,
+                                physical_ic_count=count,
+                                segment_count=segments,
+                                whole_device_mask=(1 << segments) - 1,
+                            )
+                            if len(self.segment_colors) != segments:
+                                self._profile_generation += 1
+                                self._segment_query_generation = None
+                                self._expected_state.clear()
+                                self.segment_colors = [(255, 255, 255)] * segments
+                                self.segment_brightness = [100] * segments
+                                self.segment_state_source = "initial"
+                                self.segment_state_observed_at = None
+                                self.segment_brightness_readable = False
+                                self._segment_groups_observed.clear()
+                                self._segment_query_colors = self._segment_query_brightness = None
+                        elif self.profile.ic_per_segment is not None:
                             segments = min(
                                 get_profile(self.model).segment_count,
                                 max(1, ceil(count / self.profile.ic_per_segment)),

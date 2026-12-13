@@ -423,6 +423,32 @@ H6181_SELECTOR_SCENE_CODES: frozenset[int] = frozenset(
     {0, 1, 4, 5, 7, 8, 9, 10, 16}
 )
 
+# Batch-1 grammar-port qualification (2026-12-13): H1771/H1AB2/H705A/
+# H607C routes come from teh-hippo's SPECULATIVE .ksy grammars
+# (speculative_grammar_protocol.py), not exact-SKU APK serializer
+# traces and not hardware proof (H613E only).  They stay EXPERIMENTAL
+# everywhere they surface; effect/music companion uploads, native
+# settings and installation writes are refused, not wired.
+SPECULATIVE_GRAMMAR_PORT_SKUS: frozenset[str] = frozenset(
+    {"H1771", "H1AB2", "H705A", "H607C"}
+)
+SPECULATIVE_GRAMMAR_PORT_QUALIFICATION = (
+    "experimental: speculative teh-hippo .ksy grammar port "
+    "(not exact-SKU APK proof, not hardware-verified); ordinary "
+    "power/brightness/static/scene-selector/DIY-selector/status "
+    "only; effect/music companion uploads, native settings and "
+    "installation writes are not wired"
+)
+# Only scene_type-0 selector scenes in each shipped catalogue can be
+# activated without the unwired A3 companion upload; param scenes
+# (types 2/5/6) stay gated off by scene_codes.
+SPECULATIVE_SELECTOR_SCENE_CODES: dict[str, frozenset[int]] = {
+    "H1771": frozenset({22, 99}),
+    "H1AB2": frozenset({0, 1, 3, 4, 7, 15, 22}),
+    "H705A": frozenset({3, 22, 36, 76}),
+    "H607C": frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 21, 22, 23}),
+}
+
 
 class ReadDomain(StrEnum):
     POWER = "power"
@@ -595,6 +621,17 @@ class ModelProfile:
     segment_colour_mode_ambiguous: bool = False
     configured_string_counts: tuple[int, ...] = ()
     bulbs_per_string: int = 0
+    # Grammar-port geometry (batch 1): capacity/divisor describe the
+    # largest installation the speculative grammar names; the live
+    # segment_count may start smaller and grow only from an observed
+    # physical-IC read.  native_zones is (name, segments, ICs) data
+    # only -- declaring it does not wire zone-enable writes.
+    physical_ic_capacity: int | None = None
+    segment_count_capacity: int | None = None
+    segment_count_ic_divisor: int | None = None
+    configured_string_ic_count: int = 0
+    supports_ic_refresh: bool = False
+    native_zones: tuple[tuple[str, int, int], ...] = ()
     supports_segment_writes: bool = False
     supports_segment_brightness: bool = False
     supports_segment_color_temperature: bool = False
@@ -679,6 +716,26 @@ class ModelProfile:
             type(self.physical_ic_count) is not int or self.physical_ic_count <= 0
         ):
             raise ValueError("physical IC count must be a positive integer or unknown")
+        for _capacity in (self.physical_ic_capacity, self.segment_count_capacity,
+                          self.segment_count_ic_divisor):
+            if _capacity is not None and (type(_capacity) is not int or _capacity <= 0):
+                raise ValueError("grammar-port capacities must be positive integers")
+        if (self.segment_count_capacity is not None
+                and self.segment_count > self.segment_count_capacity):
+            raise ValueError("segment count exceeds declared segment capacity")
+        if (self.physical_ic_capacity is not None and self.physical_ic_count is not None
+                and self.physical_ic_count > self.physical_ic_capacity):
+            raise ValueError("physical IC count exceeds declared IC capacity")
+        if type(self.configured_string_ic_count) is not int or self.configured_string_ic_count < 0:
+            raise ValueError("configured-string IC count must be a non-negative integer")
+        if self.native_zones:
+            if any(len(zone) != 3 or not zone[0]
+                   or type(zone[1]) is not int or zone[1] <= 0
+                   or type(zone[2]) is not int or zone[2] <= 0
+                   for zone in self.native_zones):
+                raise ValueError("native zones must be (name, segments, ICs) rows")
+            if sum(zone[1] for zone in self.native_zones) != self.segment_count:
+                raise ValueError("native zone segments must sum to segment_count")
         if self.video_revision_policy not in (None, "H6199"):
             raise ValueError("unknown video revision policy")
         if type(self.video_saturation_min) is not int or not 0 <= self.video_saturation_min <= 100:
@@ -2474,7 +2531,7 @@ _LEGACY_GENERIC_RGB_MODELS = (
     "H6143", "H6144", "H615E", "H6171", "H6173", "H618E", "H6196",
     "H619C", "H619E", "H61A0", "H61A1", "H61A2", "H61A5", "H61A8",
     "H61B2", "H61C3", "H61C5", "H61E0", "H61E1", "H6602", "H6609", "H7021",
-    "H7033", "H7041", "H7050", "H7051", "H7055", "H705A", "H705B", "H705C",
+    "H7033", "H7041", "H7050", "H7051", "H7055", "H705B", "H705C",
     "H7060", "H7061", "H7062", "H7065", "H7066", "H7090", "H70B1",
 )
 # Homebridge Govee applies this same default BLE builder to its RGB model
@@ -2482,15 +2539,15 @@ _LEGACY_GENERIC_RGB_MODELS = (
 # H1250/H601F, and alternate-characteristic H615B each need dedicated work.
 _HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS = (
     "H1270", "H12D0", "H1401", "H14A1", "H14C0", "H14C1",
-    "H14C2", "H1630", "H16B0", "H16C0", "H1741", "H1771", "H1811",
-    "H1A44", "H1A45", "H1AA2", "H1AA5", "H1AB1", "H1AB2", "H1AB3", "H1B6A",
+    "H14C2", "H1630", "H16B0", "H16C0", "H1741", "H1811",
+    "H1A44", "H1A45", "H1AA2", "H1AA5", "H1AB1", "H1AB3", "H1B6A",
     "H2800", "H2A40", "H2A41", "H30D0", "H30D1", "H3200", "H3351", "H3401",
     "H3500", "H3501", "H3510", "H3511", "H3751", "H3860", "H3A51", "H3A52",
     "H3A53", "H6001", "H6002", "H6003", "H6004", "H600B", "H600C", "H600D",
     "H6011", "H6013", "H601D", "H601E", "H6038", "H6039",
     "H6042", "H6043", "H6048", "H6049", "H604C", "H604D", "H6050", "H6051",
     "H6055", "H605A", "H605B", "H605D", "H6063", "H6069", "H606A", "H6071",
-    "H6073", "H6075", "H6079", "H607C", "H6085", "H6086", "H6087", "H6089",
+    "H6073", "H6075", "H6079", "H6085", "H6086", "H6087", "H6089",
     "H608A", "H608B", "H608C", "H608D", "H6091", "H6092", "H6094",
     "H6095", "H6098", "H609D", "H60A0", "H60A4", "H60B1",
     "H60B3", "H60C1", "H6104", "H6105", "H6107", "H6109", "H6110", "H6113",
@@ -2555,14 +2612,14 @@ MODEL_PROFILES.update(
     {
         model: ModelProfile(
             f"{model} Govee Light",
-            # Catalogue-derived basic control only (378 models:
-            # 59 portable-list + 319 Homebridge-default = 378;
-            # 440 BLE light profiles total incl. 62 explicit).  Presence in a catalogue is
-            # not per-model wire proof, and scene/music/segment/
-            # CT/status are not claimed.  H6138/H6139/H6159/H6182
-            # left this row when worker-a wired the H6181 family
-            # (2026-12-13); H1771/H1AB2/H705A/H607C still keep only
-            # this row (their grammars are unported).
+            # Catalogue-derived basic control only (374 models:
+            # 58 portable-list + 316 Homebridge-default = 374;
+            # 440 BLE light profiles total incl. 66 explicit).  Presence
+            # in a catalogue is not per-model wire proof, and
+            # scene/music/segment/CT/status are not claimed.
+            # H6138/H6139/H6159/H6182 left this row when worker-a wired
+            # the H6181 family and H1771/H1AB2/H705A/H607C left it when
+            # batch-1 wired the speculative grammar port (2026-12-13).
             support_quality=SupportQuality.CATALOGUE_DERIVED,
             command_grammar="H617A",
             command_operations=frozenset({"power", "brightness", "static"}),
@@ -3602,6 +3659,198 @@ MODEL_PROFILES["H6182"] = ModelProfile(
     music_modes=("dynamic", "soft", "bloom", "radiant"),
     music_variants=H6182_MUSIC_VARIANTS,
     supports_music_color=True,
+    effect_readback="diy_code_only",
+    connection_idle_timeout=3.0,
+)
+
+# --- Batch-1 grammar-port wiring (2026-12-13) ---------------------------
+# H1771/H1AB2/H705A/H607C: teh-hippo/ha-govee-led-ble@7a9b07a (MIT)
+# speculative .ksy grammars ported pure-Python in
+# speculative_grammar_protocol.py and wired into the adapter, status
+# parsing, notifications and expectations.  Hippo marks three of the
+# profiles SUPPORTED with confirmation issues; that is hippo's claim,
+# not this project's hardware proof, so all four stay EXPERIMENTAL
+# with SPECULATIVE_GRAMMAR_PORT_QUALIFICATION.  Deliberately NOT
+# wired, although hippo sets them: effect_grammar/native_effect_codec
+# and diy_upload_transport (A3 companion codecs h1771_effects /
+# h1ab2-accumulation / h607c-zoned have no repo codec), music_modes/
+# variants (hippo requires a companion upload before the selector),
+# boolean_controls/power-on (native setting writes unqualified),
+# H705A configured_strings/refresh_ic installation writes, H607C
+# DreamView.  Scene catalogues ship from hippo; scene_codes gates
+# activation to scene_type-0 selectors only.
+MODEL_PROFILES["H1771"] = ModelProfile(
+    "H1771 Wallwash Table Lamp",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=558,
+    command_grammar="H1771",
+    command_ack_grammar="H617A",
+    status_grammar="H1771",
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy"}),
+    read_domains=frozenset(
+        {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE, ReadDomain.SEGMENTS}
+    ),
+    setup_required_read_domains=frozenset({ReadDomain.POWER, ReadDomain.BRIGHTNESS}),
+    colour_mode_query_selector=1,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=1000,
+    max_color_temp_kelvin=10000,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    static_readback_kelvin=True,
+    segment_colour_mode_ambiguous=True,
+    segment_count=4,
+    segment_group_size=4,
+    physical_ic_count=4,
+    whole_device_mask=0xF,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    supports_scenes=True,
+    scene_catalogue_sku="H1771",
+    scene_codes=SPECULATIVE_SELECTOR_SCENE_CODES["H1771"],
+    support_qualification=SPECULATIVE_GRAMMAR_PORT_QUALIFICATION,
+    effect_readback="diy_code_only",
+    connection_idle_timeout=3.0,
+)
+
+MODEL_PROFILES["H1AB2"] = ModelProfile(
+    "H1AB2 COB Strip Light 2",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=621,
+    command_grammar="H1AB2",
+    command_ack_grammar="H617A",
+    status_grammar="H1AB2",
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy"}),
+    read_domains=frozenset(
+        {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE,
+         ReadDomain.FIRMWARE, ReadDomain.HARDWARE, ReadDomain.SUBORDINATE_20,
+         ReadDomain.SUBORDINATE_21, ReadDomain.PHYSICAL_IC_COUNT, ReadDomain.SEGMENTS}
+    ),
+    setup_required_read_domains=frozenset(
+        {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE}
+    ),
+    colour_mode_query_selector=1,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=1000,
+    max_color_temp_kelvin=10000,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    static_readback_kelvin=True,
+    static_readback_nonzero_kelvin=True,
+    static_readback_gradual=True,
+    segment_colour_mode_ambiguous=True,
+    segment_count=10,
+    segment_group_size=4,
+    segment_count_capacity=10,
+    segment_count_ic_divisor=1,
+    physical_ic_count=50,
+    physical_ic_capacity=50,
+    whole_device_mask=0x3FF,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    supports_scenes=True,
+    scene_catalogue_sku="H1AB2",
+    scene_codes=SPECULATIVE_SELECTOR_SCENE_CODES["H1AB2"],
+    support_qualification=SPECULATIVE_GRAMMAR_PORT_QUALIFICATION,
+    effect_readback="diy_code_only",
+    connection_idle_timeout=3.0,
+)
+
+MODEL_PROFILES["H705A"] = ModelProfile(
+    "H705A Permanent Outdoor Lights",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=596,
+    command_grammar="H705A",
+    command_ack_grammar="H705A",
+    status_grammar="H705A",
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy"}),
+    read_domains=frozenset(
+        {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE,
+         ReadDomain.FIRMWARE, ReadDomain.HARDWARE,
+         ReadDomain.PHYSICAL_IC_COUNT, ReadDomain.SEGMENTS}
+    ),
+    setup_required_read_domains=frozenset({ReadDomain.POWER, ReadDomain.PHYSICAL_IC_COUNT}),
+    colour_mode_query_selector=1,
+    profile_pact_dependent=True,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2000,
+    max_color_temp_kelvin=9000,
+    color_temp_step_kelvin=100,
+    # h705a_command_write.ksy: Kelvin carries black direct RGB.
+    kelvin_direct_rgb=(0, 0, 0),
+    kelvin_companion_uses_table=True,
+    static_readback_kelvin=True,
+    static_readback_zero_kelvin_is_rgb=True,
+    static_readback_gradual=True,
+    segment_colour_mode_ambiguous=True,
+    # Default 3-string geometry (36 IC / 9 sections); capacity is the
+    # 9-string installation.  Live count grows only from AA40 reads.
+    segment_count=9,
+    segment_group_size=4,
+    segment_count_capacity=27,
+    segment_count_ic_divisor=4,
+    physical_ic_count=36,
+    physical_ic_capacity=108,
+    configured_string_ic_count=12,
+    supports_ic_refresh=False,
+    whole_device_mask=0x1FF,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    supports_scenes=True,
+    scene_catalogue_sku="H705A",
+    scene_codes=SPECULATIVE_SELECTOR_SCENE_CODES["H705A"],
+    support_qualification=SPECULATIVE_GRAMMAR_PORT_QUALIFICATION,
+    effect_readback="diy_code_only",
+    connection_idle_timeout=3.0,
+)
+
+MODEL_PROFILES["H607C"] = ModelProfile(
+    "H607C Floor Lamp 2",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    confirmation_issue=511,
+    command_grammar="H607C",
+    command_ack_grammar="H607C",
+    status_grammar="H607C",
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy"}),
+    read_domains=frozenset(
+        {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE,
+         ReadDomain.SEGMENTS, ReadDomain.FIRMWARE, ReadDomain.HARDWARE}
+    ),
+    setup_required_read_domains=frozenset({ReadDomain.POWER, ReadDomain.BRIGHTNESS}),
+    colour_mode_query_selector=1,
+    profile_pact_dependent=True,
+    brightness_zero_turns_off=True,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2200,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    static_readback_kelvin=True,
+    static_readback_zero_kelvin_is_rgb=True,
+    segment_count=13,
+    segment_group_size=4,
+    native_zones=(("pole", 8, 144), ("base", 5, 30)),
+    physical_ic_count=144,
+    whole_device_mask=0x1FFF,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    # Hippo H607C does not declare segment colour temperature.
+    supports_segment_color_temperature=False,
+    segment_colour_mode_ambiguous=True,
+    supports_scenes=True,
+    scene_catalogue_sku="H607C",
+    scene_codes=SPECULATIVE_SELECTOR_SCENE_CODES["H607C"],
+    support_qualification=SPECULATIVE_GRAMMAR_PORT_QUALIFICATION,
     effect_readback="diy_code_only",
     connection_idle_timeout=3.0,
 )

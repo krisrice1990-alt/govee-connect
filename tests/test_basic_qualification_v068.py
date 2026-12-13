@@ -233,12 +233,10 @@ RICHER_CATALOGUE_SKUS = (
 # richer catalogue SKUs to explicit profiles (4 full + 10 partial),
 # so the catalogue shrank 396 -> 382. Worker-a (2026-12-13) ported 4
 # more (H6138/H6139/H6159/H6182, H6181 family), so the catalogue
-# shrank 382 -> 378. The 4 below are the richer SKUs that remain
-# catalogue-derived (blocked on missing grammars); the 374 QUALIFY
-# SKUs are unchanged and still basic.
-RICHER_CATALOGUE_REMAINING = (
-    "H1771", "H1AB2", "H607C", "H705A",
-)
+# shrank 382 -> 378. Batch-1 grammar port (2026-12-13) then wired
+# H1771/H1AB2/H607C/H705A experimental, so the catalogue is exactly
+# the 374 QUALIFY SKUs, unchanged and still basic.
+RICHER_CATALOGUE_REMAINING = ()
 
 RICHER_24 = tuple(sorted(set(RICHER_CATALOGUE_SKUS) | {"H617E", "H617F"}))
 
@@ -263,12 +261,12 @@ class QualificationCoverageTests(unittest.TestCase):
             QUALIFICATION["checked"])
 
     def test_qualify_rows_are_the_catalogue_minus_the_richer_remaining(self):
-        self.assertEqual(len(CATALOGUE), 378)
-        self.assertEqual(len(SETS["_LEGACY_GENERIC_RGB_MODELS"]), 59)
-        self.assertEqual(len(SETS["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"]), 319)
+        self.assertEqual(len(CATALOGUE), 374)
+        self.assertEqual(len(SETS["_LEGACY_GENERIC_RGB_MODELS"]), 58)
+        self.assertEqual(len(SETS["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"]), 316)
         self.assertEqual(set(QUALIFY_SKUS), set(CATALOGUE) - set(RICHER_CATALOGUE_REMAINING))
         self.assertEqual(len(RICHER_CATALOGUE_SKUS), 22)
-        self.assertEqual(len(RICHER_CATALOGUE_REMAINING), 4)
+        self.assertEqual(len(RICHER_CATALOGUE_REMAINING), 0)
         self.assertEqual(len(RICHER_24), 24)
 
     def test_no_qualify_sku_belongs_to_the_richer_worker(self):
@@ -345,7 +343,7 @@ class NegativeRefusalTests(unittest.TestCase):
             index.family("ble_legacy_generic_rgb").verdict,
             LIGHT_FAMILY.LocalVerdict.IMPLEMENTABLE_LOCAL)
         self.assertEqual(
-            index.family("ble_legacy_generic_rgb").models, 378)
+            index.family("ble_legacy_generic_rgb").models, 374)
 
 
 class LanTransportBoundaryTests(unittest.TestCase):

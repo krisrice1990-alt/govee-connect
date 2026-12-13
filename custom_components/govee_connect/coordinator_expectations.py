@@ -44,6 +44,8 @@ def expectations_from_packet(
         return _h6179_expectations(packet, model, static_echoes_color=static_echoes_color, profile=profile)
     if profile.command_grammar == "H6181":
         return _h6181_expectations(packet, model, profile=profile)
+    if profile.command_grammar in {"H1771", "H1AB2", "H705A", "H607C"}:
+        return _speculative_expectations(packet, model, profile=profile)
     video = parse_video_command(packet, model, profile=profile)
     if video is not None:
         detail = video.detail
@@ -325,3 +327,37 @@ def _expected_color_mode(
     if mode == "static":
         return ParsedMode.COLOUR, (int(detail.static_sub) if static_echoes_color else None)
     return None
+
+
+def _speculative_expectations(packet, model, *, profile):
+    """Optimistic fields for one speculative-grammar command frame."""
+    from .speculative_grammar_protocol import parse_command as _parse
+
+    command = _parse(profile.command_grammar, packet)
+    if command is None or command.opcode.startswith("refused:"):
+        return {}
+    if command.opcode == "power":
+        return {"is_on": bool(command.is_on)}
+    if command.opcode == "brightness":
+        return {"brightness_pct": int(command.percent or 0)}
+    if command.mode == "scene":
+        scene_code = int(command.scene_code or 0)
+        effect = scene_key_for_code(model, scene_code, profile=profile)
+        return {"color_mode": (ParsedMode.SCENE, None), "scene_code": scene_code,
+                "effect": effect,
+                "unknown_scene_code": scene_code if effect is None else None}
+    if command.mode == "diy":
+        return {"color_mode": (ParsedMode.DIY, int(command.diy_code or 0)),
+                "effect": None}
+    if command.mode != "static":
+        return {}
+    expectations = {"color_mode": (ParsedMode.COLOUR, None)}
+    static = parse_static_write(packet, model, profile=profile)
+    if static is not None and static.whole_strip:
+        if static.rgb is not None:
+            expectations["rgb_color"] = static.rgb
+        elif static.kelvin is not None:
+            expectations["color_temp_kelvin"] = static.kelvin
+        elif static.brightness_pct is not None:
+            expectations["white_brightness"] = static.brightness_pct
+    return expectations
