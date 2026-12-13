@@ -35,6 +35,7 @@ from .const import (
     CONF_LAN_IP,
     CONF_LAN_SKU,
     CONF_API_KEY,
+    CONF_AUTOMATIC_CLOUD_BACKUP,
     CONF_CLOUD_FALLBACK,
     CONF_CONNECTION_PREFERENCE,
     CONNECTION_PREFERENCE_AUTOMATIC,
@@ -72,18 +73,18 @@ from .sensor_protocol import PASSIVE_SENSOR_MODELS, sensor_model_from_ble_name
 _LOGGER = logging.getLogger(__name__)
 
 _CONNECTION_PREFERENCE_LABELS = {
-    CONNECTION_PREFERENCE_AUTOMATIC: "Automatic (recommended) — prefer local, cloud backup only if enabled",
-    CONNECTION_PREFERENCE_LOCAL_ONLY: "Local only — never send cloud device-control commands",
-    CONNECTION_PREFERENCE_CLOUD_ONLY: "Cloud only — use cloud control explicitly (per-device settings below can override this for one device only)",
+    CONNECTION_PREFERENCE_AUTOMATIC: "Automatic — local first (recommended); configured cloud is backup, no account needed for local",
+    CONNECTION_PREFERENCE_LOCAL_ONLY: "Local only — cloud discovery at startup only, then no cloud control, polling or downloads",
+    CONNECTION_PREFERENCE_CLOUD_ONLY: "Cloud only (advanced) — use cloud control explicitly (per-device settings below can override this for one device only)",
 }
 
 # Per-device labels: Cloud only / Local only here affect that one
 # device only; every other device keeps its own setting.
 _DEVICE_PREFERENCE_LABELS = {
     "default": "Use the cloud entry default above",
-    CONNECTION_PREFERENCE_AUTOMATIC: "Automatic — prefer local for this device, cloud backup only if enabled",
-    CONNECTION_PREFERENCE_LOCAL_ONLY: "Local only — never send cloud commands to this device",
-    CONNECTION_PREFERENCE_CLOUD_ONLY: "Cloud only — cloud control for this device only; other devices keep their own setting",
+    CONNECTION_PREFERENCE_AUTOMATIC: "Automatic — local first for this device; configured cloud is backup",
+    CONNECTION_PREFERENCE_LOCAL_ONLY: "Local only — no cloud control, polling or downloads for this device after startup discovery",
+    CONNECTION_PREFERENCE_CLOUD_ONLY: "Cloud only (advanced) — cloud control for this device only; other devices keep their own setting",
 }
 
 
@@ -527,7 +528,9 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
                     title=f"Govee Connect cloud ({len(devices)} device(s) found)",
                     data={CONF_TRANSPORT: TRANSPORT_CLOUD, CONF_API_KEY: api_key},
                     options={
-                        CONF_CLOUD_FALLBACK: bool(user_input.get(CONF_CLOUD_FALLBACK, False)),
+                        # New setup: Automatic includes configured-cloud
+                        # backup; no second fallback toggle.
+                        CONF_AUTOMATIC_CLOUD_BACKUP: True,
                         CONF_CONNECTION_PREFERENCE: user_input.get(
                             CONF_CONNECTION_PREFERENCE, CONNECTION_PREFERENCE_AUTOMATIC
                         ),
@@ -541,7 +544,6 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
                     _connection_preference_field(None): vol.In(
                         _CONNECTION_PREFERENCE_LABELS
                     ),
-                    vol.Optional(CONF_CLOUD_FALLBACK, default=False): bool,
                 }
             ),
             errors=errors,
@@ -895,9 +897,12 @@ class GoveeOptionsFlow(OptionsFlowWithReload):
                 # replace the maps wholesale only when device fields
                 # were actually shown/submitted.
                 options = dict(self.config_entry.options)
-                options[CONF_CLOUD_FALLBACK] = bool(
-                    user_input.get(CONF_CLOUD_FALLBACK, False)
-                )
+                # Saving this form explicitly confirms the two-mode
+                # policy: Automatic includes configured-cloud backup
+                # (legacy fallback-off entries are only broadened by
+                # this deliberate save, never by the upgrade itself).
+                options[CONF_AUTOMATIC_CLOUD_BACKUP] = True
+                options.pop(CONF_CLOUD_FALLBACK, None)
                 options[CONF_CONNECTION_PREFERENCE] = user_input.get(
                     CONF_CONNECTION_PREFERENCE, CONNECTION_PREFERENCE_AUTOMATIC
                 )
@@ -915,12 +920,6 @@ class GoveeOptionsFlow(OptionsFlowWithReload):
                                     CONF_CONNECTION_PREFERENCE
                                 )
                             ): vol.In(_CONNECTION_PREFERENCE_LABELS),
-                            vol.Optional(
-                                CONF_CLOUD_FALLBACK,
-                                default=self.config_entry.options.get(
-                                    CONF_CLOUD_FALLBACK, False
-                                ),
-                            ): bool,
                         }
                         schema.update(_cloud_device_option_fields(self))
                         return self.async_show_form(
@@ -931,7 +930,10 @@ class GoveeOptionsFlow(OptionsFlowWithReload):
                     # Preserve global fields set above; per-device
                     # maps come from the validated merge (unshown
                     # preferences/links preserved, T7).
-                    merged[CONF_CLOUD_FALLBACK] = options[CONF_CLOUD_FALLBACK]
+                    merged[CONF_AUTOMATIC_CLOUD_BACKUP] = options[
+                        CONF_AUTOMATIC_CLOUD_BACKUP
+                    ]
+                    merged.pop(CONF_CLOUD_FALLBACK, None)
                     merged[CONF_CONNECTION_PREFERENCE] = options[
                         CONF_CONNECTION_PREFERENCE
                     ]
@@ -941,10 +943,6 @@ class GoveeOptionsFlow(OptionsFlowWithReload):
                 _connection_preference_field(
                     self.config_entry.options.get(CONF_CONNECTION_PREFERENCE)
                 ): vol.In(_CONNECTION_PREFERENCE_LABELS),
-                vol.Optional(
-                    CONF_CLOUD_FALLBACK,
-                    default=self.config_entry.options.get(CONF_CLOUD_FALLBACK, False),
-                ): bool,
             }
             schema.update(_cloud_device_option_fields(self))
             return self.async_show_form(
@@ -967,6 +965,20 @@ class GoveeOptionsFlow(OptionsFlowWithReload):
 
                 options = dict(self.config_entry.options)
                 options.update(user_input)
+                if user_input.get(CONF_DOWNLOAD_SCENE_LIBRARY) and (
+                    user_input.get(
+                        CONF_CONNECTION_PREFERENCE,
+                        options.get(CONF_CONNECTION_PREFERENCE),
+                    )
+                    == CONNECTION_PREFERENCE_LOCAL_ONLY
+                ):
+                    # Local only means zero downloads, including an
+                    # explicit scene-library refresh.
+                    return self.async_show_form(
+                        step_id="init",
+                        data_schema=self._lan_options_schema(),
+                        errors={"base": "scene_download_local_only"},
+                    )
                 if user_input.get(CONF_DOWNLOAD_SCENE_LIBRARY):
                     sku = self.config_entry.data.get(CONF_LAN_SKU)
                     try:

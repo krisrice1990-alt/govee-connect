@@ -19,12 +19,16 @@ def _enforce_not_cloud_only(entity, feature: str) -> None:
 
     Zero local writes: raised before any coordinator setter runs.
     """
-    from .coordinator import enforce_local_command_allowed
+    from .routing import DeviceIdentity
+    from .unified_routing import enforce_not_cloud_only
     from .routing import RouteCommandError
 
     hass = getattr(entity, "hass", None) or getattr(entity.coordinator, "hass", None)
     try:
-        enforce_local_command_allowed(hass, entity.coordinator.address, feature)
+        enforce_not_cloud_only(
+            hass,
+            DeviceIdentity(source="bluetooth", identifier=entity.coordinator.address),
+            feature)
     except RouteCommandError as err:
         raise HomeAssistantError(str(err)) from err
 

@@ -61,3 +61,25 @@ entire real-HA/hardware checklist complete from this smoke test.
 The four branding PNGs are now required tracked assets. Validate an
 archive/fresh checkout as well as the development directory; missing
 assets must fail packaging rather than skip.
+
+## Lifecycle coverage matrix (0.6.5)
+
+Proven in an isolated real HA 2026.12.0 (synthetic legacy LAN
+fixture, recorded 2026-12-13): config-entry migration v7 → v8,
+entry loads with the device unreachable, options save to
+Cloud only, entity/unique IDs unchanged, reload, unload,
+setup and remove. Marker: `ISOLATED_LAN_LIFECYCLE PASS`.
+Network-isolation multicast/zeroconf errors appeared in stderr;
+that run was not error-free and is not claimed as such.
+
+Not proven in real HA yet (offline fake-harness tests only):
+real cloud account entry setup and re-auth; cloud/local
+unlink end-to-end; Bluetooth pairing and proxy behaviour;
+fingerprint-capture migration; command-path zero-cloud-write
+observation under Local only in a live HA (the request-level
+zero-traffic assertions in `tests/test_unified_routing.py`
+run against a recording fake session, not a live account);
+every firmware/model; long-running recovery. Expanding the
+real-HA harness to those needs a disposable HA with a fake
+cloud endpoint and BLE fixture — documented here rather than
+claimed from offline tests.

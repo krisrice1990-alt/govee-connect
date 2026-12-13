@@ -122,7 +122,14 @@ CONF_TYPE_BLE = "BLE"
 CONF_TYPE_LAN = "LAN"
 CONF_TRANSPORT = "transport"
 CONF_API_KEY = "api_key"
-CONF_CLOUD_FALLBACK = "cloud_fallback"
+CONF_CLOUD_FALLBACK = "cloud_fallback"  # legacy toggle, pre-0.6.5 entries only
+# New-semantics marker (0.6.5 two-mode policy): written by new cloud
+# setup and by an explicit save of the cloud options form.  Automatic
+# then includes cloud backup when credentials are configured, with no
+# second fallback toggle.  Entries WITHOUT this marker keep their old
+# cloud_fallback value exactly (conservative migration: an old
+# Automatic + fallback-off entry is never silently broadened).
+CONF_AUTOMATIC_CLOUD_BACKUP = "automatic_cloud_backup"
 # Connection preference (see routing.py / docs/ROUTING.md). Stored in
 # entry options; entries created before it existed have no value and
 # default to "automatic" (migration: behaviour and entity/device
@@ -311,6 +318,12 @@ class ModelProfile:
     # docs/SOURCE-INVENTORY.md): exact frame shapes the generated
     # grammar cannot parse, allowed only on this profile.
     supports_h60b0_native_frames: bool = False
+    # H1232/H1252 ceiling zone frames (lasswellt issue #223,
+    # community_ports_protocol section 6): 17-segment masked
+    # colour/brightness; Kelvin + main/ring zone switches are
+    # H1252-evidenced only (second flag).
+    supports_ceiling_zone_frames: bool = False
+    supports_ceiling_zone_switches: bool = False
     supports_low_blue_light: bool = False
     min_color_temp_kelvin: int = 2000
     max_color_temp_kelvin: int = 9000
@@ -2220,7 +2233,7 @@ _LEGACY_GENERIC_RGB_MODELS = (
 # catalogue. Keep protocol exceptions out: encrypted H3001, zone-frame
 # H1250/H601F, and alternate-characteristic H615B each need dedicated work.
 _HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS = (
-    "H1232", "H1252", "H1270", "H12D0", "H1401", "H14A1", "H14C0", "H14C1",
+    "H1270", "H12D0", "H1401", "H14A1", "H14C0", "H14C1",
     "H14C2", "H1630", "H16B0", "H16C0", "H1741", "H1771", "H1811", "H1A43",
     "H1A44", "H1A45", "H1AA2", "H1AA5", "H1AB1", "H1AB2", "H1AB3", "H1B6A",
     "H2800", "H2A40", "H2A41", "H30D0", "H30D1", "H3200", "H3351", "H3401",
@@ -2294,15 +2307,15 @@ MODEL_PROFILES.update(
     {
         model: ModelProfile(
             f"{model} Govee Light",
-            # Catalogue-derived basic control only (398 models:
+            # Catalogue-derived basic control only (396 models:
             # 64 portable-list + 334 Homebridge-default, recounted
-            # 2026-12-12; 439 BLE light profiles total).  Presence
-            # in a catalogue is not per-model wire proof, and
-            # scene/music/segment/CT/status are not claimed.
-            # H1232/H1252 (zone frames, lasswellt issue #223) and
-            # H6138 (explicit teh-hippo H6181/H6139 grammar) have
-            # richer evidenced layouts that are NOT ported here;
-            # they keep only this basic catalogue row.
+            # 2026-12-12, minus H1232/H1252 moved to explicit
+            # experimental ceiling profiles 2026-12-13; 439 BLE
+            # light profiles total).  Presence in a catalogue is
+            # not per-model wire proof, and scene/music/segment/
+            # CT/status are not claimed.  H6138 (explicit teh-hippo
+            # H6181/H6139 grammar) has a richer evidenced layout
+            # that is NOT ported here; it keeps only this row.
             support_quality=SupportQuality.CATALOGUE_DERIVED,
             command_grammar="H617A",
             command_operations=frozenset({"power", "brightness", "static"}),
@@ -2314,6 +2327,48 @@ MODEL_PROFILES.update(
         for model in _LEGACY_GENERIC_RGB_MODELS
     }
 )
+
+# H1232/H1252 ceiling lights (lasswellt issue #223, MIT): explicit
+# experimental profiles.  Whole-light power/brightness/static keep
+# the catalogue-basic grammar claim only; the evidenced additions
+# are the 17-segment masked frames (ring bits 0-15, panel bit 16),
+# plus H1252 masked Kelvin (2700-6500) and main/ring zone switches.
+# No status/readback grammar is evidenced, so segment/zone state is
+# optimistic/unconfirmed and never presented as observed.
+def _ceiling_outbound_transform(packet: bytes) -> bytes:
+    # Native ceiling frames pass through untouched; the legacy
+    # generic transform would rewrite 33 05 15 .. into 33 05 02 ..
+    # and destroy the segment mask.  Whole-light catalogue-basic
+    # frames keep the legacy transform exactly as before.
+    from .community_ports_protocol import is_ceiling_native_frame
+
+    if is_ceiling_native_frame(packet, zone_switches=True):
+        return packet
+    return transform_legacy_generic_rgb_raw_brightness(packet)
+
+
+for _ceiling_model, _ceiling_ct in (("H1232", False), ("H1252", True)):
+    MODEL_PROFILES[_ceiling_model] = ModelProfile(
+        f"{_ceiling_model} Govee Ceiling Light",
+        support_quality=SupportQuality.EXPERIMENTAL,
+        command_grammar="H617A",
+        command_operations=frozenset({"power", "brightness", "static"}),
+        outbound_transform=_ceiling_outbound_transform,
+        supports_rgb=True,
+        supports_color_temperature=_ceiling_ct,
+        min_color_temp_kelvin=2700,
+        max_color_temp_kelvin=6500,
+        supports_ceiling_zone_frames=True,
+        supports_ceiling_zone_switches=_ceiling_ct,
+        whole_device_mask=0x1FFFF,
+        segment_count=17,
+        segment_group_size=17,
+        supports_segment_writes=True,
+        supports_segment_brightness=True,
+        supports_segment_color_temperature=_ceiling_ct,
+        connection_idle_timeout=3.0,
+    )
+del _ceiling_model, _ceiling_ct
 
 BLE_DISCOVERABLE_MODELS = frozenset(MODEL_PROFILES)
 

@@ -10,7 +10,7 @@ elsewhere:
 * the encrypted family (H3001, ``encryption_required_version=2``) and the
   alternate-characteristic family (H615B) already have dedicated profiles
   and transforms in ``const.py`` / ``legacy_family_protocol.py``;
-* scene/music/segment/native-white variants for the 398 legacy-generic RGB
+* scene/music/segment/native-white variants for the 396 legacy-generic RGB
   models are explicitly *not* established by their sources (those profiles
   expose only power, brightness and static RGB);
 * the zone-frame models H1250/H601F are named as protocol exceptions in
@@ -58,7 +58,7 @@ class FamilyVerdict:
 # MODEL_PROFILES dict + generic tuples; the earlier 401/437 claim
 # was stale):
 # 439 BLE light profiles = 39 explicit dict rows +
-# 398 legacy-generic (64 portable-list + 334 Homebridge-default)
+# 396 legacy-generic (64 portable-list + 332 Homebridge-default; H1232/H1252 explicit ceiling profiles since 0.6.5)
 # + H3001 + H615B.  Generic rows are catalogue-derived basic
 # control (SupportQuality.CATALOGUE_DERIVED), not per-model
 # supported proof.  Feature-gap rows overlap model rows and are
@@ -72,7 +72,7 @@ FAMILY_VERDICTS: tuple[FamilyVerdict, ...] = (
                   "explicit grammars/status/effects already in const.py + protocol_core.py"),
     FamilyVerdict("ble_basic_explicit", LocalVerdict.IMPLEMENTABLE_LOCAL, 11,
                   "power/brightness/static only; no CT/scene/status claimed"),
-    FamilyVerdict("ble_legacy_generic_rgb", LocalVerdict.IMPLEMENTABLE_LOCAL, 398,
+    FamilyVerdict("ble_legacy_generic_rgb", LocalVerdict.IMPLEMENTABLE_LOCAL, 396,
                   "legacy 02/RGB raw-brightness envelope; catalogue-derived basic operations only, not per-model supported proof"),
     FamilyVerdict("ble_encrypted_h3001", LocalVerdict.IMPLEMENTABLE_LOCAL, 1,
                   "encryption v2 + FF/00 mask transform already implemented"),
@@ -80,7 +80,7 @@ FAMILY_VERDICTS: tuple[FamilyVerdict, ...] = (
                   "alternate write characteristic already in profile"),
     FamilyVerdict("ble_zone_frame_h1250_h601f", LocalVerdict.INSUFFICIENT_EVIDENCE, 2,
                   "named protocol exceptions; no exact layout in readable evidence"),
-    FamilyVerdict("ble_scene_music_segment_generic", LocalVerdict.INSUFFICIENT_EVIDENCE, 398,
+    FamilyVerdict("ble_scene_music_segment_generic", LocalVerdict.INSUFFICIENT_EVIDENCE, 396,
                   "feature gap overlapping ble_legacy_generic_rgb; not established per model"),
     FamilyVerdict("ble_native_ct_sentinel_generic", LocalVerdict.INSUFFICIENT_EVIDENCE, None,
                   "secondary-source sketch, ambiguous byte index, no per-model proof"),
@@ -112,18 +112,13 @@ FAMILY_VERDICTS: tuple[FamilyVerdict, ...] = (
                   "community reports (e.g. H5086 energy) but no plug profile/frame in this tree"),
 )
 
+# H1232/H1252 ceiling zone frames were ported 2026-12-13
+# (experimental explicit profiles, community_ports_protocol §6).
 # Generic-row models with richer evidenced layouts that are NOT
 # ported: basic catalogue control only, richer features refused
 # by the profile's command_operations.  Do not upgrade these to
 # SUPPORTED or invent zone/segment frames from the generic row.
 KNOWN_RICHER_EVIDENCE_NOT_PORTED: dict[str, str] = {
-    "H1232": "17-segment/4-byte-mask ptReal zone frames "
-             "(lasswellt issue #223; APK shared/protocol/h1232, "
-             "sku_ic 139 IC) not ported; generic basic row only",
-    "H1252": "zone switch 33 30 <zone> <on> + zone CT "
-             "(lasswellt issue #223; APK H1252SceneConfig "
-             "STATIC/RGB, sku_ic 139 IC) not ported; generic "
-             "basic row only",
     "H6138": "explicit teh-hippo profile (H6181 command/effect "
              "grammar, H6139 status, pact-dependent, scenes/"
              "music/CT) not ported; generic basic row only. "

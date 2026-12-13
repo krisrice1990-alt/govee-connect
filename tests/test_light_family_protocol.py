@@ -36,11 +36,11 @@ class ExactFixtureTests(unittest.TestCase):
         self.assertEqual(rows, [
             ("ble_rich_explicit", V.IMPLEMENTABLE_LOCAL, 23),
             ("ble_basic_explicit", V.IMPLEMENTABLE_LOCAL, 11),
-            ("ble_legacy_generic_rgb", V.IMPLEMENTABLE_LOCAL, 398),
+            ("ble_legacy_generic_rgb", V.IMPLEMENTABLE_LOCAL, 396),
             ("ble_encrypted_h3001", V.IMPLEMENTABLE_LOCAL, 1),
             ("ble_alt_characteristic_h615b", V.IMPLEMENTABLE_LOCAL, 1),
             ("ble_zone_frame_h1250_h601f", V.INSUFFICIENT_EVIDENCE, 2),
-            ("ble_scene_music_segment_generic", V.INSUFFICIENT_EVIDENCE, 398),
+            ("ble_scene_music_segment_generic", V.INSUFFICIENT_EVIDENCE, 396),
             ("ble_native_ct_sentinel_generic", V.INSUFFICIENT_EVIDENCE, None),
             ("lan_whole_light", V.IMPLEMENTABLE_LOCAL, None),
             ("lan_ptreal_segments_scenes", V.IMPLEMENTABLE_LOCAL, None),
@@ -58,11 +58,10 @@ class ExactFixtureTests(unittest.TestCase):
         ])
 
     def test_ble_light_profile_arithmetic(self):
-        # 439 profiles in const.py: 39 explicit rows + 398 generic + 2
-        # specials. Rich/basic split (23+11) does not sum to 39; 5 explicit
-        # rows are unclassified in that split (flagged, not hidden).
-        self.assertEqual(39 + 398 + 1 + 1, 439)
-        self.assertEqual(64 + 334, 398)  # portable + Homebridge-default
+        # 439 profiles in const.py: 39 explicit rows + 396 generic + 2
+        # specials + 2 ceiling (H1232/H1252, 2026-12-13).
+        self.assertEqual(39 + 396 + 1 + 1 + 2, 439)
+        self.assertEqual(64 + 332, 396)  # portable + Homebridge-default
 
     def test_verdict_counts(self):
         self.assertEqual(proto.FamilyVerdictIndex().counts(), {

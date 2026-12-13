@@ -29,7 +29,7 @@ Owner checks: [HARDWARE-TEST.md](HARDWARE-TEST.md).
 | Buttons | Complete: H5122/H5125/H5126 + H5130 already parsed; no other button SKU in evidence |
 | Leak H5054/H5058/H5059/H5830 | Cloud/gateway-only in evidence — **unsupported locally**, no layout invented |
 | LAN ptReal | Envelope/segment/scene/music layouts implemented (`lan_ptreal_protocol.py`), incl. parameter-less library scenes; scene library cache-only by default with explicit one-shot download/refresh option, no-cache/corrupt-cache cold start graceful, cached scenes offline, failed refresh preserves cache; per-model acceptance still gated/unproven; raw-hex wire variant not present in APK — not implemented |
-| BLE lights | No remaining gap with exact per-model layout not already implemented; H1250/H601F zone, generic-398 scene/music/segment/CT: insufficient evidence, guard refuses invented frames (`light_family_protocol.py`) |
+| BLE lights | No remaining gap with exact per-model layout not already implemented; H1250/H601F zone, generic-396 scene/music/segment/CT: insufficient evidence, guard refuses invented frames (`light_family_protocol.py`) |
 | Water timer H5901/H5044, cameras, Matter-only | Insufficient evidence / use HA Matter — unsupported locally in this integration |
 | Gateway/Wi-Fi sensors (cloud values) | Cloud-only — unsupported locally |
 
@@ -835,7 +835,7 @@ layout in evidence stay `insufficient_evidence`.
 | insufficient_evidence | 9 |
 
 BLE light catalogue in `const.py`: **439 profiles** = 39 explicit
-+ 398 legacy-generic (64 portable-list + 334 Homebridge-default)
++ 396 legacy-generic (64 portable-list + 332 Homebridge-default; H1232/H1252 explicit ceiling profiles since 0.6.5)
 + H3001 (encrypted) + H615B (alternate characteristic). Profile
 counts are catalogue counts, not proof.
 
@@ -850,11 +850,11 @@ than letting invented frames be sent).
 |---|---:|---|---|---|
 | BLE rich explicit lights | 23 | Explicit command/status/effect/music grammars in `const.py` + generated parsers via `protocol_core.py` (H600A, H601C, H6046, H6072, H6076, H6097, H6099, H6102, H6125, H617A/C/E/F, H6179, H618C, H6199, H66A0, H7020, H7025, H1A42, H61F5, H60A1, H60A6…) | H613E-style serializer evidence for some; H6076/H1A42/H61F5 experimental per BLE_EVIDENCE; siblings experimental | implementable_local (already) |
 | BLE basic explicit lights | 11 | Power/brightness/static only (H6005, H6008, H6052, H6053, H6058, H613A/B/D/E, H6172, H618F); transforms in `legacy_family_protocol.py` | H613E verified (APK `SubModeColor4Bk` + hardware); others basic-family port | implementable_local (basic only) |
-| BLE legacy-generic RGB | 398 | Legacy `33 05 02 RR GG BB`, raw 0–255 brightness; power/RGB/brightness only, no readback/CT/scene/segment claim | Portable + Homebridge catalogues; localSku presence is not wire proof | implementable_local (basic only) |
+| BLE legacy-generic RGB | 396 | Legacy `33 05 02 RR GG BB`, raw 0–255 brightness; power/RGB/brightness only, no readback/CT/scene/segment claim | Portable + Homebridge catalogues; localSku presence is not wire proof | implementable_local (basic only) |
 | BLE encrypted H3001 | 1 | `encryption_required_version=2`, FF/00 mask-tail transform, encryption session in coordinator | Named encrypted exception in `const.py`; already dedicated | implementable_local (already) |
 | BLE alt-characteristic H615B | 1 | Alternate write characteristic in profile, generic transform | Named exception; already dedicated | implementable_local (already) |
 | BLE zone-frame H1250/H601F | 2 | **Not in catalogue** | Named in `const.py` comment as needing dedicated work; no layout in readable tree | insufficient_evidence |
-| BLE scene/music/segment for generic 398 | 398 (overlap) | Not exposed; profiles restrict to power/brightness/static | Sources explicitly do not establish shared scene/music/segment/CT/status semantics | insufficient_evidence |
+| BLE scene/music/segment for generic 396 | 396 (overlap) | Not exposed; profiles restrict to power/brightness/static | Sources explicitly do not establish shared scene/music/segment/CT/status semantics | insufficient_evidence |
 | BLE native-CT sentinel (generic) | ? | Kelvin→RGB approximation only | `GOVEE_BLE.md` §8 secondary sketch; byte index ambiguous (text vs frame), no per-model proof | insufficient_evidence |
 | LAN whole-light | registry-sized | Official LAN JSON (scan/devStatus/turn/brightness/colorwc) via `govee-local-api>=3.1.0`; unknown SKU added on/off only | Official WLAN guide; 272 HA-core models counted in research; revision matters (H6008/H600D same-SKU divergence) | implementable_local |
 | LAN ptReal segments/scenes | per-model | Segment paint + scene ptReal in `lan_coordinator.py`, optimistic state (no LAN segment readback) | Undocumented; acceptance model/firmware-specific; H60A6 ignores LAN ptReal, needs encrypted BLE for zones/scenes | implementable_local (per-model gated only) |
@@ -883,7 +883,7 @@ Remaining, with the exact evidence needed to promote each:
 1. **H1250/H601F zone frames** — need the SKU-specific APK
    controller/serializer layout + exact fixture (and response fixture
    if state is exposed). Do not reuse the generic 02/RGB frame.
-2. **Scene/music/segment/CT/status for the 398 generic models** — need
+2. **Scene/music/segment/CT/status for the 396 generic models** — need
    per-family (not per-name) serializer evidence; a
    `localSkuComponentConfigs.json` entry alone does not promote.
 3. **Native-CT sentinel** — need an unambiguous byte layout from a
@@ -895,7 +895,7 @@ Remaining, with the exact evidence needed to promote each:
 
 ## Uncertainties
 
-- Catalogue counts are profile counts, not proof: 398 generic profiles
+- Catalogue counts are profile counts, not proof: 396 generic profiles
   rest on upstream catalogue equivalence and are not hardware-proven
   here; BLE_EVIDENCE calls siblings experimental.
 - LAN registry size lives in the external `govee-local-api` package,

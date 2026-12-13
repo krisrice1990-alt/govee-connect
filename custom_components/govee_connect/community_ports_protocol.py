@@ -72,6 +72,12 @@ with their models/firmware where they stated them.
    Real music is sub_mode_music=0x13 (under sub_mode=0x05), but no
    readable 7.6.21 caller/serializer establishes its payload
    grammar, so no music frame is built or sent here.
+6. H1232/H1252 ceiling zone frames.  Source: lasswellt
+   ``api/ble_packet.py`` (MIT, issue #223; reporter-verified
+   visually via ptReal on H1232, zone CT verified on H1252 at
+   2700/6500 K).  Wired experimental: 17-segment masked colour /
+   brightness (both), masked Kelvin + main/ring zone switches
+   (H1252 only).  BLE acceptance here is not hardware-proven.
 
 AES-128 below is a small pure-Python implementation written for
 this module (the offline test environment has no ``cryptography``
@@ -116,6 +122,19 @@ __all__ = [
     "H60B0_SUB_SWITCH_BOTTOM",
     "parse_h60b0_ct_frame",
     "is_h60b0_native_frame",
+    "CEILING_SEGMENT_COUNT",
+    "CEILING_RING_MASK",
+    "CEILING_PANEL_MASK",
+    "CEILING_WHOLE_MASK",
+    "CEILING_ZONE_MAIN",
+    "CEILING_ZONE_RING",
+    "build_ceiling_segment_color_frame",
+    "build_ceiling_segment_brightness_frame",
+    "build_ceiling_segment_kelvin_frame",
+    "build_ceiling_zone_switch_frame",
+    "parse_ceiling_zone_report",
+    "parse_ceiling_static_write",
+    "is_ceiling_native_frame",
     "H5083_ENCRYPTED_MODELS",
     "H5086_ELECTRIC_MODELS",
     "PLUG_ADVERTISEMENT_STATE_MODELS",
@@ -607,3 +626,159 @@ def plug_advertisement_state_from_manufacturer_data(
         if state is not None:
             return state
     return None
+
+
+# ---------------------------------------------------------------------------
+# 6. H1232/H1252 ceiling zone frames (lasswellt MIT, issue #223)
+#    Reporter-verified visually on hardware via ptReal in the source;
+#    BLE GATT acceptance in this integration is not hardware-proven
+#    here.  17 internal segments: bits 0-15 RGBIC ring, bit 16 main
+#    panel.  Colour/Kelvin mask is 4-byte LE; brightness mask 3-byte LE.
+# ---------------------------------------------------------------------------
+
+CEILING_SEGMENT_COUNT = 17
+CEILING_RING_MASK = 0xFFFF
+CEILING_PANEL_MASK = 1 << 16
+CEILING_WHOLE_MASK = CEILING_RING_MASK | CEILING_PANEL_MASK
+CEILING_ZONE_MAIN = 0x00
+CEILING_ZONE_RING = 0x01
+CEILING_MIN_KELVIN = 2700
+CEILING_MAX_KELVIN = 6500
+
+
+def _ceiling_mask(mask: int) -> int:
+    if isinstance(mask, bool) or not isinstance(mask, int) or not 1 <= mask <= CEILING_WHOLE_MASK:
+        raise ValueError(f"ceiling segment mask outside 17-segment geometry: {mask!r}")
+    return mask
+
+
+def build_ceiling_segment_color_frame(mask: int, rgb: tuple[int, int, int]) -> bytes:
+    """``33 05 15 01 <R> <G> <B> 00*5 <mask LE32>`` (H1232/H1252)."""
+    mask = _ceiling_mask(mask)
+    if len(rgb) != 3 or any(
+        isinstance(c, bool) or not isinstance(c, int) or not 0 <= c <= 255 for c in rgb
+    ):
+        raise ValueError(f"RGB components must be bytes: {rgb!r}")
+    return build_frame(
+        0x33, 0x05,
+        bytes((0x15, 0x01, *rgb, 0, 0, 0, 0, 0)) + mask.to_bytes(4, "little"),
+    )
+
+
+def build_ceiling_segment_brightness_frame(mask: int, pct: int) -> bytes:
+    """``33 05 15 02 <pct 0-100> <mask LE24>`` (H1232/H1252)."""
+    mask = _ceiling_mask(mask)
+    if isinstance(pct, bool) or not isinstance(pct, int) or not 0 <= pct <= 100:
+        raise ValueError(f"ceiling segment brightness pct outside 0-100: {pct!r}")
+    return build_frame(
+        0x33, 0x05, bytes((0x15, 0x02, pct)) + mask.to_bytes(3, "little")
+    )
+
+
+def build_ceiling_segment_kelvin_frame(
+    mask: int, kelvin: int, white_rgb: tuple[int, int, int]
+) -> bytes:
+    """Zone CT (H1252 verified 2700/6500 K panel+ring in source).
+
+    ``33 05 15 01 FF FF FF <kelvin BE16> <white RGB> <mask LE32>``.
+    Kelvin outside 2700-6500 is refused, never silently clamped here;
+    callers normalise against the profile range first.
+    """
+    mask = _ceiling_mask(mask)
+    if isinstance(kelvin, bool) or not isinstance(kelvin, int) or not (
+        CEILING_MIN_KELVIN <= kelvin <= CEILING_MAX_KELVIN
+    ):
+        raise ValueError(f"ceiling Kelvin outside 2700-6500: {kelvin!r}")
+    if len(white_rgb) != 3 or any(
+        isinstance(c, bool) or not isinstance(c, int) or not 0 <= c <= 255
+        for c in white_rgb
+    ):
+        raise ValueError(f"white-point RGB components must be bytes: {white_rgb!r}")
+    return build_frame(
+        0x33, 0x05,
+        bytes((0x15, 0x01, 0xFF, 0xFF, 0xFF))
+        + kelvin.to_bytes(2, "big")
+        + bytes(white_rgb)
+        + mask.to_bytes(4, "little"),
+    )
+
+
+def build_ceiling_zone_switch_frame(zone: int, on: bool) -> bytes:
+    """``33 30 <zone> <0|1>`` H1252 only (main=0, ring=1)."""
+    if zone not in (CEILING_ZONE_MAIN, CEILING_ZONE_RING):
+        raise ValueError(f"ceiling zone must be 0 (main) or 1 (ring), got {zone!r}")
+    return build_frame(0x33, 0x30, bytes((zone, int(on))))
+
+
+def parse_ceiling_zone_report(frame: bytes) -> tuple[bool, bool] | None:
+    """``aa 30 <main> <ring>`` report -> (main_on, ring_on), else None.
+
+    Exact shape only; the source evidences this frame in the cloud
+    push path, so it is parsed for tests/diagnostics and not claimed
+    as a BLE notification layout.
+    """
+    frame = bytes(frame)
+    if len(frame) != 20 or frame[:2] != bytes((0xAA, 0x30)):
+        return None
+    if frame[2] not in (0, 1) or frame[3] not in (0, 1):
+        return None
+    if any(frame[4:19]) or xor_checksum(frame) != frame[19]:
+        return None
+    return bool(frame[2]), bool(frame[3])
+
+
+@dataclass(frozen=True, slots=True)
+class CeilingStaticWrite:
+    mask: int
+    rgb: tuple[int, int, int] | None = None
+    kelvin: int | None = None
+    white_rgb: tuple[int, int, int] | None = None
+    brightness_pct: int | None = None
+
+
+def parse_ceiling_static_write(frame: bytes) -> CeilingStaticWrite | None:
+    """Parse exactly the wired ceiling colour/Kelvin/brightness shapes."""
+    frame = bytes(frame)
+    if len(frame) != 20 or xor_checksum(frame) != frame[19]:
+        return None
+    if frame[:4] == bytes((0x33, 0x05, 0x15, 0x01)):
+        if any(frame[16:19]):
+            return None
+        mask = int.from_bytes(frame[12:16], "little")
+        if not 1 <= mask <= CEILING_WHOLE_MASK:
+            return None
+        rgb = (frame[4], frame[5], frame[6])
+        kelvin = int.from_bytes(frame[7:9], "big")
+        if rgb == (0xFF, 0xFF, 0xFF) and CEILING_MIN_KELVIN <= kelvin <= CEILING_MAX_KELVIN:
+            return CeilingStaticWrite(
+                mask=mask, kelvin=kelvin,
+                white_rgb=(frame[9], frame[10], frame[11]),
+            )
+        if any(frame[7:12]):
+            return None
+        return CeilingStaticWrite(mask=mask, rgb=rgb)
+    if frame[:4] == bytes((0x33, 0x05, 0x15, 0x02)):
+        if any(frame[8:19]) or frame[4] > 100:
+            return None
+        mask = int.from_bytes(frame[5:8], "little")
+        if not 1 <= mask <= CEILING_WHOLE_MASK:
+            return None
+        return CeilingStaticWrite(mask=mask, brightness_pct=frame[4])
+    return None
+
+
+def is_ceiling_native_frame(frame: bytes, *, zone_switches: bool) -> bool:
+    """True for exactly the wired ceiling shapes (pad+XOR verified)."""
+    if parse_ceiling_static_write(frame) is not None:
+        return True
+    if not zone_switches:
+        return False
+    frame = bytes(frame)
+    return (
+        len(frame) == 20
+        and xor_checksum(frame) == frame[19]
+        and frame[:2] == bytes((0x33, 0x30))
+        and frame[2] in (CEILING_ZONE_MAIN, CEILING_ZONE_RING)
+        and frame[3] in (0, 1)
+        and not any(frame[4:19])
+    )

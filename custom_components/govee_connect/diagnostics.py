@@ -495,7 +495,17 @@ def _non_ble_light_diagnostics(entry: Any, coordinator: Any, hass: Any = None) -
         ]
         coordinator_data: dict[str, Any] = {
             "transport": transport_label("cloud"),
+            "cloud_backup_enabled": getattr(coordinator, "cloud_backup_enabled", False),
             "cloud_fallback_enabled": getattr(coordinator, "cloud_fallback_enabled", False),
+            "automatic_backup_migration_restricted": getattr(
+                coordinator, "automatic_backup_migration_restricted", False
+            ),
+            "startup_discovery_status": getattr(
+                coordinator, "startup_discovery_status", None
+            ),
+            "startup_discovery_gate_open": getattr(
+                coordinator, "startup_discovery_open", None
+            ),
             "devices": devices,
             "skipped_local_duplicates": redact(
                 getattr(coordinator, "skipped_local_duplicates", [])

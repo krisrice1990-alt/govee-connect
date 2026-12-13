@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.6.4 beta. Devices that
+**Local first, cloud second.** Version 0.6.5 beta. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -14,14 +14,21 @@ device id match, or a Bluetooth link you confirm in the cloud
 entry's options — look-alikes are never merged on their own), it
 is merged into the single local entity set, and commands route
 locally or via cloud per that device's own connection
-preference: **Automatic** (prefer local; cloud backup only if
-you also turn on cloud fallback), **Local only** (never send
-cloud commands to that device), or **Cloud only** (cloud control
-for that device only; every other device keeps its own setting).
+preference. Two primary modes: **Automatic** (local first; a
+configured cloud account is the backup, no second toggle — with
+no cloud account it is purely local) and **Local only** (if a
+cloud account is configured, one bounded read-only discovery at
+startup/reload to identify devices, then no cloud control,
+polling or downloads for that device). **Cloud only** remains an
+advanced per-device override. Entries created before 0.6.5 keep
+their old setting exactly: an old Automatic entry with cloud
+fallback off does not gain cloud backup until you save the cloud
+options once to confirm the new Automatic meaning, and Local
+only is never reset.
 Set it per device in the cloud entry's options, or on a local
 entry's own options. An unmerged look-alike keeps the older
 behaviour: local wins and the cloud copy is skipped, unless
-cloud fallback is on, in which case it gets a separately
+cloud backup applies, in which case it gets a separately
 labelled Cloud fallback entity. Uncertain commands (a timeout
 where the command may already have landed) are never blindly
 resent through another transport. This is reconciled
@@ -35,22 +42,22 @@ is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 > model, how it connects (Bluetooth or LAN), and what worked or
 > failed, with debug logs if you can.
 
-Version 0.6.4 is a maintenance release: effect-name
-normalisation is now one shared implementation used by the
-effect selector, Bluetooth and LAN lights, and routing state,
-so the clear/off selector is recognised in the same aliases
-everywhere, including direct and routed LAN clear; a clear the
-serializer cannot build is refused before any write, and a
-definitely-not-sent outcome (for example a Cloud only refusal)
-no longer clears the active scene in the projection. The
-H618C profile now uses the sibling-inherited H617A scene
-catalogue instead of naming a catalogue file that is not
-shipped, which previously broke the scene import. Production-
-path tests join the real clear selector, serializers,
-recording transports and state projection, with added
-causality/provenance regression coverage. It is still beta
-and hardware-unproven, and the brand PNG packaging gap below
-is unchanged.
+Version 0.6.5: the two primary connection modes above
+(Automatic local-first with configured-cloud backup and no
+second fallback toggle; Local only with bounded startup
+discovery then zero cloud control/polling/downloads, enforced
+at the cloud request boundary in tests), conservative
+migration for older entries, R5112 dual-probe sensor dispatch,
+and experimental H1232/H1252 ceiling segment/zone frames
+(H1252 main/ring switches and masked Kelvin; state optimistic,
+no readback claimed). Coverage, counted plainly: 578 known
+model tokens; 152 evidenced-wired live models; 396
+catalogue-derived basic light profiles (power/brightness/
+static colour only, not per-model proof, not "supported");
+29 evidenced models with no live local path; 1
+hardware-verified model (H613E, RGB + 5000 K). Everything else
+is source-derived or catalogue-derived and hardware-unproven
+by this project.
 
 ## What is in this release
 
@@ -104,16 +111,15 @@ see [docs/SUPPORT.md](docs/SUPPORT.md).
 
 - Leak-detector alerts (not in the Govee Developer API — not promised)
 - Cameras (no proven Govee security/IP camera path found)
-- Silent cloud use of any kind: cloud backup for a merged device
-  needs cloud fallback turned on, Local only devices never get
-  cloud commands, and diagnostics report the active route and
-  fallback reason per device
-- Any promise that a specific model is hardware-proven. Support is
-  per model and per transport, and the matrix is still being built
-  from real-device reports. Nothing in 0.6.0 — unified routing,
-  the community ports, the plug strips — has been proven on real
-  hardware by this project yet; it is unit-tested offline with
-  fake transports. Owners with real hardware: please follow
+- Silent cloud use of any kind: cloud is used only as Automatic
+  backup (or Cloud only), Local only devices get no cloud
+  control/polling/downloads after bounded startup discovery,
+  and diagnostics report the active route and reason per device
+- Any promise that a specific model is hardware-proven, beyond
+  the one recorded case (H613E, RGB + 5000 K). Support is per
+  model and per transport, and the matrix is still being built
+  from real-device reports; the rest is unit-tested offline
+  with fake transports. Owners with real hardware: please follow
   [docs/HARDWARE-TEST.md](docs/HARDWARE-TEST.md) and report the
   exact model, transport, and what worked or failed
 

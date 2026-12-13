@@ -90,6 +90,26 @@ class NewClimateTests(unittest.TestCase):
             sensors.parse_r5112_advertisement("H5112_ABCD", {1: base + b"\x41"})
         )
 
+    def test_r5112_dispatched_live(self):
+        # 0.6.5: parser existed but was never dispatched.  The live
+        # passive path must recognise, parse and merge both probes.
+        live = load("sensor_protocol")
+        self.assertIn("R5112", live.PASSIVE_SENSOR_MODELS)
+        self.assertEqual(
+            live.sensor_model_from_ble_name("Govee_R5112_ABCD"), "R5112")
+        base = b"\x01\x01" + PACKED_21_5_45 + bytes((90, 0))
+        reading = live.parse_passive_sensor_advertisement(
+            "R5112_ABCD", {1: base + b"\x41"})
+        self.assertEqual(
+            (reading.model, reading.probes_c,
+             reading.humidity_pct, reading.battery_pct),
+            ("R5112", {1: 21.5}, 45.0, 90))
+        second = live.parse_passive_sensor_advertisement(
+            "R5112_ABCD", {1: base + b"\x82"})
+        self.assertEqual((second.model, second.probes_c), ("R5112", {2: 21.5}))
+        self.assertIsNone(live.parse_passive_sensor_advertisement(
+            "R5112_ABCD", {1: base + b"\x00"}))
+
 
 def h5107_slot(sno=1, online_battery=0x80 | 90, packed=PACKED_21_5_45, epoch=EPOCH_BE):
     return bytes((sno, 0xF1, online_battery)) + packed + epoch

@@ -8,17 +8,22 @@ suppressed and the single local entity set routes commands through
 ``UnifiedDeviceRouter`` to the local or cloud adapter per operation,
 under that device's connection preference:
 
-* ``automatic`` -- local preferred; cloud backup only when the user
-  enabled cloud fallback (configuring an API key alone never turns
-  cloud into a command path);
-* ``local_only`` -- cloud device-control commands for that device are
-  prohibited, and a merged device is not cloud-polled either (local
-  state is authoritative).  A cloud-*only* device under Local only
-  still polls read-only so its entity can show state, but control is
-  refused; remove the cloud entry to stop all cloud traffic;
-* ``cloud_only`` -- cloud control for *that device only*; other
-  devices keep their own setting.  Local is never used as a silent
-  fallback for that device.
+* ``automatic`` (default, local first) -- local preferred; when cloud
+  credentials are configured, cloud is the backup with no second
+  fallback toggle.  Without credentials it is purely local.  Legacy
+  entries that had the old fallback toggle off keep backup off until
+  the user explicitly saves the cloud options (conservative
+  migration; never silently broadened);
+* ``local_only`` -- a bounded, read-only cloud discovery phase at
+  startup/reload only (when credentials are configured), then zero
+  cloud control, state polling, scene/metadata downloads or periodic
+  inventory refresh for Local-only devices, on every path.  A
+  cloud-only device discovered at startup is honestly unavailable
+  for control, never silently cloud-controlled.  Discovery failure
+  does not break local entries;
+* ``cloud_only`` -- advanced compatibility override: cloud control
+  for *that device only*; other devices keep their own setting.
+  Local is never used as a silent fallback for that device.
 
 Preferences are per device (``device_connection_preferences`` in the
 cloud entry options, or the local entry's own preference), inheriting
@@ -32,13 +37,14 @@ provenance store), so a delayed stale cloud poll never overwrites a
 newer confirmed local result.
 
 Unmerged look-alike duplicates keep the previous local-wins behaviour:
-skipped unless cloud fallback is enabled, in which case a separately
+skipped unless cloud backup is resolved on, in which case a separately
 labelled cloud fallback entity is created.  That labelled entity is an
 explicit target; automatic failover happens only for merged devices.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
@@ -65,7 +71,7 @@ from .cloud_api import (
     poll_interval_seconds,
     rgb_tuple_to_int,
 )
-from .const import CONF_API_KEY, CONF_CLOUD_FALLBACK, CONF_CONNECTION_PREFERENCE, DOMAIN
+from .const import CONF_API_KEY, CONF_CONNECTION_PREFERENCE, DOMAIN
 from .routing import (
     DEVICE_PREFERENCES_OPTION,
     VERIFIED_LINKS_OPTION,
@@ -78,8 +84,11 @@ from .routing import (
     RouteCommandError,
     RoutedCommand,
     UnifiedDeviceRouter,
+    automatic_backup_migration_restricted,
     cloud_identity,
     cloud_control_permitted,
+    cloud_traffic_permitted,
+    resolve_cloud_backup_enabled,
     identity_key,
     local_identity,
     normalize_identifier,
@@ -111,6 +120,11 @@ _LOGGER = logging.getLogger(__name__)
 
 # How often the account device list is re-fetched (rate-limit aware).
 DISCOVERY_REFRESH_SECONDS = 900.0
+
+# Bounded Local-only startup discovery: one read-only inventory phase
+# per startup/reload, closed on success, error, timeout or
+# cancellation, and never reopened by commands or refreshes.
+STARTUP_DISCOVERY_TIMEOUT_SECONDS = 30.0
 
 # Local appliance control keys -> candidate cloud capability instances.
 # A command is only supported via cloud when the account device
@@ -257,6 +271,9 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         self._last_partition_key: Any = None
         self._last_discovery = 0.0
         self._new_device_callbacks: list[Callable[[list[CloudDevice]], None]] = []
+        self._startup_discovery_open = True
+        self.startup_discovery_status = "pending"
+        self.startup_discovery_error: str | None = None
         self.last_command_route: str | None = None
         self.last_route_reason: str | None = None
         # Routers are shared with the registry so local entities,
@@ -270,8 +287,40 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
 
     # -- preferences ---------------------------------------------------------
     @property
+    def cloud_backup_enabled(self) -> bool:
+        """Automatic cloud backup, resolved with conservative migration."""
+        return resolve_cloud_backup_enabled(self.entry.options)
+
+    @property
     def cloud_fallback_enabled(self) -> bool:
-        return bool(self.entry.options.get(CONF_CLOUD_FALLBACK, False))
+        """Back-compat alias: resolved Automatic cloud backup."""
+        return self.cloud_backup_enabled
+
+    @property
+    def automatic_backup_migration_restricted(self) -> bool:
+        return automatic_backup_migration_restricted(self.entry.options)
+
+    @property
+    def startup_discovery_open(self) -> bool:
+        return self._startup_discovery_open
+
+    def _periodic_cloud_reads_allowed(self) -> bool:
+        """Periodic inventory/state reads may run at all.
+
+        False when the entry is Local only, or every known account
+        device resolves to Local only: after the bounded startup
+        discovery phase there is zero periodic cloud traffic.  In a
+        mixed entry, reads serve the non-Local-only devices only;
+        Local-only devices are individually skipped everywhere.
+        """
+        if self.connection_preference is ConnectionPreference.LOCAL_ONLY:
+            return False
+        if self._account_devices and all(
+            self.preference_for(d) is ConnectionPreference.LOCAL_ONLY
+            for d in self._account_devices
+        ):
+            return False
+        return True
 
     @property
     def connection_preference(self) -> ConnectionPreference:
@@ -315,7 +364,7 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
 
         ``cloud_only`` is explicit cloud use, so local-wins hiding is
         off for unmerged devices.  ``local_only`` never creates cloud
-        control copies.  ``automatic`` follows the fallback toggle.
+        control copies.  ``automatic`` follows resolved cloud backup.
         Merged devices are never copies either way: one entity set.
         """
         preference = self.connection_preference
@@ -323,7 +372,7 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             return True
         if preference is ConnectionPreference.LOCAL_ONLY:
             return False
-        return self.cloud_fallback_enabled
+        return self.cloud_backup_enabled
 
     def _fallback_for(self, device: CloudDevice) -> bool:
         preference = self.preference_for(device)
@@ -331,17 +380,18 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             return True
         if preference is ConnectionPreference.LOCAL_ONLY:
             return False
-        return self.cloud_fallback_enabled
+        return self.cloud_backup_enabled
 
     def cloud_control_allowed_for(self, device: CloudDevice) -> bool:
         """Whether a cloud control command may be sent to this device."""
         preference = self.preference_for(device)
         if device.device in self.merged_devices:
-            # Merged: Automatic backup requires the fallback opt-in.
+            # Merged: Automatic backup requires resolved backup (new
+            # entries: Automatic itself; legacy: old toggle until confirmed).
             return cloud_control_permitted(
                 preference,
                 cloud_configured=True,
-                cloud_backup_enabled=self.cloud_fallback_enabled,
+                cloud_backup_enabled=self.cloud_backup_enabled,
             )
         # Cloud-only / labelled fallback entities are explicit targets.
         return cloud_control_permitted(
@@ -366,7 +416,7 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         router.preference = self.preference_for(device)
         router.cloud_configured = True
         router.cloud_backup_enabled = (
-            self.cloud_fallback_enabled
+            self.cloud_backup_enabled
             if device.device in self.merged_devices
             else True
         )
@@ -458,7 +508,17 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 None,
             ),
             "cloud_control_allowed": self.cloud_control_allowed,
-            "cloud_fallback_enabled": self.cloud_fallback_enabled,
+            "cloud_backup_enabled": self.cloud_backup_enabled,
+            "cloud_fallback_enabled": self.cloud_backup_enabled,
+            "automatic_backup_migration_restricted": (
+                self.automatic_backup_migration_restricted
+            ),
+            "startup_discovery": {
+                "status": self.startup_discovery_status,
+                "gate_open": self._startup_discovery_open,
+                "error": self.startup_discovery_error,
+            },
+            "periodic_cloud_reads_allowed": self._periodic_cloud_reads_allowed(),
             "merged_device_count": len(self.merged_devices),
             "devices": devices,
         }
@@ -594,10 +654,10 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
                 "merged into the local entity set with routed commands",
                 len(merged_devices),
             )
-        poll_count = len(self.devices) + len(
+        poll_count = len(
             [
                 d
-                for d in self.merged_devices.values()
+                for d in [*self.devices.values(), *self.merged_devices.values()]
                 if self.preference_for(d) is not ConnectionPreference.LOCAL_ONLY
             ]
         )
@@ -654,11 +714,71 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             self._apply_partition()
 
     async def async_discover(self) -> None:
-        """Fetch the account device list and apply local-wins/merge partition."""
+        """Fetch the account device list and apply local-wins/merge partition.
+
+        The first call after construction is the bounded startup
+        discovery phase: read-only inventory only, time-bounded, and
+        the gate closes on success, error, timeout or cancellation.
+        Under Local only a startup discovery failure (auth, rate
+        limit, offline, timeout) is recorded and swallowed so local
+        entries keep loading and controlling; no retry task is left
+        behind.  Later calls are periodic inventory refresh and are
+        refused (zero cloud traffic) when every device is Local only.
+        """
+        startup = self._startup_discovery_open and not self._discovered
+        if not startup and not self._periodic_cloud_reads_allowed():
+            return
+        if startup and not cloud_traffic_permitted(
+            self.connection_preference,
+            "discovery",
+            startup_discovery_open=self._startup_discovery_open,
+        ):
+            self._startup_discovery_open = False
+            self.startup_discovery_status = "skipped"
+            return
         try:
-            found = await self.client.async_get_devices()
-        except CloudAuthError as err:
-            raise ConfigEntryAuthFailed("Govee API key was rejected") from err
+            if startup:
+                try:
+                    found = await asyncio.wait_for(
+                        self.client.async_get_devices(),
+                        timeout=STARTUP_DISCOVERY_TIMEOUT_SECONDS,
+                    )
+                except TimeoutError as err:
+                    raise CloudApiError(
+                        "Govee cloud startup discovery timed out"
+                    ) from err
+            else:
+                found = await self.client.async_get_devices()
+        except asyncio.CancelledError:
+            if startup:
+                self.startup_discovery_status = "cancelled"
+            raise
+        except Exception as err:
+            if startup:
+                self.startup_discovery_status = "failed"
+                self.startup_discovery_error = type(err).__name__
+                if (
+                    self.connection_preference
+                    is ConnectionPreference.LOCAL_ONLY
+                ):
+                    _LOGGER.warning(
+                        "Local-only startup cloud discovery failed (%s); "
+                        "local control continues without cloud",
+                        type(err).__name__,
+                    )
+                    return
+            if isinstance(err, CloudAuthError):
+                raise ConfigEntryAuthFailed(
+                    "Govee API key was rejected"
+                ) from err
+            raise
+        finally:
+            if startup:
+                # The gate always closes, whatever happened above.
+                self._startup_discovery_open = False
+        if startup:
+            self.startup_discovery_status = "ok"
+            self.startup_discovery_error = None
         # Preserve state/objects for retained devices across rediscovery.
         existing = {**self.devices, **self.merged_devices}
         self._account_devices = [existing.get(d.device, d) for d in found]
@@ -672,6 +792,16 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
         self._apply_partition()
 
     async def _async_update_data(self) -> dict[str, CloudDevice]:
+        if self._discovered and not self._periodic_cloud_reads_allowed():
+            # Local only after startup discovery: zero periodic cloud
+            # reads.  Local partition changes still apply locally.
+            if self._partition_key(self._local_entries()) != self._last_partition_key:
+                self._apply_partition()
+            return self.devices
+        if not self._discovered and not self._startup_discovery_open:
+            # Startup discovery already failed/closed (Local only):
+            # never reopen cloud access from a periodic refresh.
+            return self.devices
         if time.monotonic() < self._backoff_until:
             raise UpdateFailed("Govee cloud rate limit backoff in effect")
         try:
@@ -684,12 +814,10 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             poll_errors: list[Exception] = []
             polled = 0
             for device in [*self.devices.values(), *self.merged_devices.values()]:
-                if (
-                    device.device in self.merged_devices
-                    and self.preference_for(device) is ConnectionPreference.LOCAL_ONLY
-                ):
-                    # Local only merged device: no cloud control and no
-                    # cloud polling; local state is authoritative.
+                if self.preference_for(device) is ConnectionPreference.LOCAL_ONLY:
+                    # Local only: no cloud control and no cloud state
+                    # polling after startup discovery, merged or not.
+                    # A cloud-only device stays honestly unavailable.
                     continue
                 requested_at = time.time()
                 # Causality (S3): a poll requested before a command
@@ -1047,7 +1175,8 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             self.last_route_reason = (
                 "Local only: cloud device control is prohibited"
                 if preference is ConnectionPreference.LOCAL_ONLY
-                else "Automatic: cloud backup is not enabled for this device"
+                else "Automatic: cloud backup is off for this legacy entry "
+                "until the cloud options are saved to confirm it"
             )
             _LOGGER.warning("Cloud control blocked by connection preference")
             raise _PreSendHomeAssistantError(
@@ -1141,6 +1270,22 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
             command_generation=(command_generation if command_generation is not None else router.command_generation), expectation=True,
         )
         self.async_set_updated_data(self.devices)
+
+    async def async_get_scenes(self, device: CloudDevice):
+        """Cloud scene catalogue read, policy-guarded at the boundary.
+
+        Under Local only this is a download and is refused with zero
+        cloud requests, including explicit refreshes.
+        """
+        if not cloud_traffic_permitted(
+            self.preference_for(device),
+            "scenes",
+            startup_discovery_open=self._startup_discovery_open,
+        ):
+            raise _PreSendHomeAssistantError(
+                "Local only: cloud scene downloads are prohibited"
+            )
+        return await self.client.async_get_scenes(device)
 
     # -- cloud adapter capability contract ----------------------------------
     @staticmethod

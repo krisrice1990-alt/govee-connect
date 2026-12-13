@@ -1,6 +1,6 @@
 # Connection routing: Automatic / Local only / Cloud only
 
-Version 0.6.4. Govee Connect prefers local control. Cloud is optional: local setup and
+Version 0.6.5. Govee Connect prefers local control. Cloud is optional: local setup and
 control never require an API key, and configuring cloud never silently
 turns it into the command path.
 
@@ -30,8 +30,8 @@ Identity is verified only (`routing.same_device`):
   ("Same physical device as: …"), which is stored as an explicit
   verified mapping.
 - An unmerged look-alike duplicate keeps the previous behaviour:
-  local wins and the cloud copy is skipped, unless cloud fallback is
-  enabled for that device, in which case a separately labelled
+  local wins and the cloud copy is skipped, unless cloud backup
+  applies for that device, in which case a separately labelled
   "Cloud fallback" entity is created as an explicit target. That
   labelled entity is not automatic failover; automatic failover is
   the merged single-entity path above.
@@ -40,7 +40,7 @@ Cloud-only devices keep their cloud entities and IDs unchanged.
 Local-only devices keep their local entities and direct local command
 path unchanged.
 
-## The three preferences (per device)
+## Two primary modes, plus an advanced override (per device)
 
 Each device has its own connection preference: **Automatic**,
 **Local only**, or **Cloud only**. Set it per device in the cloud
@@ -53,29 +53,34 @@ already store, so migration is automatic and changes no IDs. Entries
 with nothing stored default to **Automatic**.
 
 - **Automatic (recommended)** — prefer a proven healthy local route
-  (LAN, then Bluetooth, per operation/capability). For a merged
-  device, cloud may act as backup only when the user has also enabled
-  cloud fallback; having an API key alone does not enable cloud
-  commands as backup, and a capability no local path supports uses
-  cloud only under the same opt-in.
-- **Local only** — for that device, cloud device-control commands are
-  prohibited and are never sent, including as fallback. A merged
-  Local only device is not cloud-polled either; local state is
-  authoritative. A cloud-*only* device under Local only still polls
-  read-only so its entity can show state, but control is refused with
-  a clear error; remove the cloud entry to stop all cloud traffic.
-- **Cloud only** — cloud control for **that device only**; every other
+  (LAN, then Bluetooth, per operation/capability). A configured
+  cloud account is the backup; there is no second fallback toggle.
+  With no cloud account configured, Automatic is purely local and
+  setup/control need no account or API key.
+- **Local only** — if a cloud account is configured, one bounded
+  read-only discovery (device inventory, 30 s cap) runs at
+  startup/reload so devices can be identified and merged; the
+  gate then closes on success, failure, timeout or cancellation.
+  After that: zero cloud control, zero periodic state/inventory
+  polling and zero downloads for that device, on every path
+  (entities, services, scene/effect requests, explicit refresh).
+  A cloud-*only* device under Local only is shown unavailable
+  instead of being cloud-polled. Discovery failure (auth, rate
+  limit, offline, timeout) is recorded in diagnostics and never
+  blocks local control.
+- **Cloud only (advanced)** — cloud control for **that device only**; every other
   device keeps its own setting. Local is never used as a silent
   fallback for that device: if cloud is not configured or unusable,
   the command fails with that reason. The single (local) entity set
   remains; its commands go via cloud.
 
-**Local only is not a blanket "no internet" guarantee.** It prohibits
-cloud *device-control commands* (and, for merged devices, cloud state
-polling). Separate optional downloads (for example scene/catalogue
-libraries fetched when uncached) are not device control and are
-documented separately where they occur; they must be exposed and
-disable-able on their own, not hidden behind this preference.
+**Migration is conservative.** Entries created before 0.6.5 keep
+their stored setting exactly: an old Automatic entry with cloud
+fallback off (or unset) does not gain cloud backup silently —
+diagnostics flag it as migration-restricted — until the user
+saves the cloud options once, which confirms the new Automatic
+meaning. Local only entries are never reset. New cloud entries
+store the new semantics directly and have no fallback toggle.
 
 ## Route selection, hysteresis, backoff
 
@@ -95,8 +100,8 @@ otherwise the existing direct local path runs unchanged.
   the moment a preferred route reappears. A failed current route loses
   dwell protection immediately.
 - A merged entity stays available when local is down but an enabled
-  cloud route can take the command (Automatic with cloud fallback
-  enabled, or Cloud only). Local only never makes an entity available
+  cloud route can take the command (Automatic with cloud backup,
+  or Cloud only). Local only never makes an entity available
   via cloud.
 - Every decision carries a human reason (e.g. `LAN`,
   `Cloud backup: Bluetooth attempt outcome was rejected`,

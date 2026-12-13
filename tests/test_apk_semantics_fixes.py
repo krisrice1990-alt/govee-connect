@@ -8,9 +8,10 @@ Pins the evidenced fixes only:
   CT is not claimed.
 - H5107: humidity-calibration flag is bit2 (0x04), long-life
   bit1 (0x02), gateway warning = not bit3 (0x08).
-- Generic lights: 398 catalogue-derived (64+334), 439 total;
-  sibling rows H5161/H618C/H617F source-derived; H1232/H1252/
-  H6138 basic-only with richer evidence recorded not ported.
+- Generic lights: 396 catalogue-derived (64+332), 439 total;
+  sibling rows H5161/H618C/H617F source-derived; H6138 basic-only
+  with richer evidence recorded not ported; H1232/H1252 explicit
+  experimental ceiling profiles (2026-12-13).
 - Appliance builders refuse unevidenced combinations.
 - Licences/NOTICE: Bluetooth-Devices is Apache-2.0, not MIT.
 
@@ -176,22 +177,23 @@ class H5107Tests(unittest.TestCase):
 
 
 class GenericLightTests(unittest.TestCase):
-    def test_recount_398_generic_439_total(self):
+    def test_recount_396_generic_439_total(self):
         legacy = _tuple_strings(CONST["_LEGACY_GENERIC_RGB_MODELS"])
         homebridge = _tuple_strings(
             CONST["_HOMEBRIDGE_DEFAULT_BLE_RGB_MODELS"])
         self.assertEqual(len(legacy), 64)
-        self.assertEqual(len(homebridge), 334)
+        self.assertEqual(len(homebridge), 332)
         generic = set(legacy) | set(homebridge)
-        self.assertEqual(len(generic), 398)
+        self.assertEqual(len(generic), 396)
         explicit = [k.value for k in CONST["MODEL_PROFILES"].keys
                     if isinstance(k, ast.Constant)]
         self.assertEqual(len(explicit), 39)
         self.assertFalse(set(explicit) & generic)
-        # + H3001 + H615B specials added after the dict.
-        self.assertEqual(len(explicit) + len(generic) + 2, 439)
-        for model in ("H1232", "H1252", "H6138"):
-            self.assertIn(model, generic)
+        # + H3001 + H615B specials + H1232/H1252 ceiling profiles.
+        self.assertEqual(len(explicit) + len(generic) + 2 + 2, 439)
+        self.assertIn("H6138", generic)
+        for model in ("H1232", "H1252"):
+            self.assertNotIn(model, generic)
 
     def test_generic_catalogue_derived_not_supported(self):
         self.assertIn(
@@ -221,11 +223,10 @@ class GenericLightTests(unittest.TestCase):
     def test_light_family_counts_and_registry(self):
         rows = {r.family: r.models
                 for r in light_family.FAMILY_VERDICTS}
-        self.assertEqual(rows["ble_legacy_generic_rgb"], 398)
+        self.assertEqual(rows["ble_legacy_generic_rgb"], 396)
         self.assertEqual(
-            rows["ble_scene_music_segment_generic"], 398)
-        for model in ("H1232", "H1252", "H6138", "H618C",
-                      "H617F", "H5161"):
+            rows["ble_scene_music_segment_generic"], 396)
+        for model in ("H6138", "H618C", "H617F", "H5161"):
             self.assertIn(
                 model, light_family.KNOWN_RICHER_EVIDENCE_NOT_PORTED)
 

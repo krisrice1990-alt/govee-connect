@@ -637,6 +637,9 @@
     },
     {
       "local_name": "H516*"
+    },
+    {
+      "local_name": "R5112*"
     }
   ],
   "codeowners": [
@@ -664,5 +667,5 @@
     "govee-local-api>=3.1.0",
     "requests>=2.31.0"
   ],
-  "version": "0.6.4"
+  "version": "0.6.5"
 }

@@ -202,6 +202,21 @@ class _SegmentMixin(_CoordinatorBase):
             red, green, _ = next(iter(colors))
             return red >= 200 and green >= 100
 
+        if profile.supports_ceiling_zone_frames:
+            # No segment readback grammar is evidenced for the
+            # ceiling models: write once, mark optimistic, never
+            # claim confirmation or replay on uncertainty.
+            async with async_control_intent(self, ControlIntent.USER):
+                await self.send_command(packet)
+            colours = list(self.segment_colors)
+            for index in selected:
+                colours[index] = kelvin_companion_rgb(static.kelvin, profile)
+            self.mark_segment_state_optimistic(colours=colours)
+            if static.whole_strip:
+                self.color_temp_kelvin = static.kelvin
+                self.color_temp_kelvin_source = "retained"
+            self.async_set_updated_data(self.data or {})
+            return
         started = time.monotonic()
         rounds = 0
         outcome = "failed"
@@ -347,6 +362,20 @@ class _SegmentMixin(_CoordinatorBase):
         """
         resolved: list[SegmentColorGroup] = [(list(segments), rgb) for segments, rgb in groups]
         packets = build_segment_paint(resolved, self.model, profile=self.profile)
+        if self.profile.supports_ceiling_zone_frames:
+            # Optimistic only (no evidenced readback); a failed
+            # later group leaves earlier groups applied, reported
+            # by the raised error, never rolled back or resent.
+            async with async_control_intent(self, ControlIntent.USER):
+                for packet in packets:
+                    await self.send_command(packet)
+            colours = list(self.segment_colors)
+            for segments, rgb in resolved:
+                for segment in segments:
+                    colours[segment - 1] = rgb
+            self.mark_segment_state_optimistic(colours=colours)
+            self.async_set_updated_data(self.data or {})
+            return
         expected_colors = {segment - 1: rgb for segments, rgb in resolved for segment in segments}
         expected_brightness: list[int] | None = None
         attempted = False
@@ -398,6 +427,15 @@ class _SegmentMixin(_CoordinatorBase):
         segments = list(segments)
         value = max(0, min(100, brightness))
         packet = build_segment_brightness(segments, value, self.model, profile=self.profile)
+        if self.profile.supports_ceiling_zone_frames:
+            async with async_control_intent(self, ControlIntent.USER):
+                await self.send_command(packet)
+            levels = list(self.segment_brightness)
+            for segment in segments:
+                levels[segment - 1] = value
+            self.mark_segment_state_optimistic(brightness=levels)
+            self.async_set_updated_data(self.data or {})
+            return
         expected_brightness = {segment - 1: value for segment in segments}
         expected_colors: list[tuple[int, int, int]] | None = None
         attempted = False

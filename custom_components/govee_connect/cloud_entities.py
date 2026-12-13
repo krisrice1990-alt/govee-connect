@@ -30,6 +30,7 @@ from .cloud_api import (
 from .cloud_coordinator import GoveeCloudCoordinator
 from .routing import (
     CommandKind,
+    ConnectionPreference,
     Operation,
     Route,
     RouteCommandError,
@@ -68,6 +69,11 @@ class _CloudEntity(CoordinatorEntity[GoveeCloudCoordinator]):
             and device is not None
             and device.online is not False
             and self._live_capability() is not None
+            # Local only: a cloud-only device has no local control
+            # path and is not cloud-polled after startup discovery,
+            # so it is honestly unavailable, never cloud-controlled.
+            and self.coordinator.preference_for(device)
+            is not ConnectionPreference.LOCAL_ONLY
         )
 
     def _live_capability(self) -> Capability | None:

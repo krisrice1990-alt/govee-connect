@@ -5,10 +5,13 @@ unit-tested offline and reused by every transport lane.
 
 Product rules implemented here (see docs/ROUTING.md):
 
-* Three connection preferences: ``automatic`` (prefer a healthy local
-  route; configured *and* enabled cloud may act as backup),
-  ``local_only`` (cloud device-control commands are prohibited), and
-  ``cloud_only`` (cloud control is used explicitly).
+* Two primary connection modes plus an advanced override:
+  ``automatic`` (default; prefer a healthy local route, configured
+  cloud may act as backup with no second fallback toggle),
+  ``local_only`` (bounded read-only cloud discovery at startup/reload
+  only, then no cloud control, polling or downloads), and
+  ``cloud_only`` (advanced compatibility override; cloud control is
+  used explicitly).
 * Routes are chosen per operation/capability, not per SKU: a candidate
   route only counts when it is available, supports the operation, and
   is not in failure backoff.
@@ -82,6 +85,9 @@ __all__ = [
     "parse_verified_links",
     "resolve_device_preference",
     "cloud_control_permitted",
+    "cloud_traffic_permitted",
+    "resolve_cloud_backup_enabled",
+    "automatic_backup_migration_restricted",
     "may_retry_via_other_transport",
     "merge_state",
     "merge_state_dict",
@@ -123,9 +129,11 @@ def cloud_control_permitted(
 
     ``local_only`` never permits it.  ``cloud_only`` permits it when
     cloud is configured (the user asked for cloud explicitly).
-    ``automatic`` permits cloud backup only when cloud is configured
-    *and* the user enabled backup; configuring an API key alone does
-    not silently turn cloud into a command path.
+    ``automatic`` permits cloud backup when cloud is configured and
+    backup is resolved on by :func:`resolve_cloud_backup_enabled`
+    (new entries: selecting Automatic is the authorization; legacy
+    entries keep their old fallback toggle until the user confirms
+    the new semantics in options).
     """
     pref = parse_preference(preference)
     if pref is ConnectionPreference.LOCAL_ONLY or not cloud_configured:
@@ -133,6 +141,61 @@ def cloud_control_permitted(
     if pref is ConnectionPreference.CLOUD_ONLY:
         return True
     return bool(cloud_backup_enabled)
+
+
+def resolve_cloud_backup_enabled(options: Mapping[str, Any] | None) -> bool:
+    """Whether Automatic may use configured cloud as backup.
+
+    New-semantics entries carry ``automatic_cloud_backup`` (written by
+    new cloud setup or an explicit cloud-options save): its value
+    decides, and no second fallback toggle exists.  Legacy entries
+    without the marker keep their old ``cloud_fallback`` value
+    exactly, so an old Automatic + fallback-off installation is
+    never silently broadened by an upgrade.
+    """
+    opts = options or {}
+    if "automatic_cloud_backup" in opts:
+        return bool(opts.get("automatic_cloud_backup"))
+    return bool(opts.get("cloud_fallback", False))
+
+
+def automatic_backup_migration_restricted(
+    options: Mapping[str, Any] | None,
+) -> bool:
+    """True for a legacy entry whose Automatic backup stays off.
+
+    Such an entry predates the two-mode policy and had cloud fallback
+    off (or unset); backup stays off until the user explicitly saves
+    the cloud options form, which writes the new-semantics marker.
+    """
+    opts = options or {}
+    return "automatic_cloud_backup" not in opts and not bool(
+        opts.get("cloud_fallback", False)
+    )
+
+
+def cloud_traffic_permitted(
+    preference: ConnectionPreference | str | None,
+    kind: str,
+    *,
+    startup_discovery_open: bool = False,
+) -> bool:
+    """Whether one class of cloud traffic may leave the machine.
+
+    ``kind`` is ``discovery`` (read-only account inventory),
+    ``state`` (device-state polling), ``control``, ``scenes`` or
+    ``download``.  Under ``local_only`` the only permitted cloud
+    traffic is read-only discovery while the bounded startup/reload
+    discovery phase is open; after it closes every kind is refused,
+    including explicit scene-library refreshes.  Automatic and the
+    Cloud-only override permit traffic here; Automatic *control*
+    additionally requires resolved cloud backup
+    (:func:`cloud_control_permitted`).
+    """
+    pref = parse_preference(preference)
+    if pref is not ConnectionPreference.LOCAL_ONLY:
+        return True
+    return kind == "discovery" and startup_discovery_open
 
 
 class Route(StrEnum):

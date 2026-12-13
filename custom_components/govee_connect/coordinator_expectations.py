@@ -21,6 +21,19 @@ def expectations_from_packet(
 ) -> dict[str, Any]:
     """Map an outgoing command to the optimistic fields its replies should confirm."""
     profile = profile or get_profile(model)
+    if profile.supports_ceiling_zone_frames:
+        static = parse_static_write(packet, model, profile=profile)
+        if static is not None and static.whole_strip:
+            # Whole-fixture ceiling write: optimistic only, no
+            # readback grammar is evidenced for these models.
+            if static.kelvin is not None:
+                return {"color_temp_kelvin": static.kelvin}
+            if static.rgb is not None:
+                return {"rgb_color": static.rgb}
+            if static.brightness_pct is not None:
+                return {"brightness_pct": static.brightness_pct}
+        if static is not None:
+            return {}
     if profile.supports_h60b0_native_frames and is_h60b0_native_frame(packet):
         kelvin = parse_h60b0_ct_frame(packet)
         # Ripple/music carry no optimistic light fields; their

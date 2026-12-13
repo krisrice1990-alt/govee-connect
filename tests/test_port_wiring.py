@@ -400,10 +400,13 @@ class StringsAndVersionTests(unittest.TestCase):
             data["config"]["step"]["cloud"]["data_description"],
             data["options"]["step"]["init"]["data_description"],
         ):
-            text = section["cloud_fallback"]
-            self.assertNotIn("cloud copies", text)
-            self.assertIn("merged", text)
+            # Two-mode policy: no second fallback toggle field; the
+            # preference description carries the backup wording.
+            self.assertNotIn("cloud_fallback", section)
+            text = section["connection_preference"]
+            self.assertIn("local first", text)
             self.assertIn("backup", text)
+            self.assertIn("Local only", text)
         options = data["options"]["step"]["init"]
         self.assertIn("device_connection_preferences", options["data"])
         self.assertIn("verified_device_links", options["data"])

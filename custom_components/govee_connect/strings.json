@@ -33,6 +33,12 @@
       },
       "h60b0_bottom_light": {
         "name": "Bottom light"
+      },
+      "ceiling_main_light": {
+        "name": "Main light"
+      },
+      "ceiling_ring_light": {
+        "name": "Ring light"
       }
     },
     "number": {
@@ -125,7 +131,7 @@
           "transport": "Connection type"
         },
         "data_description": {
-          "transport": "Local devices are labelled Local. Cloud devices are labelled Cloud. If a device is verified as the same physical device on both, it is merged into one entity set and local wins; cloud backup for a merged device needs cloud fallback on."
+          "transport": "Local devices are labelled Local. Cloud devices are labelled Cloud. Automatic is local first with configured cloud as backup; Local only uses cloud discovery at startup only, then no cloud traffic."
         }
       },
       "manual_ble": {
@@ -179,13 +185,11 @@
         "description": "Only for devices with no local path. Paste a Govee Developer API key from the Govee Home app (About → Apply for API Key). Never enter your Govee account password here — it is not asked for and not used. Warning: asking Govee for a new API key cancels older keys. A device verified as the same physical device locally and in the cloud is merged into one entity set (local wins); cloud backup for it needs cloud fallback on.",
         "data": {
           "api_key": "Govee Developer API key",
-          "connection_preference": "Connection preference",
-          "cloud_fallback": "Cloud fallback for local devices"
+          "connection_preference": "Connection preference"
         },
         "data_description": {
           "api_key": "Stored only in this Home Assistant config entry and hidden in diagnostics.",
-          "connection_preference": "Automatic (recommended) prefers a healthy local route and permits cloud backup only when it is configured and enabled. Local only never sends cloud device-control commands (separate optional downloads such as scene libraries are not device control). Cloud only uses cloud control explicitly.",
-          "cloud_fallback": "Off by default. When on, a device verified as the same physical device locally and in the cloud is merged into one entity set and the cloud route may act as backup under Automatic; an unmerged look-alike instead gets a separately labelled Cloud fallback entity. Local still wins by default; never silent."
+          "connection_preference": "Automatic (recommended) is local first: healthy local routes win, and configured cloud is backup with no second toggle; without credentials it is purely local. Local only allows bounded read-only cloud discovery at startup/reload only, then no cloud control, polling or downloads (including scene-library refresh). Cloud only is an advanced override. Saving cloud options confirms Automatic cloud backup for older entries that had fallback off."
         }
       },
       "reauth_confirm": {
@@ -221,7 +225,8 @@
       "lan_model_mismatch": "The device at that IP address reports a different model than the one entered. Check the address and model.",
       "link_conflict": "That local device is already linked to another cloud device. Unlink it there first; one local device cannot be merged with two cloud devices.",
       "link_mismatch": "That local device cannot be linked to this cloud device: it is a sensor, a different model, or its verified identity differs.",
-      "scene_download_failed": "Could not download the scene library. Check internet access and try again. Local control and any previously downloaded scenes still work."
+      "scene_download_failed": "Could not download the scene library. Check internet access and try again. Local control and any previously downloaded scenes still work.",
+      "scene_download_local_only": "Local only permits no downloads, including scene-library refresh. Switch to Automatic to download, or leave the box unchecked."
     },
     "abort": {
       "already_configured": "Device is already configured",
@@ -521,7 +526,6 @@
           "fade": "Colour change fade",
           "fade_on": "Power-on fade-in",
           "fade_off": "Power-off fade-to-black",
-          "cloud_fallback": "Cloud fallback for local devices",
           "connection_preference": "Connection preference",
           "device_connection_preferences": "Per-device connection preference",
           "verified_device_links": "Verified local link",
@@ -534,11 +538,10 @@
           "fade": "Crossfade duration for an ordinary colour or colour-temperature change while the light is already on.",
           "fade_on": "Ramp-up duration when the light turns on, fading in from black.",
           "fade_off": "Fade-to-black duration before the light powers off.",
-          "cloud_fallback": "Off by default. When on, a device verified as the same physical device locally and in the cloud is merged into one entity set and the cloud route may act as backup under Automatic; an unmerged look-alike instead gets a separately labelled Cloud fallback entity. Local still wins by default; never silent.",
-          "connection_preference": "Automatic (recommended) prefers a healthy local route and permits cloud backup only when it is configured and enabled. Local only never sends cloud device-control commands (separate optional downloads such as scene libraries are not device control). Cloud only uses cloud control explicitly.",
-          "device_connection_preferences": "One field per cloud device below, labelled with the device name and model. Automatic prefers local for that device, with cloud backup only if cloud fallback is enabled. Local only never sends cloud commands to that device. Cloud only uses cloud control for that device only; every other device keeps its own setting. Devices left on the default inherit the connection preference above.",
+          "connection_preference": "Automatic (recommended) is local first: healthy local routes win, and configured cloud is backup with no second toggle; without credentials it is purely local. Local only allows bounded read-only cloud discovery at startup/reload only, then no cloud control, polling or downloads (including scene-library refresh). Cloud only is an advanced override. Saving cloud options confirms Automatic cloud backup for older entries that had fallback off.",
+          "device_connection_preferences": "One field per cloud device below, labelled with the device name and model. Automatic is local first for that device with configured cloud as backup. Local only means no cloud control, polling or downloads for that device after startup discovery. Cloud only (advanced) uses cloud control for that device only. Devices left on the default inherit the preference above.",
           "verified_device_links": "One field per cloud device that is not already merged, labelled with the device name and model. Choose a local device only if it is the same physical device; that verified link merges them into one entity set. Look-alike names or models are never merged on their own. Leave as No link to keep them separate.",
-          "download_scene_library": "Off by default and one-shot: check this and save to download the LAN scene library from Govee once (uses the internet). Scenes are then cached and work offline. Leave it unchecked for no download at all; local on/off, brightness and colour work without the library, scenes are simply unavailable until it is downloaded."
+          "download_scene_library": "Off by default and one-shot: check this and save to download the LAN scene library from Govee once (uses the internet). Not available under Local only, which permits no downloads. Scenes are then cached and work offline."
         }
       }
     }

@@ -4,7 +4,14 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from .community_ports_protocol import build_h60b0_ct_frame, parse_h60b0_ct_frame
+from .community_ports_protocol import (
+    build_ceiling_segment_brightness_frame,
+    build_ceiling_segment_color_frame,
+    build_ceiling_segment_kelvin_frame,
+    build_h60b0_ct_frame,
+    parse_ceiling_static_write,
+    parse_h60b0_ct_frame,
+)
 from .const import WHOLE_BULB_GRAMMARS, ModelProfile, get_profile
 from .generated_protocol_adapter import build_colour_temperature, build_segment_colour, parse_command, table_kelvin_rgb
 from .generated_protocol_adapter import (
@@ -71,6 +78,8 @@ def build_segment_color(
     mask = segments_to_mask(segments, profile)
     if not profile.supports_rgb:
         raise ValueError(f"{profile.name} does not support RGB colour")
+    if profile.supports_ceiling_zone_frames:
+        return build_ceiling_segment_color_frame(mask, (red, green, blue))
     return build_segment_colour(mask, red, green, blue, model, profile=profile)
 
 
@@ -85,6 +94,8 @@ def build_segment_brightness(
     mask = segments_to_mask(segments, profile)
     if not profile.supports_segment_brightness:
         raise ValueError(f"{profile.name} does not support segment brightness")
+    if profile.supports_ceiling_zone_frames:
+        return build_ceiling_segment_brightness_frame(mask, percent)
     return build_segment_brightness_mask(mask, percent, model, profile=profile)
 
 
@@ -154,6 +165,10 @@ def build_color_temp(kelvin: int, model: str = "H617A", *, profile: ModelProfile
     if profile.supports_h60b0_native_frames:
         # H60B0 native CT frame; no companion RGB on the wire.
         return build_h60b0_ct_frame(value)
+    if profile.supports_ceiling_zone_frames:
+        # H1252 whole-fixture Kelvin = masked frame, whole mask.
+        return build_ceiling_segment_kelvin_frame(
+            profile.whole_device_mask, value, kelvin_to_rgb(value))
     return build_colour_temperature(
         value, kelvin_companion_rgb(value, profile), profile.whole_device_mask, model, profile=profile
     )
@@ -178,6 +193,8 @@ def build_segment_color_temp(
     if not profile.min_color_temp_kelvin <= kelvin <= profile.max_color_temp_kelvin:
         raise ValueError("Kelvin outside profile range")
     value = normalize_kelvin(kelvin, profile)
+    if profile.supports_ceiling_zone_frames:
+        return build_ceiling_segment_kelvin_frame(mask, value, kelvin_to_rgb(value))
     return build_colour_temperature(value, kelvin_companion_rgb(value, profile), mask, model, profile=profile)
 
 
@@ -208,6 +225,18 @@ def parse_static_write(
 ) -> ParsedStaticWrite | None:
     """Convert a generated static command into optimistic semantic state."""
     profile = profile or get_profile(model)
+    if profile.supports_ceiling_zone_frames:
+        ceiling = parse_ceiling_static_write(packet)
+        if ceiling is not None:
+            return ParsedStaticWrite(
+                operation=0x05,
+                segment_mask=ceiling.mask,
+                whole_device_mask=profile.whole_device_mask,
+                rgb=ceiling.rgb,
+                kelvin=ceiling.kelvin,
+                kelvin_companion_rgb=ceiling.white_rgb,
+                brightness_pct=ceiling.brightness_pct,
+            )
     if profile.supports_h60b0_native_frames:
         kelvin = parse_h60b0_ct_frame(packet)
         if kelvin is not None:

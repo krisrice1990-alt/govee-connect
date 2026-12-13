@@ -31,7 +31,10 @@ _TEMP_HUMID_FAMILY = frozenset({"H5053", "H5111", "H5171", "H5220"})
 PASSIVE_CLIMATE_SENSOR_MODELS = _TEMP_HUMID_6 | _TEMP_HUMID_7 | _TEMP_HUMID_9 | _TEMP_HUMID_PACKED | _TEMP_HUMID_FAMILY
 PASSIVE_PROBE_SENSOR_MODELS = frozenset({"H5181", "H5182", "H5183", "H5184", "H5185", "H5191", "H5198"})
 PASSIVE_ENVIRONMENT_SENSOR_MODELS = frozenset({"H5106", "H5140"})
-PASSIVE_DUAL_PROBE_SENSOR_MODELS = frozenset({"H5112"})
+# R5112 is the second SKU in H5112ThBroadParseImp.supportSku()
+# (sensor_family_protocol.parse_r5112_advertisement); same dual-probe
+# advertisement layout, dispatched live like H5112.
+PASSIVE_DUAL_PROBE_SENSOR_MODELS = frozenset({"H5112", "R5112"})
 PASSIVE_SIX_PROBE_SENSOR_MODELS = frozenset({"H5055"})
 PASSIVE_MULTI_SENSOR_MODELS = frozenset({"H5178"})
 PASSIVE_PRESENCE_SENSOR_MODELS = frozenset({"H5127"})
@@ -237,6 +240,8 @@ def sensor_model_from_ble_name(name: str | None) -> str | None:
     if not name:
         return None
     normalized = name.upper()
+    if "R5112" in normalized:
+        return "R5112"
     # The H5140's own reference advertisement is named ``GV5140xxxx``.
     # Unlike the other Govee names it omits the literal model-prefix H.
     if "5140" in normalized:
@@ -415,7 +420,7 @@ def parse_presence_advertisement(name: str | None, manufacturer_data: Mapping[in
 
 def parse_dual_probe_advertisement(name: str | None, manufacturer_data: Mapping[int, bytes]) -> DualProbeAdvertisement | None:
     model = sensor_model_from_ble_name(name)
-    if model != "H5112":
+    if model not in PASSIVE_DUAL_PROBE_SENSOR_MODELS:
         return None
     for payload in manufacturer_data.values():
         if len(payload) != 8:

@@ -313,6 +313,11 @@ class GoveeBLECoordinator(
         self.h60b0_top_light_on: bool | None = None
         self.h60b0_side_light_on: bool | None = None
         self.h60b0_bottom_light_on: bool | None = None
+        # H1252 ceiling zone switches (None = never set here; the
+        # aa 30 report is evidenced in the cloud push path only, so
+        # BLE state stays unknown/optimistic, never invented).
+        self.ceiling_main_light_on: bool | None = None
+        self.ceiling_ring_light_on: bool | None = None
         self.video_mode = "off"
         self.diy_code: int | None = None
         self.color_mode: ParsedMode | None = None
@@ -3114,6 +3119,26 @@ class GoveeBLECoordinator(
             # Legacy mislabelled state key: superseded by
             # h60b0_side_light_on (read as fallback only).
             self.h60b0_music_on = None  # type: ignore[attr-defined]
+        self.async_set_updated_data(self.data or {})
+
+    async def async_set_ceiling_zone_light(self, zone: int, on: bool) -> None:
+        """H1252 main/ring zone power: ``33 30 <0|1> <0|1>``.
+
+        Evidenced for H1252 only (lasswellt issue #223); H1232 zone
+        switching is not assumed from fixture resemblance.
+        """
+        names = {0: "main", 1: "ring"}
+        if zone not in names:
+            raise ValueError(f"ceiling zone must be 0 (main) or 1 (ring), got {zone!r}")
+        self._enforce_not_cloud_only(f"H1252 {names[zone]} light")
+        if not self.profile.supports_ceiling_zone_switches:
+            raise ValueError(
+                f"{self.model}: ceiling zone switch frame is evidenced "
+                "for H1252 only; refusing to guess")
+        from .community_ports_protocol import build_ceiling_zone_switch_frame
+
+        await self.send_command(build_ceiling_zone_switch_frame(zone, on))
+        setattr(self, f"ceiling_{names[zone]}_light_on", bool(on))
         self.async_set_updated_data(self.data or {})
 
     async def async_set_h60b0_side_light(self, on: bool) -> None:

@@ -92,11 +92,14 @@ def _plug_outlets(coordinator: Any) -> int | None:
 
 def _enforce_local(entity: Any, feature: str) -> None:
     """Refuse the direct local fallback under Cloud only (R4)."""
-    from .coordinator import enforce_local_command_allowed
+    from .routing import DeviceIdentity
+    from .unified_routing import enforce_not_cloud_only
 
     try:
-        enforce_local_command_allowed(
-            _entity_hass(entity), entity.coordinator.address, feature)
+        enforce_not_cloud_only(
+            _entity_hass(entity),
+            DeviceIdentity(source="bluetooth", identifier=entity.coordinator.address),
+            feature)
     except RouteCommandError as err:
         raise HomeAssistantError(str(err)) from err
 
@@ -508,6 +511,9 @@ async def async_setup_entry(
     if entry.runtime_data.profile.supports_h60b0_native_frames:
         async_add_entities([GoveeH60B0SubLightSwitch(entry, zone)
                                 for zone in ("top", "side", "bottom")])
+    if entry.runtime_data.profile.supports_ceiling_zone_switches:
+        async_add_entities([GoveeCeilingZoneSwitch(entry, zone)
+                                for zone in ("main", "ring")])
 
 
 class GoveeBLEControlSwitch(_ProjectedInstanceMixin, GoveeBLEEntity, SwitchEntity):
@@ -919,6 +925,73 @@ class GoveeH60B0SubLightSwitch(_ProjectedInstanceMixin, GoveeBLEEntity, SwitchEn
         _enforce_local(self, f"H60B0 {self._zone} light")
         try:
             await self.coordinator.async_set_h60b0_sub_light(zone, enabled)
+        except (BleakError, ValueError, TimeoutError) as error:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="device_command_failed") from error
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._set(False)
+
+
+class GoveeCeilingZoneSwitch(_ProjectedInstanceMixin, GoveeBLEEntity, SwitchEntity):
+    """H1252 main-panel / ring zone power (``33 30 <zone> <0|1>``).
+
+    Lasswellt issue #223 (MIT).  H1232 does not get these switches:
+    its zone switching is not evidenced.  No BLE readback layout is
+    evidenced (the ``aa 30`` report is cloud-push in the source), so
+    state is unknown until set from here, then optimistic.
+    """
+
+    _ZONES = {"main": 0, "ring": 1}
+
+    def __init__(self, entry: GoveeBLEConfigEntry, zone: str = "main") -> None:
+        super().__init__(entry.runtime_data)
+        if zone not in self._ZONES:
+            raise ValueError(f"unknown ceiling zone {zone!r}")
+        self._zone = zone
+        self._projection_instance_name = f"ceiling_{zone}_light"
+        self._attr_name = "Main light" if zone == "main" else "Ring light"
+        self._attr_translation_key = f"ceiling_{zone}_light"
+        self._attr_unique_id = (
+            f"{self.coordinator.address.replace(':', '').lower()}"
+            f"_ceiling_{zone}_light"
+        )
+        self._attr_device_info = self.coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        return (
+            self.coordinator.profile.supports_ceiling_zone_switches
+            and (super().available or _cloud_available(self))
+        )
+
+    def _local_instance_value(self) -> bool | None:
+        return getattr(self.coordinator, f"ceiling_{self._zone}_light_on", None)
+
+    @property
+    def is_on(self) -> bool | None:
+        projected = self._projected_is_on
+        return projected if projected is not None else self._local_instance_value()
+
+    async def _set(self, enabled: bool) -> None:
+        zone = self._ZONES[self._zone]
+        command = RoutedCommand(
+            operation=Operation(f"ceiling_{self._zone}_light", CommandKind.ABSOLUTE),
+            instance=f"ceiling_{self._zone}_light",
+            value=1 if enabled else 0,
+        )
+        if await _dispatch(
+            self, command,
+            lambda: self.coordinator.async_set_ceiling_zone_light(zone, enabled),
+        ):
+            return
+        _enforce_local(self, f"H1252 {self._zone} light")
+        try:
+            await self.coordinator.async_set_ceiling_zone_light(zone, enabled)
         except (BleakError, ValueError, TimeoutError) as error:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

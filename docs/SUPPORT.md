@@ -1,7 +1,8 @@
 # Govee Connect support matrix
 
-Version 0.6.4 beta. **Nothing in this matrix is claimed hardware-proven
-by this project yet.** "Listed" means the model or category appears in
+Version 0.6.5 beta. **One model is hardware-verified by this
+project: H613E (RGB + 5000 K). Nothing else in this matrix is
+claimed hardware-proven.** "Listed" means the model or category appears in
 upstream catalogues, the Govee app, or protocol research. A row only
 becomes "hardware-proven" after it works on a real device in a real
 Home Assistant, with the model, transport and date recorded.
@@ -27,13 +28,18 @@ connects: **Local — Bluetooth**, **Local — LAN (Wi-Fi)**, or
 physical device locally and in the cloud (LAN device-id match, or
 a user-confirmed Bluetooth link; look-alikes never merge) is
 merged into one entity set, and commands route per that device's
-own connection preference — **Automatic** (prefer local; cloud
-backup only with cloud fallback on), **Local only** (never send
-cloud commands to that device), or **Cloud only** (that device
-only; others keep their own setting) — set per device in the
+own connection preference. Two primary modes — **Automatic**
+(local first; a configured cloud account is the backup, no
+second toggle; no account means purely local) and **Local
+only** (one bounded read-only cloud discovery at startup/
+reload if an account is configured, then no cloud control,
+polling or downloads for that device) — plus **Cloud only**
+as an advanced per-device override. Pre-0.6.5 entries keep
+their old setting exactly until the cloud options are saved
+once; Local only is never reset by migration. Set per device in the
 cloud entry's options or on a local entry's own options. An
 unmerged look-alike keeps the older behaviour: local wins and the
-cloud copy is skipped, unless cloud fallback is on, in which case
+cloud copy is skipped, unless cloud backup applies, in which case
 it gets a separately labelled **Cloud fallback** entity. The
 split is reconciled continuously: adding a local device later
 merges/yields its cloud copy, removing it brings the cloud
@@ -41,9 +47,11 @@ entities back with the same IDs, and devices newly added to the
 Govee account are discovered on a periodic refresh (about every
 15 minutes) — no reload needed. Uncertain command outcomes are
 never blindly resent through another transport. Local only
-refuses cloud device-control commands (read-only polling for
-cloud-only devices continues if a cloud entry exists) and is not
-a blanket no-internet guarantee. The LAN scene
+refuses cloud control, polling and downloads after the bounded
+startup discovery; a cloud-only device under Local only is
+shown unavailable rather than cloud-polled. Explicit scene
+library refresh under Local only is refused with zero cloud
+traffic. The LAN scene
 library is **cache-only by default**: startup and local control never
 download anything. Scenes are downloaded only when the user checks
 "Download/refresh scene library now" in the LAN device's options and
@@ -123,14 +131,24 @@ the fallback element loads. Neither is hardware-proven.
 `iot_class` stays `local_polling`: local is the primary transport and
 cloud is optional/second, labelled per device above.
 
-## Support labels (0.6.0)
+## Support labels (0.6.5)
 
-- 398 generic BLE light profiles (439 total) are **catalogue-derived
+Coverage counts: 578 known model tokens (577 SKUs; B5178 is an
+advertisement alias of H5178); 152 evidenced-wired live models;
+396 catalogue-derived basic light profiles; 29 evidenced models
+with no live local path; 1 hardware-verified model (H613E).
+
+- 396 generic BLE light profiles (439 total) are **catalogue-derived
   basic** profiles, not "supported": power/brightness/static colour
   only, no per-model protocol proof.
 - H5161, H618C and H617F are source-derived (sibling evidence), not
-  APK-traced per SKU. H1232/H1252/H6138 keep basic catalogue rows;
-  richer layouts are known but not ported.
+  APK-traced per SKU. H6138 keeps a basic catalogue row; its richer
+  teh-hippo layout (H6181/H6139 grammars, pact-dependent) is known
+  but not ported. H1232/H1252 are explicit experimental ceiling
+  profiles (17-segment masked colour/brightness; H1252 masked
+  Kelvin 2700-6500 K and main/ring zone switches; optimistic
+  state, no readback claimed). R5112 dual-probe advertisements
+  are dispatched live like H5112.
 - H60B0 colour temperature is a bottom-zone control and ripple is
   top-zone; whole-light CT/music are not claimed.
 - H5089 all-outlets uses per-outlet mask writes; the cmd 0x02 total

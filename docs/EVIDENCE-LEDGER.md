@@ -69,7 +69,7 @@ entities/units; unproven units are called out.
 | Probes/environment H5055/H5106/H5112/H5140/H5178/H518x/H5191/H5198 | Advertisement layouts in sensor_protocol; govee-ble corroboration | Parsers + rotating-probe merge/freshness | Passive entities | Implemented/wired/tested, not hardware verified |
 | Sensors H5023/H5024/H5026, H5192/H5194/H5196/H5199/H5610, H5210 | Catalogue/classes only, no layout extracted | Refusal guards | None | **Unsupported locally** — insufficient evidence |
 | BLE lights, rich explicit (23) | Per-model grammars in const.py + generated parsers; H613E serializer + hardware | Exact fixtures per grammar | Light entities | Implemented/wired/tested. H613E **hardware verified** (RGB + 5000 K). Siblings (H6076/H1A42/H61F5 etc.) experimental, not hardware verified |
-| BLE lights, basic explicit (11) + legacy-generic (398) | Legacy `33 05 02` RGB, raw brightness; catalogue equivalence, not per-model wire proof | Power/brightness/static only; scene/music/segment/CT/status refused for generic set | Light entities (basic) | Implemented/wired/tested as basic only. 398-model claim is catalogue-level, **not per-model verified** |
+| BLE lights, basic explicit (11) + legacy-generic (396) | Legacy `33 05 02` RGB, raw brightness; catalogue equivalence, not per-model wire proof | Power/brightness/static only; scene/music/segment/CT/status refused for generic set | Light entities (basic) | Implemented/wired/tested as basic only. 396-model claim is catalogue-level, **not per-model verified** |
 | BLE lights H3001 encrypted, H615B alt-characteristic | Named exceptions in const.py | Dedicated session/characteristic | Light entities | Implemented/wired/tested, not hardware verified |
 | BLE lights H1250/H601F zone | Named as needing dedicated work; no layout | Refusal guards | None | **Unsupported locally** — insufficient evidence |
 | LAN whole-light | Official LAN UDP JSON (4001/4002/4003), govee-local-api dependency | Scan/devStatus/turn/brightness/colorwc | Light entities; unknown SKU on/off only | Implemented/wired/tested, not hardware verified here. Revision matters |
@@ -85,7 +85,7 @@ entities/units; unproven units are called out.
    individually traced end-to-end or tested on hardware. Per-model
    state = family state, minus any revision gate the caller cannot
    yet supply.
-2. **398 legacy-generic lights:** same downgrade — catalogue
+2. **396 legacy-generic lights:** same downgrade — catalogue
    equivalence for basic power/RGB/brightness only.
 3. **H5129 climate readings** may be wrong (motion-sensor conflict).
 4. **Pool/status/warning/presence-extra entities** exist from ingested

@@ -43,6 +43,7 @@ class _BleakError(Exception):
 
 _mod("bleak", BleakClient=type("BleakClient", (), {}), BleakError=_BleakError)
 _mod("bleak.exc", BleakError=_BleakError)
+_mod("bleak_retry_connector", establish_connection=None)
 for _name in ("homeassistant", "homeassistant.components", "homeassistant.helpers"):
     _mod(_name).__path__ = []
 _mod(
@@ -932,7 +933,7 @@ class StateProvenanceTests(unittest.TestCase):
 
 
 class CloudOnlyEntityTests(unittest.TestCase):
-    def test_cloud_entity_local_only_refuses_control_but_polls(self):
+    def test_cloud_entity_local_only_refuses_control_and_never_polls(self):
         hass, session, _ce, coord, registry = make_cloud(
             devices=[light_device(CLOUD_ONLY_ID)],
             options={"connection_preference": "local_only"},
@@ -944,9 +945,14 @@ class CloudOnlyEntityTests(unittest.TestCase):
         with self.assertRaises(Exception):
             run(entity.async_turn_on())
         self.assertEqual(session.control_calls, [])
-        run(coord._async_update_data())  # read-only polling continues
-        self.assertEqual(len(session.state_calls), 1)
-        self.assertEqual(coord.devices[CLOUD_ONLY_ID].state["powerSwitch"], 1)
+        # After bounded startup discovery: zero periodic cloud reads,
+        # and the cloud-only entity is honestly unavailable.
+        run(coord._async_update_data())
+        run(coord.async_discover())
+        self.assertEqual(session.state_calls, [])
+        self.assertFalse(entity.available)
+        self.assertEqual(
+            [c for c in session.calls if c[1].endswith("/user/devices")].__len__(), 1)
 
     def test_cloud_entity_command_routes_and_records(self):
         hass, session, _ce, coord, registry = make_cloud(
@@ -1665,6 +1671,200 @@ class WiringSourceTests(unittest.TestCase):
         self.assertIn("diagnostics_for_local", diag)
         docs = (ROOT / "docs" / "ROUTING.md").read_text()
         self.assertNotIn("Unified single-entity failover.** Today", docs)
+
+
+class TwoModePolicyTests(unittest.TestCase):
+    """0.6.5 two primary modes, request-level at the cloud boundary.
+
+    FakeSession.calls records every HTTP request the real cloud
+    client makes; assertions are on those requests, not router choice.
+    """
+
+    def _merged(self, options, local_error=None):
+        entry = ble_entry()
+        opts = {R.VERIFIED_LINKS_OPTION: {R.normalize_identifier(BLE_MAC): BLE_MAC}}
+        opts.update(options)
+        hass, session, _ce, coord, registry = make_cloud(
+            devices=[heater_device()], local_entries=[entry], options=opts,
+            state={BLE_MAC: {"powerSwitch": 1}},
+        )
+        register_local(registry, entry, Route.BLUETOOTH)
+        local = FakeLocalCoordinator(hass)
+        local.error = local_error
+        entity = switch_mod.GoveeIceMakerSwitch(local)
+        entity.hass = hass
+        return hass, session, coord, registry, local, entity
+
+    def test_new_automatic_backup_without_second_toggle(self):
+        # Acceptance 2: new-semantics Automatic, local pre-send refusal
+        # -> cloud backup request; healthy local first -> zero cloud.
+        hass, session, coord, registry, local, entity = self._merged(
+            {"automatic_cloud_backup": True},
+            local_error=R.PreSendError("refused before send"),
+        )
+        run(coord.async_discover())
+        run(entity.async_turn_off())
+        self.assertEqual(len(session.control_calls), 1)
+        self.assertFalse(coord.automatic_backup_migration_restricted)
+        diag = coord.routing_diagnostics()
+        self.assertTrue(diag["cloud_backup_enabled"])
+        self.assertEqual(diag["startup_discovery"]["status"], "ok")
+        self.assertFalse(diag["startup_discovery"]["gate_open"])
+
+    def test_legacy_automatic_fallback_off_not_broadened(self):
+        # Conservative migration: old Automatic + fallback off (and the
+        # no-toggle-at-all variant) never gains cloud backup silently.
+        for options in ({"cloud_fallback": False}, {}):
+            hass, session, coord, registry, local, entity = self._merged(
+                options, local_error=R.PreSendError("refused before send"))
+            run(coord.async_discover())
+            with self.assertRaises(Exception):
+                run(entity.async_turn_off())
+            self.assertEqual(session.control_calls, [], options)
+            self.assertTrue(coord.automatic_backup_migration_restricted)
+        # Legacy fallback on keeps working exactly as before.
+        hass, session, coord, registry, local, entity = self._merged(
+            {"cloud_fallback": True},
+            local_error=R.PreSendError("refused before send"))
+        run(coord.async_discover())
+        run(entity.async_turn_off())
+        self.assertEqual(len(session.control_calls), 1)
+
+    def test_local_only_zero_cloud_after_startup_all_paths(self):
+        # Acceptance 3+5: bounded discovery, then zero control/state/
+        # scenes/inventory requests incl. after local failure.
+        hass, session, coord, registry, local, entity = self._merged(
+            {"connection_preference": "local_only",
+             "automatic_cloud_backup": True},
+            local_error=_BleakError("link down"),
+        )
+        run(coord.async_discover())
+        self.assertEqual(len(session.calls), 1)  # inventory only
+        self.assertTrue(session.calls[0][1].endswith("/user/devices"))
+        with self.assertRaises(Exception):
+            run(entity.async_turn_on())
+        run(coord._async_update_data())
+        run(coord.async_discover())  # periodic refresh refused
+        device = coord.merged_devices[BLE_MAC]
+        with self.assertRaises(Exception):
+            run(coord.async_get_scenes(device))
+        with self.assertRaises(Exception):
+            run(coord.async_control(
+                device, device.capabilities[0], 1))
+        self.assertEqual(len(session.calls), 1)
+
+    def test_local_only_discovery_failure_keeps_local_working(self):
+        # Acceptance 4: auth/offline startup failure is recorded, gate
+        # closes, local control still works, no cloud retry traffic.
+        for status in (401, 429, 500):
+            hass, session, coord, registry, local, entity = self._merged(
+                {"connection_preference": "local_only"})
+            orig = session.request
+            session.request = lambda m, u, headers=None, json=None, s=status: (
+                session.calls.append((m, u, json)),
+                FakeResponse(status=s, payload={"code": s}),
+            )[1]
+            run(coord.async_discover())  # must not raise
+            self.assertEqual(coord.startup_discovery_status, "failed")
+            self.assertFalse(coord.startup_discovery_open)
+            run(entity.async_turn_on())
+            self.assertEqual(local.power_calls, [(True, 0)])
+            run(coord._async_update_data())
+            self.assertEqual(len(session.calls), 1, status)
+
+    def test_local_only_discovery_timeout_and_cancellation_close_gate(self):
+        hass, session, coord, registry, local, entity = self._merged(
+            {"connection_preference": "local_only"})
+
+        async def hang():
+            await asyncio.sleep(60)
+        coord.client.async_get_devices = hang
+        orig_timeout = cloud_coord_mod.STARTUP_DISCOVERY_TIMEOUT_SECONDS
+        cloud_coord_mod.STARTUP_DISCOVERY_TIMEOUT_SECONDS = 0.05
+        try:
+            run(coord.async_discover())
+        finally:
+            cloud_coord_mod.STARTUP_DISCOVERY_TIMEOUT_SECONDS = orig_timeout
+        self.assertEqual(coord.startup_discovery_status, "failed")
+        self.assertFalse(coord.startup_discovery_open)
+        run(entity.async_turn_on())
+        self.assertEqual(local.power_calls, [(True, 0)])
+
+        hass, session, coord, registry, local, entity = self._merged(
+            {"connection_preference": "local_only"})
+        coord.client.async_get_devices = hang
+
+        async def cancel_discovery():
+            task = asyncio.create_task(coord.async_discover())
+            await asyncio.sleep(0.01)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        run(cancel_discovery())
+        self.assertEqual(coord.startup_discovery_status, "cancelled")
+        self.assertFalse(coord.startup_discovery_open)
+
+    def test_reload_new_coordinator_reopens_only_startup_discovery(self):
+        # Acceptance 6: reload = new coordinator; one discovery phase,
+        # IDs/preference unchanged, then zero again.
+        hass, session, _ce, coord, registry = make_cloud(
+            devices=[light_device(CLOUD_ONLY_ID)],
+            options={"connection_preference": "local_only"},
+        )
+        run(coord.async_discover())
+        entity = cloud_ent_mod.GoveeCloudLight(
+            coord, coord.devices[CLOUD_ONLY_ID])
+        uid = entity._attr_unique_id
+        hass2, session2, _ce2, coord2, _r2 = make_cloud(
+            devices=[light_device(CLOUD_ONLY_ID)],
+            options={"connection_preference": "local_only"},
+        )
+        run(coord2.async_discover())
+        entity2 = cloud_ent_mod.GoveeCloudLight(
+            coord2, coord2.devices[CLOUD_ONLY_ID])
+        self.assertEqual(entity2._attr_unique_id, uid)
+        run(coord2._async_update_data())
+        self.assertEqual(len(session2.calls), 1)
+        self.assertIs(coord2.connection_preference, Pref.LOCAL_ONLY)
+
+    def test_mixed_per_device_local_only_skips_only_that_device(self):
+        entry = ble_entry()
+        hass, session, _ce, coord, registry = make_cloud(
+            devices=[heater_device(), light_device(CLOUD_ONLY_ID)],
+            local_entries=[entry],
+            options={
+                "automatic_cloud_backup": True,
+                R.VERIFIED_LINKS_OPTION: {
+                    R.normalize_identifier(BLE_MAC): BLE_MAC},
+                R.DEVICE_PREFERENCES_OPTION: {
+                    R.normalize_identifier(BLE_MAC): "local_only"},
+            },
+            state={BLE_MAC: {"powerSwitch": 1},
+                   CLOUD_ONLY_ID: {"powerSwitch": 1}},
+        )
+        register_local(registry, entry, Route.BLUETOOTH)
+        run(coord.async_discover())
+        run(coord._async_update_data())
+        polled = [c[2]["payload"]["device"] for c in session.state_calls]
+        self.assertEqual(polled, [CLOUD_ONLY_ID])
+
+    def test_cloud_traffic_policy_matrix(self):
+        for kind in ("discovery", "state", "control", "scenes", "download"):
+            self.assertFalse(
+                R.cloud_traffic_permitted("local_only", kind), kind)
+            self.assertTrue(
+                R.cloud_traffic_permitted("automatic", kind), kind)
+            self.assertTrue(
+                R.cloud_traffic_permitted("cloud_only", kind), kind)
+        self.assertTrue(R.cloud_traffic_permitted(
+            "local_only", "discovery", startup_discovery_open=True))
+        self.assertFalse(R.cloud_traffic_permitted(
+            "local_only", "control", startup_discovery_open=True))
+        self.assertTrue(R.resolve_cloud_backup_enabled(
+            {"automatic_cloud_backup": True}))
+        self.assertFalse(R.resolve_cloud_backup_enabled({}))
+        self.assertTrue(R.resolve_cloud_backup_enabled(
+            {"cloud_fallback": True}))
 
 
 if __name__ == "__main__":
