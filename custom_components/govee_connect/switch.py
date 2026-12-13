@@ -879,9 +879,8 @@ class GoveeH60B0SubLightSwitch(_ProjectedInstanceMixin, GoveeBLEEntity, SwitchEn
 
     Frame ``33 30 <zone> <0|1>``: APK 7.6.21 BleProtocolH60B0
     sub_switch=0x30, SUB_SWITCH_TOP=1/SIDE=2/BOTTOM=3.  The side
-    switch was previously mislabelled "Music mode"; real music
-    (sub_mode_music=0x13) has no established payload grammar in
-    the decompiled reference, so no music entity is exposed.
+    switch was previously mislabelled "Music mode"; onboard music
+    presets (sub_mode_music=0x13) are a separate select entity.
     No readback layout is evidenced, so state is unknown until
     set from here.  Routed like other BLE control switches when
     the device is merged/Cloud only.

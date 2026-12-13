@@ -2327,10 +2327,8 @@ MODEL_PROFILES.update(
         model: ModelProfile(
             f"{model} Govee Light",
             # Catalogue-derived basic control only (396 models:
-            # 64 portable-list + 334 Homebridge-default, recounted
-            # 2026-12-12, minus H1232/H1252 moved to explicit
-            # experimental ceiling profiles 2026-12-13; 439 BLE
-            # light profiles total).  Presence in a catalogue is
+            # 64 portable-list + 332 Homebridge-default = 396;
+            # 440 BLE light profiles total incl. 44 explicit).  Presence in a catalogue is
             # not per-model wire proof, and scene/music/segment/
             # CT/status are not claimed.  H6138 (explicit teh-hippo
             # H6181/H6139 grammar) has a richer evidenced layout

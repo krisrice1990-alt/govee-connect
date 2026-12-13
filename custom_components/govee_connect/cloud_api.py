@@ -616,7 +616,7 @@ def validate_manual_ip(value: Any) -> str | None:
 # sensor_family_protocol.SOURCE_ONLY_BOUNDARIES (gateway entry +
 # GATT capture missing; no H5129 parser in evidence).
 # Fan oscillation: community_ports_protocol.FAN_OSCILLATION_WIRING_REFUSAL.
-# H60B0 music 0x13: payload grammar unestablished (community_ports_protocol).
+# H60B0 music 0x13: onboard preset grammar wired over BLE (select entity); not a cloud capability
 TEH_HIPPO_PARITY_BLOCKER = (
     "teh-hippo profile parity not implemented: upstream const profiles "
     "for 22 models are generic-only locally; porting scene/music/effect "

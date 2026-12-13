@@ -34,6 +34,7 @@ GAP_MODELS = {
     "H5192", "H5194", "H5196", "H5199", "H5610",  # meat
     "H5023", "H5024", "H5026", "B5023",  # contact/motion
     "H5210",
+    "H5901",  # water timer (boundary registered 0.6.7; valve not operated)
 }
 FEATURE_ONLY = {"H5107", "H5109", "H5310", "H5127", "H5129"}
 

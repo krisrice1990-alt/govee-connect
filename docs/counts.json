@@ -1,0 +1,188 @@
+{
+  "staging_version": "0.6.7",
+  "apk_catalogue_reported_only": {
+    "apk_7_6_21_skus": 655,
+    "apk_7_7_10_skus": 662,
+    "apk_union_skus": 664,
+    "staging_names_of_7_6_21": 573,
+    "apk_unnamed_in_staging": 82,
+    "apk_7_6_21_named_in_class_path": 281,
+    "apk_7_6_21_named_in_string_literal": 557,
+    "apk_7_6_21_named_path_or_string": 570,
+    "apk_7_6_21_asset_only": 85,
+    "derivation": "COVERAGE-AUDIT-2026-12-13.md addendum + cannot-do handoff v0.6.6 update + README; APK asset SKU lists are not in staging, so NOT recounted by this script. 655 = union(categories 626, localSkuComponentConfigs 502, sku_ic 651) in 7.6.21-1119 assets; 662 in 7.7.10-1145; 664 union across accessible versions; staging names 573/655, 82 unnamed (mostly R* retail)."
+  },
+  "known_model_tokens": {
+    "value": 577,
+    "derivation": "known SKUs + alias token B5178 (advertisement alias of H5178)"
+  },
+  "known_skus": {
+    "value": 576,
+    "derivation": "evidenced-wired-live + catalogue-derived-basic + no-live-local; named/evidenced universe in staging code + gap registries, NOT the 655-SKU APK denominator"
+  },
+  "evidenced_wired_live": {
+    "value": 153,
+    "derivation": "explicit light profiles 44 + appliances 57 (simple-power 54 + ice makers 3) + plugs 8 + live passive sensors 44 (registered 46 - parser-only pool 2); includes source-derived, experimental, family-inherited and H5129-unverified-diagnostic rows \u2014 see matrix caveats"
+  },
+  "explicit_light_profiles": {
+    "value": 44,
+    "derivation": "const.py MODEL_PROFILES non-catalogue rows (AST): 40 literal dict rows + H3001 + H615B + H1232/H1252 ceiling loop",
+    "by_support_quality": {
+      "EXPERIMENTAL": 6,
+      "SOURCE_DERIVED": 2,
+      "SUPPORTED": 36
+    }
+  },
+  "catalogue_derived_basic_lights": {
+    "value": 396,
+    "derivation": "const.py _LEGACY_GENERIC_RGB_MODELS = portable 64 + Homebridge-default 332; power/brightness/static only, catalogue equivalence, not per-model wire proof"
+  },
+  "light_profiles_total": {
+    "value": 440,
+    "derivation": "explicit + catalogue-derived (const.py MODEL_PROFILES at runtime)"
+  },
+  "appliances": {
+    "value": 57,
+    "derivation": "SIMPLE_POWER_APPLIANCE_MODELS 54 + ICE_MAKER_MODELS 3; appliance_family_protocol.FAMILIES covers 57 models in 28 families (same set: True)",
+    "beyond_power_family_inherited": 54,
+    "power_only_beyond_power_insufficient": [
+      "H7106",
+      "H7112",
+      "H7149 (rhythm write only)"
+    ]
+  },
+  "plugs_wired": {
+    "value": 8,
+    "models": [
+      "H5080",
+      "H5082",
+      "H5083",
+      "H5085",
+      "H5086",
+      "H5089",
+      "H5160",
+      "H5161"
+    ],
+    "derivation": "const.py PLUG_MODELS; plug_protocol.MODEL_CAPABILITIES also carries H5081 as insufficient_evidence (counted in no-live-local)"
+  },
+  "passive_sensors_registered": {
+    "value": 46,
+    "derivation": "sensor_protocol.PASSIVE_SENSOR_MODELS (all PASSIVE_* sets)",
+    "by_set": {
+      "PASSIVE_CLIMATE_SENSOR_MODELS": 22,
+      "PASSIVE_DUAL_PROBE_SENSOR_MODELS": 2,
+      "PASSIVE_ENCRYPTED_EVENT_SENSOR_MODELS": 7,
+      "PASSIVE_ENVIRONMENT_SENSOR_MODELS": 2,
+      "PASSIVE_FAMILY_SENSOR_MODELS": 3,
+      "PASSIVE_MULTI_SENSOR_MODELS": 1,
+      "PASSIVE_PRESENCE_SENSOR_MODELS": 1,
+      "PASSIVE_PROBE_SENSOR_MODELS": 7,
+      "PASSIVE_SIX_PROBE_SENSOR_MODELS": 1
+    }
+  },
+  "passive_sensors_live": {
+    "value": 44,
+    "derivation": "registered - H5109/H5310 pool parser/ingest-only; includes H5129 unverified diagnostic climate and H5107 advertisement slots"
+  },
+  "no_live_local_path": {
+    "value": 27,
+    "models": [
+      "B5023",
+      "H1250",
+      "H5023",
+      "H5024",
+      "H5026",
+      "H5040",
+      "H5041",
+      "H5042",
+      "H5043",
+      "H5044",
+      "H5054",
+      "H5058",
+      "H5059",
+      "H5081",
+      "H5109",
+      "H5151",
+      "H5192",
+      "H5194",
+      "H5196",
+      "H5199",
+      "H5210",
+      "H5310",
+      "H5610",
+      "H5830",
+      "H5901",
+      "H601F",
+      "R5044"
+    ],
+    "derivation": "sensor_family_protocol.SENSOR_GAP_MODELS 22 (leak 4, gateways 7, meat probes 5, contact/motion 4, H5210) + pool H5109/H5310 + H5081/H1250/H601F (H5901 is boundary-registered; H1880 excluded: research-only, no supplied-APK membership established, not a required completion item)"
+  },
+  "live_local_path_total": {
+    "value": 549,
+    "derivation": "evidenced-wired-live + catalogue-derived-basic; catalogue rows are live in code but NOT counted as supported"
+  },
+  "hardware_verified": {
+    "value": 1,
+    "models": [
+      "H613E"
+    ],
+    "derivation": "H613E RGB + 5000 K only (docs/BLE_EVIDENCE.md, EVIDENCE-LEDGER.md)"
+  },
+  "source_derived": {
+    "models": [
+      "H5161",
+      "H617F",
+      "H618C"
+    ],
+    "derivation": "sibling-inherited profiles without exact-SKU serializer trace; counted inside evidenced-wired-live, flagged per row"
+  },
+  "teh_hippo_richer_not_ported": {
+    "value": 24,
+    "models": [
+      "H1771",
+      "H1A43",
+      "H1AB2",
+      "H6020",
+      "H605C",
+      "H607C",
+      "H6093",
+      "H60B2",
+      "H6117",
+      "H6127",
+      "H612A",
+      "H6138",
+      "H6139",
+      "H6159",
+      "H617E",
+      "H617F",
+      "H6182",
+      "H618A",
+      "H619A",
+      "H61E5",
+      "H7029",
+      "H705A",
+      "H70C2",
+      "H8604"
+    ],
+    "derivation": "cannot-do handoff item 1; richer features not claimed, current basic/explicit rows kept"
+  },
+  "known_richer_not_ported_in_code": {
+    "models": [
+      "H5161",
+      "H6138",
+      "H617F",
+      "H618C"
+    ],
+    "derivation": "light_family_protocol.KNOWN_RICHER_EVIDENCE_NOT_PORTED"
+  },
+  "sensor_boundary_rows": {
+    "value": 28,
+    "derivation": "sensor_family_protocol.SOURCE_ONLY_BOUNDARIES (SKU+feature rows, incl. feature-only gaps on otherwise-live SKUs)"
+  },
+  "tests": {
+    "test_files": 40,
+    "test_methods": 751,
+    "derivation": "staging tests/test_*.py, `(async )?def test` count at generation time (drifts as tests are added); offline, not hardware proof"
+  },
+  "arithmetic_check": "153 evidenced-wired + 396 catalogue-basic + 27 no-live-local = 576 known SKUs; + 1 alias token = 577 tokens"
+}

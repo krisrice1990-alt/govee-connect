@@ -309,20 +309,23 @@ class GoveeCloudCoordinator(DataUpdateCoordinator[dict[str, CloudDevice]]):
     def _periodic_cloud_reads_allowed(self) -> bool:
         """Periodic inventory/state reads may run at all.
 
-        False when the entry is Local only, or every known account
-        device resolves to Local only: after the bounded startup
-        discovery phase there is zero periodic cloud traffic.  In a
-        mixed entry, reads serve the non-Local-only devices only;
-        Local-only devices are individually skipped everywhere.
+        False when every known account device resolves to Local
+        only: after the bounded startup discovery phase there is
+        zero periodic cloud traffic.  Per-device preference wins
+        over the entry-global one (resolve_device_preference), so a
+        Cloud-only/Automatic override under a Local-only entry is
+        still polled -- control already honoured the override, and
+        polling must not silently disagree.  In a mixed entry,
+        reads serve the non-Local-only devices only; Local-only
+        devices are individually skipped everywhere.  Before any
+        account device is known, the global preference decides.
         """
-        if self.connection_preference is ConnectionPreference.LOCAL_ONLY:
-            return False
-        if self._account_devices and all(
-            self.preference_for(d) is ConnectionPreference.LOCAL_ONLY
-            for d in self._account_devices
-        ):
-            return False
-        return True
+        if self._account_devices:
+            return any(
+                self.preference_for(d) is not ConnectionPreference.LOCAL_ONLY
+                for d in self._account_devices
+            )
+        return self.connection_preference is not ConnectionPreference.LOCAL_ONLY
 
     @property
     def connection_preference(self) -> ConnectionPreference:

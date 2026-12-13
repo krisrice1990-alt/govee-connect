@@ -1,7 +1,7 @@
 """Pure protocol grammar traced from the decompiled Govee Home APK.
 
 Source: Govee Home 7.6.21-1119 decompiled reference (jadx-per-dex Java)
-plus targeted smali in the uncle handoff (older H5901/H5127/H5129/H5089
+plus targeted older smali extracts (older H5901/H5127/H5129/H5089
 packages that 7.6.21 no longer ships as dedicated packages).  Every
 function here is a pure builder/parser: nothing in this module opens a
 BLE session, discovers a device, or wires an entity.  APK grammar is

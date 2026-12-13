@@ -22,7 +22,7 @@ checked against a copy obtained elsewhere:
 | --- | --- | --- |
 | H613E | 7.5.30 `com.govee.h613839.ble.SubModeColor4Bk`: emits mode `0x0D`, RGB, big-endian Kelvin, then rendered white RGB. The H613E hardware also physically confirmed RGB and white control. | **Verified**. Exact RGB and 5000 K frames are regression tested. |
 | H617A legacy family | Upstream packet fixtures provide the shared `33 05 15` segmented static frame. The current APK separately lists H617A/C/E/F in `localSkuComponentConfigs.json`, which proves app-local SKU configuration but not a universal wire equivalence. | Existing H617A behavior retained; every additional sibling remains **experimental**. |
-| H6076, H1A42, H61F5 | Upstream profile evidence supplies command grammar, geometry, and response group size; current APK assets list the SKUs as local components. | **Experimental** basic local BLE writes/readback only. No claim for scenes, music, custom effects, or complete status parsing. |
+| H6076, H1A42, H61F5 | Upstream profile evidence supplies command/status/effect/music grammars and geometry; current APK assets list the SKUs as local components. | Explicit profiles wired (command/status/effect/music), **hardware-unproven** here. H617F/H618C are source-derived sibling rows, not APK-traced per SKU. |
 
 ## Rules for the next BLE change
 

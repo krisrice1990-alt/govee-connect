@@ -1,6 +1,6 @@
 # Govee Connect support matrix
 
-Version 0.6.6 beta. **One model is hardware-verified by this
+Version 0.6.7 beta. **One model is hardware-verified by this
 project: H613E (RGB + 5000 K). Nothing else in this matrix is
 claimed hardware-proven.** "Listed" means the model or category appears in
 upstream catalogues, the Govee app, or protocol research. A row only
@@ -70,14 +70,14 @@ account password — only an optional Developer API key.
 | Wi-Fi lights with LAN Control | LAN whole-light; scenes/segments/music per model where listed | Full capability set where reported | Listed upstream, not proven here |
 | Wi-Fi lights without LAN | Matter via Home Assistant's Matter integration (basic), Bluetooth where listed | Full capability set where reported | Listed, not proven here |
 | Bluetooth-only lights | Bluetooth, model by model where listed | Not in cloud API | Listed/protocol-derived, not proven here |
-| Bluetooth sensors/buttons (thermo/hygro, motion, presence, window, vibration, pressure, buttons, meat probes, CO2/AQI) | Passive Bluetooth advertisements where listed, incl. APK-derived H5053/H5111/H5171/H5220 climate; H5107 advertisement sub-sensor slots and H5127 occupancy/motion wired live; H5107 status/warning and H5109/H5310 pool frames are gateway-BLE frames in the 7.6.21 app (read during sub-device binding through an H5042/H5043/H5044 gateway) — parsers/ingest tested, but no gateway entry or direct-sensor GATT caller exists here, so they are not live (transport not invented, no cloud substitution); H5127 presence extras are IoT/source-only in available evidence. H5129 climate entities are labelled "(unverified)" diagnostic from reference only — APK says Outdoor Motion Sensor, motion layout unresolved, needs capture (see inventory 1.6) | Gateway/Wi-Fi models only where reported | Source-derived/listed, not proven here |
-| Smart plugs | Bluetooth switch H5080/H5082/H5083/H5086/H5089 + H5160/H5161 three-outlet strips (wired 0.4.0, three outlet entities) — **H5160/H5161 are source-derived and hardware-unproven**: discovery/model identification, pairing/token acquisition, B2 auth, each outlet on/off, readback bitfield, ack behaviour, reconnect/re-auth, Bluetooth-proxy path and app-control loss after pairing all still need a real strip (exact checks in [HARDWARE-TEST.md](HARDWARE-TEST.md)); plug control waits for confirmed B2 authentication, auth resets every reconnect, credential frames redacted from logs and token persisted in config entry (PAIRING.md) (APK layouts, secret-key handshake); switch writes are confirmed by ack/readback — unconfirmed writes surface an error and state goes unknown rather than falsely optimistic; a missing/refused/rejected pairing credential raises a Repairs prompt with plain instructions and clears after successful authentication; H5083 encrypted BLE session wired 0.5.0 (community port, H5083 only; handshake before B1/B2, pairing retry ~1 s, session key invalidated on disconnect — hardware-unproven here); H5086 electric reading (power/voltage/current/energy/power factor; ee19 notifications decode encrypted or plaintext, units source-derived); plug advertisement on/off state seeds passive state for H5080/H5082/H5083/H5086 while disconnected (H5082 recorded in upstream left/right order, not folded into outlet state); H5085 wired over Bluetooth and labelled Matter-preferred (app version-gated intercept); H5089 night-light entity present but unavailable — payload untraced, never guessed; H5081 unsupported locally (no BLE evidence) | On/off and reported properties | Source-derived, not proven here |
+| Bluetooth sensors/buttons (thermo/hygro, motion, presence, window, vibration, pressure, buttons, meat probes, CO2/AQI) | Passive Bluetooth advertisements where listed, incl. APK-derived H5053/H5111/H5171/H5220 climate; H5107 advertisement sub-sensor slots and H5127 occupancy/motion wired live; H5107 status/warning and H5109/H5310 pool frames are gateway-BLE frames in the 7.6.21 app (read during sub-device binding through an H5042/H5043/H5044 gateway) — parsers/ingest tested, but no gateway entry or direct-sensor GATT caller exists here, so they are not live (transport not invented, no cloud substitution); H5127 presence extras: pure direct-BLE grammar traced, live caller/session not wired. H5129 climate entities are labelled "(unverified)" diagnostic from reference only — APK says Outdoor Motion Sensor, motion layout unresolved, needs capture (see inventory 1.6) | Gateway/Wi-Fi models only where reported | Source-derived/listed, not proven here |
+| Smart plugs | Bluetooth switch H5080/H5082/H5083/H5086/H5089 + H5160/H5161 three-outlet strips (wired 0.4.0, three outlet entities) — **H5160/H5161 are source-derived and hardware-unproven**: discovery/model identification, pairing/token acquisition, B2 auth, each outlet on/off, readback bitfield, ack behaviour, reconnect/re-auth, Bluetooth-proxy path and app-control loss after pairing all still need a real strip (exact checks in [HARDWARE-TEST.md](HARDWARE-TEST.md)); plug control waits for confirmed B2 authentication, auth resets every reconnect, credential frames redacted from logs and token persisted in config entry (PAIRING.md) (APK layouts, secret-key handshake); switch writes are confirmed by ack/readback — unconfirmed writes surface an error and state goes unknown rather than falsely optimistic; a missing/refused/rejected pairing credential raises a Repairs prompt with plain instructions and clears after successful authentication; H5083 encrypted BLE session wired 0.5.0 (community port, H5083 only; handshake before B1/B2, pairing retry ~1 s, session key invalidated on disconnect — hardware-unproven here); H5086 electric reading (power/voltage/current/energy/power factor; ee19 notifications decode encrypted or plaintext, units source-derived); plug advertisement on/off state seeds passive state for H5080/H5082/H5083/H5086 while disconnected (H5082 recorded in upstream left/right order, not folded into outlet state); H5085 wired over Bluetooth and labelled Matter-preferred (app version-gated intercept); H5089 total-switch (All outlets), night-light and child-lock switches wired (targeted APK smali trace, night-light cmd 0x1B; night-light colour and wake/sleep schedules not wired); H5081 unsupported locally (no BLE evidence) | On/off and reported properties | Source-derived, not proven here |
 | Fans, heaters, purifiers, humidifiers, dehumidifiers | Bluetooth power wired; mode/gear/temperature/humidity/timer/lock layouts implemented in shared family protocol for 54/57 appliance models (mode-control entities wired 0.3.1, gated variants refuse rather than guess); H7106/H7112/H7149 insufficient beyond power | Capability-based control where reported | Source-derived, not proven here |
 | Kettles, ice makers, diffusers | Bluetooth power/temperature on some listed models | Capability-based where reported; ice-maker capability dump still needed | Listed, not proven here |
 | Thermometers/hygrometers (Wi-Fi/gateway), pool thermometer | Bluetooth models listed | Where reported by the API | Listed, not proven here |
-| Water-leak detectors and hubs | **Unsupported locally** — H5054 is 433 MHz RF-only (rtl_433 decodes it; needs SDR hardware this integration does not drive), H5058/H5059/H5830 are gateway sub-devices with no BLE advertisement parser; gateways H5040/H5041/H5042/H5043/H5044/R5044/H5151 have no entry/discovery/coordinator here (gateway-BLE read frames for bound H5107/H5109/H5310 sub-devices are evidenced, but sno enumeration, advertised identity and steady-state safety are not — see `SOURCE_ONLY_BOUNDARIES` in `sensor_family_protocol.py`, which registers every gap model with its exact blocker and the capture that would settle it). Discovery refuses these models explicitly rather than claiming them under a catalogue profile | Leak alerts are **not** in the Developer API — not promised; the `bodyAppearedEvent` capability listed for leak SKUs is a dead stub and creates no entity here | Unproven; do not rely on it |
+| Water-leak detectors and hubs | **Unsupported locally** — H5054 is 433 MHz RF-only (rtl_433 decodes it; needs SDR hardware this integration does not drive), H5058/H5059/H5830 are gateway sub-devices (pure APK sub-device parsers traced, production-unimported; no live gateway session/acquisition); gateways H5040/H5041/H5042/H5043/H5044/R5044/H5151 have no entry/discovery/coordinator here (gateway-BLE read frames for bound H5107/H5109/H5310 sub-devices are evidenced, but live sno enumeration/session, advertised identity and steady-state safety are not — see `SOURCE_ONLY_BOUNDARIES` in `sensor_family_protocol.py`, which registers every gap model with its exact blocker and the capture that would settle it). Discovery refuses these models explicitly rather than claiming them under a catalogue profile | Leak alerts are **not** in the Developer API — not promised; the `bodyAppearedEvent` capability listed for leak SKUs is a dead stub and creates no entity here | Unproven; do not rely on it |
 | Meat probes H5192/H5194/H5196/H5199/H5610, contact/motion H5023/H5024/H5026/B5023, thermo mini H5210 | **Unsupported locally** — no BLE advertisement layout in APK/community evidence (H5023/H5024 are `needBle=false` H5040-gateway leaves; B5023 is 433 MHz rtl_433; H5192/H5194 decoding elsewhere is account-MQTT, which this integration does not use) | Wi-Fi meat models only if the Developer API reports known capabilities (no dump in evidence) | Unproven |
-| Sprinkler/water timer (e.g. H5901) | No local path proven | Capability unknown; needs a real account dump | Unproven |
+| Sprinkler/water timer (e.g. H5901) | Pure grammar traced (status/reads/valve frame); no live local path, valve not operated pending fail-safe proof | Capability unknown; needs a real account dump | Unproven |
 | Cameras | No proven Govee security/IP camera found (TV colour cameras are not cameras) | None found | Unsupported until a model/path exists |
 | Matter models | Setup offers a Matter route pointing to Home Assistant's Matter integration (no duplicate entry); if the same plug is already in HA via Matter, basic entities are suppressed and only extras are added; Govee extras via Bluetooth/LAN where available. LAN basic-entity suppression and reliable same-device Matter detection are not implemented and are labelled as such in code | Extras where reported | Listed; Matter support varies by hardware revision, not just model |
 
@@ -112,7 +112,7 @@ reconnect, with a recording table.
 ## Source-derived vs physically tested
 
 Full per-family evidence: [LOCAL-SUPPORT-INVENTORY.md](LOCAL-SUPPORT-INVENTORY.md).
-Layouts added through 0.6.0 are **source-derived** from Govee Home decompiled
+Layouts added through 0.6.6 are **source-derived** from Govee Home decompiled
 serializers/parsers (7.6.21 reference archive hash-verified 2026-12-12;
 per-family states in [EVIDENCE-LEDGER.md](EVIDENCE-LEDGER.md), sources in
 [SOURCE-INVENTORY.md](SOURCE-INVENTORY.md)) with exact packet fixtures in
@@ -132,11 +132,11 @@ the fallback element loads. Neither is hardware-proven.
 `iot_class` stays `local_polling`: local is the primary transport and
 cloud is optional/second, labelled per device above.
 
-## Support labels (0.6.6)
+## Support labels (0.6.7)
 
-Coverage counts: 578 known model tokens (577 SKUs; B5178 is an
+Coverage counts: 577 known model tokens (576 SKUs; B5178 is an
 advertisement alias of H5178); 153 evidenced-wired live models;
-396 catalogue-derived basic light profiles; 28 evidenced models
+396 catalogue-derived basic light profiles; 27 evidenced models
 with no live local path; 1 hardware-verified model (H613E).
 
 - 396 generic BLE light profiles (440 total) are **catalogue-derived
@@ -150,11 +150,36 @@ with no live local path; 1 hardware-verified model (H613E).
   Kelvin 2700-6500 K and main/ring zone switches; optimistic
   state, no readback claimed). R5112 dual-probe advertisements
   are dispatched live like H5112.
-- H60B0 colour temperature is a bottom-zone control and ripple is
-  top-zone; whole-light CT/music are not claimed.
-- H5089 all-outlets uses per-outlet mask writes; the cmd 0x02 total
-  switch payload is untraced in the 7.6.21 reference and is refused,
-  not guessed. Night light likewise unavailable.
+- H60B0: bottom-zone colour temperature (number, 2000-9000 K;
+  whole-light CT is not claimed), top-zone ripple flow speed
+  (number), top/side/bottom sub-light power switches, and an onboard
+  Music effect preset select (rippling/hopping/flowing light/
+  luminous/bloom/rhythm/shiny; the lamp's built-in microphone drives
+  these — not phone-audio music mode; Custom/palette excluded; no
+  readback, unknown until set here). Hardware-unproven.
+- H5089 (2 outlets): per-outlet mask switches plus an All-outlets
+  total switch (`33 02 <0|1>`), a Night light switch
+  (`33 1B 01 01 <0|1>`, state unknown until a read reply/notify)
+  and a Child lock switch (`33 1F 02 <0|1>`; also H5086), traced
+  2026-12-13 from targeted APK smali (these classes are absent from
+  the 7.6.21 reference). Night-light colour and wake/sleep schedules
+  are not wired (pure grammar only). Source-derived,
+  hardware-unproven.
+- Appliance bean/compound entities wired (0.6.6), each gated to its
+  APK package: H7161 custom fog/lighting/voice, H7133 swing-leaf,
+  H7130 rotate/not-disturb, H7145 water level, H7151 dehumidifier
+  state, H7140 gear position, H7170 kettle DIY temperatures (H7175
+  refused). Writes refuse until a read establishes the compound
+  state. Kettle DIY names, H7130 thermometer-bind and timer
+  multi-reply remain unwrapped. Hardware-unproven.
+- Fan identity: H7101/H7111 advertise on base MAC+1; the resolver
+  tries the exact advertised address and the base address remains
+  the identity. No adjacent-MAC tolerance for other models.
+  Hardware-unproven.
+- Coverage detail: [COVERAGE-MATRIX.md](COVERAGE-MATRIX.md)
+  (generated, SKU+capability; pure grammars for gateway/leak/pool/
+  timer are listed separately from live acquisition, which is not
+  wired for those families).
 - H619Z is an explicit experimental profile (Mezzle 0x15 whole-strip
   colour/white, percent brightness; no scenes/segments/status
   claimed, hardware-unproven here).
@@ -171,8 +196,9 @@ with no live local path; 1 hardware-verified model (H613E).
   ignores LAN ptReal; the only evidenced zone path is the
   account/AWS frame, out of scope. Its dead toggle switches are
   suppressed rather than offered.
-- H1880 (projector) is unsupported: research/Matter claim only, no
-  catalogue/APK/frame evidence in tree.
+- H1880 (projector): research/Matter claim only, no supplied-APK
+  membership established — outside the required coverage scope
+  (not counted in the matrix totals) unless APK membership is shown.
 - teh-hippo richer-profile parity (24 models incl. H6138) is not
   ported: upstream profiles need grammars/fields/catalogues this
   tree lacks (e.g. H6138 = H6181 command/effect + H6139 status,

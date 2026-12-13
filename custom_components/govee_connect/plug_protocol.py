@@ -125,7 +125,7 @@ class PlugCapability:
     energy: bool
     verdict: str
     evidence: str
-    # H5089 only: evidenced command bytes whose payloads are untraced.
+    # H5089 only: evidenced command bytes whose payloads traced 2026-12-13 (see header).
     night_light_cmd: int | None = None
     total_switch_cmd: int | None = None
 
@@ -348,7 +348,7 @@ def plug_entity_keys(model: str) -> tuple[str, ...]:
 # The entry is then either skipped (basic-only plug) or created with
 # the basic switch suppressed when this integration adds a *working*
 # extra Matter does not provide here (H5086 electric reading).  The
-# H5089 night light is not a working extra yet (payload untraced), so
+# H5089 night light is a working extra (traced 2026-12-13), so
 # it does not justify a duplicate entry today.  For non-plug models
 # with a LAN path, extras belong on LAN and basic control stays with
 # Matter; suppressing the LAN basic entity is the LAN platform's job

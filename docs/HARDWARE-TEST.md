@@ -54,10 +54,11 @@ results, write them down exactly.
    state must agree. Note any delay, any time the state flipped back,
    and any error shown (an unconfirmed write should surface an error
    and show unknown state, never a false on/off).
-4. **Two outlets (H5089):** repeat step 3 for each outlet separately
-   and both together; check the other outlet is unaffected. The
-   night-light entity is expected to be **unavailable** — that is the
-   current honest state, not a failure to report as a bug.
+4. **Two outlets + extras (H5089):** repeat step 3 for each outlet
+   separately and both together; check the other outlet is
+   unaffected. Then test All outlets, Night light and Child lock;
+   record whether physical state and HA state agree and whether
+   night-light state appears after a poll. All hardware-unproven.
 5. **Electric readings (H5086):** with a known load (e.g. a lamp with
    a printed wattage), compare power/voltage/current/power factor
    against expectation and watch energy increase over at least 10
@@ -109,19 +110,23 @@ including basic discovery and pairing.
 
 ## Fans (H7101/H7111) and H60B0 light — community ports, unproven
 
+0. **Fan discovery (MAC+1):** confirm the fan is discovered (it
+   advertises on base MAC+1; H7101/H7111 only) and that the device
+   identity/address shown is the base address.
 1. **Fan speed:** set each gear/speed step 1-12 and record whether
    the fan follows; note the firmware. (Oscillation still sends the
    APK-derived frame; record whether it works — a capture of the
    app toggling oscillation would settle a known frame disagreement.)
-2. **H60B0:** set colour temperature (2000K, 4000K, 9000K) and
-   ripple flow speed; record what the light does for each, plus
-   firmware.
-3. **H60B0 sub-lights:** toggle Top, Side and Bottom light switches
-   independently; record which physical zone each controls. There
-   is no music switch: the frame previously labelled music is the
-   side-light switch, and the real music payload is not established.
-   If the Govee app can start music mode, a Bluetooth capture of
-   that would settle it.
+2. **H60B0:** set bottom-zone colour temperature (2000K, 4000K,
+   9000K) and top-zone ripple flow speed; record which zone changes
+   for each, plus firmware.
+3. **H60B0 sub-lights + music preset:** toggle Top, Side and Bottom
+   light switches independently; record which physical zone each
+   controls (the side switch was previously mislabelled "music
+   mode"). Then try each Music effect preset (rippling, hopping,
+   flowing light, luminous, bloom, rhythm, shiny) with sound near
+   the lamp and record whether the built-in microphone drives the
+   effect. Hardware-unproven.
 
 ## Unified routing (merged local + cloud device)
 
@@ -131,7 +136,8 @@ including basic discovery and pairing.
 2. Per-device preference: set that device to Local only and confirm
    commands still work locally and diagnostics show no cloud route;
    set Cloud only and confirm commands work via cloud for that
-   device only; back to Automatic with cloud fallback on, disconnect
+   device only; back to Automatic (with a cloud account configured, cloud is the
+   backup; no separate fallback toggle), disconnect
    the local path (e.g. unplug the LAN cable / move out of BLE range)
    and record whether cloud backup took the command and what
    diagnostics report as the active route/fallback reason.

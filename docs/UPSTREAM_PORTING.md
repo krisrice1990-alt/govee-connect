@@ -18,7 +18,7 @@ a matching SKU name is not proof that it accepts this integration's commands.
 | `Mezzle/govee-bluetooth` | MIT | Hardware-verified light dialect rows (H6006/H6181), legacy catalogue rows | That table rows are hardware-verified for every listed model |
 | `digital-homesteaders/ha-govee` | MIT | Captured fan/H60B0 frames, H6022/H60B0 dialect rows | Its LAN→cloud→BLE routing order (incompatible here) |
 | `Jaano/govee_lights` PR #1 | MIT | H7015 segmented profile | Scenes/music on H7015 (untested upstream) |
-| `lasswellt/govee-homeassistant` | MIT | H60B0 ripple frame, V2 crypto corroboration | Local support where its path is AWS/account |
+| `lasswellt/govee-homeassistant` | MIT | H60B0 ripple frame, H1232/H1252 ceiling frames, V2 crypto corroboration | Local support where its path is AWS/account |
 
 Retain each source's required license and attribution notices when code is
 adapted.  Reimplement protocol behavior with this integration's own tests;
@@ -61,20 +61,10 @@ paths are cloud/MQTT semantics, not evidence of a local LAN controller.
 
 ## Current selective ports
 
-- **H617F:** Teh-Hippo's explicit H617F profile is a direct H617A
-  command/status grammar sibling. This project therefore routes H617F through
-  its existing H617A-compatible segmented and percentage-brightness handling,
-  but labels it `experimental` pending an independent packet capture or
-  physical-device validation. This is not an assertion that the advanced
-  effects, segment readback, or every H617A feature has been ported.
-- **H6076:** The Lyra's command grammar is H617A-compatible, but its status
-  grammar is not. The experimental profile has only the independently
-  described seven-segment and percentage-brightness write behavior; it does
-  not claim Lyra status parsing, music, scenes, or advanced effects.
-- **H1A42 and H61F5:** These H617A command siblings receive only their known
-  five- and ten-segment write geometry, respectively. Their distinct status,
-  music, scene, and colour-temperature behavior remains unported and is not
-  represented as supported.
+- **H6076/H1A42/H61F5:** explicit command/status/effect/music
+  grammars are wired (hardware-unproven here).
+- **H617F/H618C:** source-derived sibling rows (H617A grammar
+  inheritance), not APK-traced per SKU; labelled as such.
 
 ## Acceptance rule for a new family
 
@@ -100,6 +90,8 @@ plug advertisement state, captured fan/H60B0 frames; plus
 and legacy rows H6135/H6137. Licence notices:
 `LICENSE.virtuald-Apache-2.0`, `LICENSE.haileyok-MIT`.
 Those ports are wired into the coordinators/entities (H5083 session,
-advertisement state, fan speed, H60B0 sub-light switches) and tested
+advertisement state, fan speed, H60B0 sub-light switches; later:
+H60B0 music preset select, H1232/H1252 ceiling, H619Z, H6022 LAN
+matrix/music, fan MAC+1 identity) and tested
 offline with fake transports. Wiring is not hardware proof: none of
 them, and not H5160/H5161, is claimed working on real hardware yet.

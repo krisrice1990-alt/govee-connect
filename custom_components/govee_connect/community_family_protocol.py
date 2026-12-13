@@ -271,9 +271,21 @@ REFUSALS: dict[str, str] = {
         "(docs/EVIDENCE-LEDGER.md)"
     ),
     "H5054": "leak: cloud/gateway push shape only, no local layout",
-    "H5058": "leak: H5151 gateway sub-device, no local layout",
-    "H5059": "leak: H5151 gateway sub-device, no local layout",
-    "H5830": "leak: H5151 gateway sub-device, no local layout",
+    "H5058": (
+        "leak: gateway sub-device (types 12/13); pure valid-bytes "
+        "grammar traced in apk_trace_protocol, but live gateway "
+        "acquisition (entry/GATT/sno enumeration) is not wired"
+    ),
+    "H5059": (
+        "leak: H5044 gateway sub-device (type 2); pure sub-leak "
+        "grammar traced in apk_trace_protocol, but live gateway "
+        "acquisition is not wired"
+    ),
+    "H5830": (
+        "leak: gateway sub-device (type 4, leak/level modes); pure "
+        "sub-leak grammar traced in apk_trace_protocol, but live "
+        "gateway acquisition is not wired"
+    ),
     "H1250": "zone-frame light: no SKU serializer layout in evidence",
     "H601F": "zone-frame light: no SKU serializer layout in evidence",
     "H5192": "meat thermometer: catalogue/goods type only, no parser",
@@ -285,7 +297,11 @@ REFUSALS: dict[str, str] = {
     "H5023": "contact sensor: classes exist, advertisement layout not extracted",
     "H5024": "motion sensor: classes exist, advertisement layout not extracted",
     "H5026": "motion sensor: classes exist, advertisement layout not extracted",
-    "H5901": "water timer: gateway/controller, no local layout evidenced",
+    "H5901": (
+        "water timer: pure read/valve grammar traced in "
+        "apk_trace_protocol, but no live session is wired and the "
+        "valve must not be operated without fail-safe/hardware proof"
+    ),
 }
 
 

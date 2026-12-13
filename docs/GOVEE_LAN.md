@@ -62,3 +62,9 @@ device and Home Assistant must be on the same local network segment.
   itself reports, never from the IP or the model name.
 - Scene downloads never happen at startup or during local control.
   A failed refresh keeps the previous cache.
+
+H6022: LAN matrix scenes (single/multi) and music presets are
+wired over ptReal, gated to H6022 only, via the
+`set_h6022_matrix_scene` / `set_h6022_matrix_scene_multi` entity
+services and the effect list. Hardware-unproven. LAN music for
+every other model remains insufficient-evidence and not exposed.

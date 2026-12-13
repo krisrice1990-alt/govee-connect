@@ -179,6 +179,7 @@ class BoundaryRegistryTests(unittest.TestCase):
             ("H5023", "contact_motion"), ("H5024", "contact_motion"),
             ("H5026", "contact_motion"), ("B5023", "contact_motion"),
             ("H5210", "climate"),
+            ("H5901", "water_timer"),  # registered 0.6.7; valve not operated
 
         }
         self.assertEqual(set(family.SOURCE_ONLY_BOUNDARIES), expected)

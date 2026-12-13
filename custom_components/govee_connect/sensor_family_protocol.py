@@ -1493,6 +1493,20 @@ SOURCE_ONLY_BOUNDARIES: dict[tuple[str, str], SourceOnlyBoundary] = {
              "gateway-local capture or an SDR ingest design decision"),
         )
     },
+    ("H5901", "water_timer"): SourceOnlyBoundary(
+        "H5901", "water_timer",
+        "pure APK grammar traced (apk_trace_protocol.py): IoT status "
+        "parser, direct-BLE read builders, gateway status read and "
+        "valve frame builder; no production module imports it",
+        "live session/acquisition (gateway entry/GATT UUIDs/sno "
+        "enumeration or direct-BLE session proof), Developer-API "
+        "capability dump, and fail-safe valve behaviour proof; the "
+        "valve must not be operated before fail-safe behaviour is "
+        "established (a stuck-open valve floods)",
+        "gateway/direct-BLE capture of the app reading H5901 status "
+        "outside binding, plus hardware fail-safe evidence (power/"
+        "connection loss valve state) before any control wiring",
+    ),
     ("H5210", "climate"): SourceOnlyBoundary(
         "H5210", "climate",
         "thermo-hygrometer mini, catalogue only (goods 407); no "

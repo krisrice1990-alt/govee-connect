@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.6.6 beta. Devices that
+**Local first, cloud second.** Version 0.6.7 beta. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -42,14 +42,31 @@ is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 > model, how it connects (Bluetooth or LAN), and what worked or
 > failed, with debug logs if you can.
 
+Version 0.6.7: reconciliation release. Support docs corrected against
+the code (H5089/H60B0 wording in SUPPORT/inventory/ledger now matches
+the wired entities), a generated APK-backed coverage matrix
+([docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md), SKU+capability,
+counts pinned by tests), per-device routing override polling fixed
+(a Cloud only override under a Local only entry is now polled as well
+as controllable), and adversarial routing-boundary tests. Coverage:
+655 catalogue SKUs in 7.6.21 APK assets (662 in 7.7.10, 664 union;
+reported from asset evidence, SKU totals are not support totals);
+577 known model tokens (576 SKUs); 153 evidenced-wired live models;
+396 catalogue-derived basic light profiles; 27 evidenced models with
+no live local path; 1 hardware-verified model (H613E).
+
 Version 0.6.6: APK-traced gap batch. H619Z explicit profile, H6022 LAN
 matrix scenes + music presets with entity services, H601F cloud zones,
 H5089 total-switch/night-light/child-lock, H60B0 music preset select,
 appliance bean entities (H7161/H7133/H7130/H7145/H7151/H7140/kettle DIY),
 fan MAC+1 identity, lifecycle setup-failure cleanup, sensor/gateway
 boundary registry, APK pure grammars (leak sub-device parsers, gateway
-enumeration, H5901, H5127/H5129, H5089 wake/sleep, H6138). APK model
-count: 655 SKUs in 7.6.21 assets (662 in 7.7.10); staging names 573/655.
+enumeration, H5901, H5127/H5129, H5089 wake/sleep, H6138) —
+builders/parsers only, no live gateway/leak/pool/timer acquisition
+and no entities from them. APK model count: 655 SKUs in 7.6.21
+assets (662 in 7.7.10, 664 union; catalogue presence is not local
+protocol evidence, SKU totals are not support totals); staging
+names 573/655.
 Hardware-unproven except H613E.
 
 Version 0.6.5: the two primary connection modes above
@@ -60,14 +77,10 @@ at the cloud request boundary in tests), conservative
 migration for older entries, R5112 dual-probe sensor dispatch,
 and experimental H1232/H1252 ceiling segment/zone frames
 (H1252 main/ring switches and masked Kelvin; state optimistic,
-no readback claimed). Coverage, counted plainly: 578 known
-model tokens; 153 evidenced-wired live models; 396
-catalogue-derived basic light profiles (power/brightness/
-static colour only, not per-model proof, not "supported");
-28 evidenced models with no live local path; 1
-hardware-verified model (H613E, RGB + 5000 K). Everything else
-is source-derived or catalogue-derived and hardware-unproven
-by this project.
+no readback claimed). Everything else is source-derived or catalogue-derived and
+hardware-unproven by this project. (Coverage counts for the
+current release are in the 0.6.7 paragraph above and
+[docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md).)
 
 ## What is in this release
 
@@ -99,9 +112,10 @@ see [docs/SUPPORT.md](docs/SUPPORT.md).
   0.5.0, each gated to exactly the evidenced models: H5083
   encrypted BLE session, H5086 electric notifications (encrypted
   or plaintext, incl. power factor), plug advertisement on/off
-  state, H7101/H7111 fan speed, and H60B0 native colour
-  temperature / ripple flow speed / top, side and bottom
-  sub-light switches (see
+  state, H7101/H7111 fan speed, and H60B0 bottom-zone colour
+  temperature / top-zone ripple flow speed / top, side and bottom
+  sub-light switches; H60B0 also has an onboard music preset select
+  (built-in microphone, 0.6.6; not phone-audio music mode) (see
   [docs/SOURCE-INVENTORY.md](docs/SOURCE-INVENTORY.md))
 - LAN scenes incl. parameter-less scenes through the real LAN helper.
   The scene library is cache-only by default: nothing downloads at
@@ -172,6 +186,7 @@ unbranded until updated to a revision containing these files.
 ## Docs
 
 - [Support matrix — listed vs hardware-proven](docs/SUPPORT.md)
+- [APK-backed coverage matrix](docs/COVERAGE-MATRIX.md)
 - [LAN protocol notes](docs/GOVEE_LAN.md)
 - [Bluetooth protocol notes](docs/GOVEE_BLE.md)
 - [Bluetooth evidence ledger](docs/BLE_EVIDENCE.md)
