@@ -174,6 +174,8 @@ from .plug_protocol import (
     build_child_lock_write_frame,
     build_indicator_not_disturb_read_frame,
     build_indicator_not_disturb_write_frame,
+    build_night_light_colour_read_frame,
+    build_night_light_colour_write_frame,
     build_night_light_read_frame,
     build_night_light_value_write_frame,
     build_night_light_write_frame,
@@ -765,6 +767,8 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if cap.night_light_cmd is not None:
                         await self._write(build_night_light_read_frame(self.model))
                     if self.model == "H5089":
+                        await self._write(
+                            build_night_light_colour_read_frame(self.model))
                         await self._write(build_h5089_night_light_wake_read())
                         await self._write(build_h5089_night_light_sleep_read())
                     if self.model in ("H5086", "H5089"):
@@ -936,6 +940,18 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             build_night_light_write_frame(self.model, on),
             build_night_light_read_frame(self.model),
             "plug night light")
+
+    async def async_set_plug_night_light_colour(
+        self, rgb: tuple[int, int, int], *, kelvin: int = 0
+    ) -> None:
+        """Steady RGB (Kelvin 0000) via LightRgbController; the
+        colour state is only ever taken from the AA 1B 05
+        readback, never optimistically."""
+        await self._async_plug_extra_write(
+            build_night_light_colour_write_frame(
+                self.model, rgb, kelvin=kelvin),
+            build_night_light_colour_read_frame(self.model),
+            "plug night light colour")
 
     async def async_set_plug_night_light_value(self, value: int) -> None:
         await self._async_plug_extra_write(
@@ -2645,6 +2661,9 @@ class GoveeApplianceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             },
             "plug_switch_states": self.plug_session.switch_states if self.plug_session else None,
             "plug_night_light": self.plug_session.night_light if self.plug_session else None,
+            "plug_night_light_colour": (
+                self.plug_session.night_light_colour
+                if self.plug_session else None),
             "plug_night_light_wake": self.plug_night_light_wake,
             "plug_night_light_sleep": self.plug_night_light_sleep,
             "fan_encrypted_session": bool(

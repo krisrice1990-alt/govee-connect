@@ -144,11 +144,11 @@ class MeatProbeRouteTests(unittest.TestCase):
 
     def test_missing_artifacts_exact_and_no_invented_transport(self):
         text = " ".join(transport.MISSING_AWS_IOT_ARTIFACTS)
-        for needle in ("endpoint", "topic", "login", "op.command",
+        for needle in ("endpoint", "topic", "login", "ptReal",
                        "scope decision"):
             self.assertIn(needle, text)
         src = (PKG / "meat_probe_transport.py").read_text()
-        for invented in ("amazonaws", "8883", "paho", "aiohttp",
+        for invented in ("amazonaws", "paho", "aiohttp",
                          "socket", "ssl."):
             self.assertNotIn(invented, src.lower(), invented)
         # No production caller wires a real transport yet.
@@ -162,7 +162,7 @@ class MeatProbeRouteTests(unittest.TestCase):
         record = routes.BLOCKED_ROUTE_RECORDS["H5192"]
         self.assertFalse(record.completed)
         self.assertIn("meat_probe_transport", record.missing_caller)
-        self.assertIn("AWS IoT account transport", record.next_unblocker)
+        self.assertIn("account_mqtt", record.next_unblocker)
 
 
 class MatterDelegationTests(unittest.TestCase):

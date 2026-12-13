@@ -1,4 +1,4 @@
-"""Guarded, experimental H5901 valve controller (direct-BLE frame only).
+"""Guarded, experimental H5901 valve controller (direct + gateway).
 
 Batch C (2026-12-13).  User direction: hardware proof is not the
 gate ("other people will tell us"); ship evidenced code labelled
@@ -11,18 +11,29 @@ honestly.  What the evidence does and does not support:
   as are the direct-BLE read builders (water status cmd 1, amount
   cmd 2, flow cmd 3, battery cmd 8) and the gateway AA 04 [sno]
   status read.
-* NOT SUPPORTED: routing a valve write *through a gateway*.  No
-  sno-addressed gateway valve-write controller is traced anywhere
-  in the supplied evidence, and the direct frame carries no sno,
-  so sending it to an H5042/H5043/H5044 gateway would be invented
-  routing.  The gateway coordinator therefore still refuses every
-  0x33 frame, and this controller is never given a gateway
-  transport.  Also untraced: the H5901's advertised BLE identity,
-  a direct-BLE session/GATT proof, and the reply layouts of the
-  direct reads -- so readback here verifies only that an
-  envelope-valid reply to the status read arrived, never that the
-  valve is open or closed.  Valve state is unknown at all times
-  in this code and is reported as unknown.
+* GATEWAY ROUTE (investigation packet 2026-12-13): the
+  SNO-addressed gateway wrapper is now traced --
+  ``Convert2GWController`` wraps ``Controller4ToggleValve`` as
+  33 70 [sno] + origin bytes 1..16, ``H5901Model`` /
+  ``H5901DetailActivity`` / ``H5901DataManager`` actually call it,
+  and ``H5901GWBleManager.k`` sends it over the H5044 GATT
+  session with a 15 s response timeout.  With ``gateway_sno``
+  set, this controller sends that exact wrapped frame and its
+  readback is a fresh AA 04 [sno] status parsed by
+  ``H5901Utils.D``: the reply must be for this sno, online, and
+  report the commanded valve bit -- anything else (offline,
+  wrong sno, opposite bit, malformed) is a failure and, after an
+  open, triggers the fail-safe close.  The EE 71 acknowledgement
+  is never used as state proof (the app callback synthesises a
+  zero reply).  Still untraced: the H5901's advertised BLE
+  identity / direct-BLE session proof and the direct-read reply
+  layouts, so direct readback verifies contact only.  A reported
+  valve bit is still not proof of physical position.
+* DEFAULT REFUSE: gateway mode changes none of the guards below.
+  Construction still requires ``opted_in=True``; the coordinator
+  additionally requires an enumerated type-5 leaf on an H5044
+  gateway with fresh online status, and no HA entity/service
+  exposes valve operation.
 
 Defensive design (all local guards, none claimed as device
 behaviour):
@@ -67,13 +78,13 @@ behaviour):
   the lock cannot be obtained within that bound.
 
 This module opens no session itself: the caller injects async
-``send``/``read_status`` callables for a direct-BLE transport.
-No production caller supplies one yet, because no direct-BLE
-entry/session for H5901 exists in this tree (identity/GATT
-untraced) -- wiring one is the exact remaining step, recorded in
-``gateway_blocked.H5901_FAIL_SAFE_PROOF`` and
-``blocked_routes.BLOCKED_ROUTE_RECORDS["H5901"]``.  The six
-fail-safe proof items remain unproven and are not claimed here.
+``send``/``read_status`` callables.  The gateway coordinator
+supplies them for the traced H5044 route (opt-in only, see
+``async_h5901_valve``); no direct-BLE session supplies the direct
+route yet (identity/GATT untraced).  The fail-safe proof items
+in ``gateway_blocked.H5901_FAIL_SAFE_PROOF`` that remain
+unproven (physical power-loss/disconnect behaviour, duration
+enforcement) are not claimed here.
 """
 
 from __future__ import annotations
@@ -83,7 +94,15 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from .apk_trace_protocol import build_h5901_read_frame, build_h5901_valve_frame
+from .apk_trace_protocol import (
+    build_h5901_gateway_status_read,
+    build_h5901_read_frame,
+    build_h5901_valve_frame,
+)
+from .gateway_protocol import (
+    build_h5901_gateway_valve_frame,
+    parse_h5901_gateway_status,
+)
 
 __all__ = [
     "MAX_OPEN_SECONDS",
@@ -123,9 +142,11 @@ class H5901ValveResult:
     duration_seconds: int | None
     frame_hex: str
     readback_received: bool
-    # Always None: no traced layout reads valve state back, so the
-    # state after any command is unknown, never assumed.
-    valve_state: None = None
+    # Reported valve bit from the fresh gateway status readback
+    # (gateway mode only); None on the direct route, where no
+    # traced layout reads valve state back.  Reported is not
+    # proof of physical position.
+    valve_state: bool | None = None
     experimental: bool = True
 
 
@@ -142,8 +163,11 @@ class GuardedH5901Valve:
     """Experimental guarded valve control over an injected transport.
 
     ``send`` transmits one 20-byte frame; ``read_status`` transmits
-    the traced water-status read frame it is given and returns the
-    reply frame.  Both are direct-BLE only -- never a gateway.
+    the status read frame it is given and returns the reply frame.
+    Direct mode (``gateway_sno=None``) uses the direct-BLE frames;
+    gateway mode wraps every valve frame with the traced SNO
+    wrapper and reads back AA 04 [sno] gateway status.  Either
+    way the default refuses: ``opted_in=True`` is required.
     """
 
     def __init__(
@@ -153,10 +177,21 @@ class GuardedH5901Valve:
         *,
         opted_in: bool = False,
         clock: Callable[[], float] = time.monotonic,
+        gateway_sno: int | None = None,
     ) -> None:
+        if gateway_sno is not None and (
+            not isinstance(gateway_sno, int)
+            or isinstance(gateway_sno, bool)
+            or not 0 <= gateway_sno <= 0xFF
+        ):
+            raise ValueError(
+                f"gateway_sno must be an int in 0..255, got {gateway_sno!r}"
+            )
         self._send = send
         self._read_status = read_status
         self._opted_in = opted_in
+        self._gateway_sno = gateway_sno
+        self._last_reported_valve_state: bool | None = None
         self._clock = clock
         self._lock = asyncio.Lock()
         self._last_status_at: float | None = None
@@ -167,6 +202,17 @@ class GuardedH5901Valve:
     @property
     def opted_in(self) -> bool:
         return self._opted_in
+
+    @property
+    def gateway_sno(self) -> int | None:
+        return self._gateway_sno
+
+    def _valve_frame(self, on: bool, minutes: int = 0, seconds: int = 0) -> bytes:
+        if self._gateway_sno is None:
+            return build_h5901_valve_frame(on, minutes=minutes, seconds=seconds)
+        return build_h5901_gateway_valve_frame(
+            self._gateway_sno, on, minutes=minutes, seconds=seconds
+        )
 
     def record_status_contact(self) -> None:
         """Record a fresh status reply (presence/contact evidence).
@@ -185,18 +231,50 @@ class GuardedH5901Valve:
                 "defaults on"
             )
 
-    async def _readback(self) -> bool:
+    async def _readback(self, expected_valve_state: bool | None = None) -> bool:
         """Status-read readback: envelope-valid reply or False.
 
-        The water-status reply layout is untraced, so only the
-        envelope (20 bytes, pro 0xAA, command 1, XOR) is verified;
-        no field is interpreted as valve state.  A valid envelope
-        proves contact only, never that the valve is open or
-        closed.  Timeout and malformed replies return False;
-        other transport/read exceptions and cancellation
-        propagate to the caller, whose fail-safe handling owns
-        them (they must never escape past an open unhandled).
+        Direct mode: the water-status reply layout is untraced, so
+        only the envelope (20 bytes, pro 0xAA, command 1, XOR) is
+        verified -- contact only, never valve state.  Gateway
+        mode: the AA 04 [sno] reply must parse via H5901Utils.D
+        for this sno, be online, and (when *expected_valve_state*
+        is given) report that valve bit; offline/wrong-sno/
+        opposite-bit/malformed all return False so the caller's
+        fail-safe handling runs.  Timeout returns False; other
+        transport/read exceptions and cancellation propagate.
         """
+        if self._gateway_sno is not None:
+            try:
+                reply = await asyncio.wait_for(
+                    self._read_status(
+                        build_h5901_gateway_status_read(self._gateway_sno)
+                    ),
+                    READBACK_TIMEOUT_SECONDS,
+                )
+            except (TimeoutError, asyncio.TimeoutError):
+                return False
+            if not isinstance(reply, (bytes, bytearray)):
+                return False
+            frame = bytes(reply)
+            if not _envelope_valid(frame, pro=0xAA, command=4):
+                return False
+            try:
+                status = parse_h5901_gateway_status(
+                    frame[2:19], expected_sno=self._gateway_sno
+                )
+            except ValueError:
+                return False
+            if not status.online:
+                return False
+            if (
+                expected_valve_state is not None
+                and status.valve_state is not expected_valve_state
+            ):
+                return False
+            self._last_reported_valve_state = status.valve_state
+            self.record_status_contact()
+            return True
         try:
             reply = await asyncio.wait_for(
                 self._read_status(build_h5901_read_frame("water_status")),
@@ -226,7 +304,7 @@ class GuardedH5901Valve:
         """
         task = asyncio.ensure_future(
             asyncio.wait_for(
-                self._send(build_h5901_valve_frame(False)),
+                self._send(self._valve_frame(False)),
                 SEND_TIMEOUT_SECONDS,
             )
         )
@@ -316,7 +394,7 @@ class GuardedH5901Valve:
                     "closed and its bounded duration has not "
                     "elapsed; refusing to open again"
                 )
-            frame = build_h5901_valve_frame(
+            frame = self._valve_frame(
                 True, minutes=duration_seconds // 60,
                 seconds=duration_seconds % 60,
             )
@@ -329,7 +407,7 @@ class GuardedH5901Valve:
                 await asyncio.wait_for(
                     self._send(frame), SEND_TIMEOUT_SECONDS
                 )
-                readback = await self._readback()
+                readback = await self._readback(expected_valve_state=True)
             except BaseException as exc:
                 close_error, caller_cancelled = (
                     await self._attempt_close_frame()
@@ -405,6 +483,10 @@ class GuardedH5901Valve:
                 duration_seconds=duration_seconds,
                 frame_hex=frame.hex(),
                 readback_received=True,
+                valve_state=(
+                    self._last_reported_valve_state
+                    if self._gateway_sno is not None else None
+                ),
             )
 
     async def async_close(self) -> H5901ValveResult:
@@ -434,7 +516,7 @@ class GuardedH5901Valve:
                 "was sent by this call; valve state is unknown"
             ) from exc
         try:
-            frame = build_h5901_valve_frame(False)
+            frame = self._valve_frame(False)
             try:
                 await asyncio.wait_for(
                     self._send(frame), SEND_TIMEOUT_SECONDS
@@ -475,7 +557,7 @@ class GuardedH5901Valve:
                     "unknown"
                 ) from exc
             try:
-                readback = await self._readback()
+                readback = await self._readback(expected_valve_state=False)
             except BaseException as exc:
                 # The close frame was confirmed-sent (not proof
                 # of closure); contact is untrustworthy now.
@@ -507,6 +589,10 @@ class GuardedH5901Valve:
                 duration_seconds=None,
                 frame_hex=frame.hex(),
                 readback_received=True,
+                valve_state=(
+                    self._last_reported_valve_state
+                    if self._gateway_sno is not None else None
+                ),
             )
         finally:
             self._lock.release()

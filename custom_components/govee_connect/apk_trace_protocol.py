@@ -494,9 +494,11 @@ class H5127ConfigParams:
     """Cmd-5 config triple, in wire order.
 
     The status-frame parser labels these positions check_distance /
-    no_human_judge_time / has_human_judge_time (unsigned); the write
-    serializer is signed 16-bit, so this settings parser keeps the
-    signed form to round-trip exact bytes.  Units are not traced.
+    no_human_judge_time / has_human_judge_time.  Investigation
+    2026-12-13 (H5127ParseUtils.b): the config triple is three
+    UNSIGNED big-endian 16-bit values -- the earlier signed
+    reading here was wrong; signedness follows the specific
+    parser, and this one is unsigned.  Units are not traced.
     """
 
     check_distance: int
@@ -505,12 +507,18 @@ class H5127ConfigParams:
 
 
 def build_h5127_config_params_write(a: int, b: int, c: int) -> bytes:
-    """Payload [1] + three signed 16-bit big-endian values."""
+    """Payload [1] + three unsigned 16-bit big-endian values.
+
+    The wire bytes are the same BE16 either way; the range guard
+    follows the unsigned parser (H5127ParseUtils.b), so values
+    above 32767 are valid raw values and negatives refuse
+    instead of wrapping.
+    """
     for value in (a, b, c):
-        if type(value) is not int or not -0x8000 <= value <= 0x7FFF:
-            raise ValueError("config params must be signed 16-bit ints")
+        if type(value) is not int or not 0 <= value <= 0xFFFF:
+            raise ValueError("config params must be unsigned 16-bit ints")
     payload = bytes([1]) + b"".join(
-        value.to_bytes(2, "big", signed=True) for value in (a, b, c)
+        value.to_bytes(2, "big") for value in (a, b, c)
     )
     return build_frame(PRO_WRITE, 5, payload)
 
@@ -521,10 +529,80 @@ def parse_h5127_config_params(valid: bytes) -> H5127ConfigParams:
     if len(valid) < 7 or valid[0] != 1:
         raise ValueError("not an H5127 config-params reply")
     values = [
-        int.from_bytes(valid[offset:offset + 2], "big", signed=True)
+        int.from_bytes(valid[offset:offset + 2], "big")
         for offset in (1, 3, 5)
     ]
     return H5127ConfigParams(*values)
+
+
+@dataclass(frozen=True)
+class H5127TeRange:
+    """Target-exclusion range raw fields (Controller4TeRange).
+
+    ``valid`` is the device validity flag; when it is false the
+    APK parsers return (False, -1, -1) and the field values
+    carry no meaning.  No unit or exclusion semantics are
+    traced, so the fields stay raw and unnamed beyond position.
+    """
+
+    valid: bool
+    field_1: int
+    field_2: int
+
+
+def build_h5127_te_range_read() -> bytes:
+    """Controller4TeRange read: command 5, payload [3]."""
+    return build_frame(PRO_READ, 5, bytes([3]))
+
+
+def build_h5127_te_range_write(field_1: int, field_2: int) -> bytes:
+    """Payload [3, 0, valid=1, field_1 BE16, field_2 BE16].
+
+    The APK companion sets valid=1 only when both inputs are
+    >= 0 and silently zeroes both fields otherwise; this
+    builder refuses negative/out-of-range inputs instead of
+    sending a zeroed range the caller did not ask for.
+    """
+    for value in (field_1, field_2):
+        if type(value) is not int or not 0 <= value <= 0xFFFF:
+            raise ValueError(
+                "te-range fields must be unsigned 16-bit ints")
+    payload = (bytes([3, 0, 1]) + field_1.to_bytes(2, "big")
+               + field_2.to_bytes(2, "big"))
+    return build_frame(PRO_WRITE, 5, payload)
+
+
+def parse_h5127_te_range_read(valid: bytes) -> H5127TeRange:
+    """TeRange from an ``AA 05`` read reply (H5127ParseUtils.i).
+
+    Validity is valid[2] == 1 (valid[0] is the selector 3);
+    fields are unsigned BE16 at valid[3:5] and valid[5:7].
+    Anything else is the APK's (False, -1, -1).
+    """
+    if len(valid) < 7 or valid[0] != 3 or valid[2] != 1:
+        return H5127TeRange(False, -1, -1)
+    return H5127TeRange(
+        True,
+        int.from_bytes(valid[3:5], "big"),
+        int.from_bytes(valid[5:7], "big"),
+    )
+
+
+def parse_h5127_te_range_notify(valid: bytes) -> H5127TeRange:
+    """TeRange from the 0x24 notification (H5127ParseUtils.g).
+
+    Validity is valid[0] == 1 here -- a different offset from
+    the read reply; applying one form's validity byte to the
+    other misreads the range.  Fields are unsigned BE16 at
+    valid[3:5] and valid[5:7]; otherwise (False, -1, -1).
+    """
+    if len(valid) < 7 or valid[0] != 1:
+        return H5127TeRange(False, -1, -1)
+    return H5127TeRange(
+        True,
+        int.from_bytes(valid[3:5], "big"),
+        int.from_bytes(valid[5:7], "big"),
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -15,6 +15,7 @@ from .coordinator_status import ParsedMode, StatusDomain
 if TYPE_CHECKING:
     from .coordinator_modes import PreModeSnapshot
     from .generated_protocol_adapter import BulkStatusCollector
+    from .r16d0_protocol import R16D0StatusAssembler
     from .govee_encryption.session import GoveeEncryptionSession
     from .low_blue_light import LowBlueLightState
     from .native_profile_controls import ProfileWriter
@@ -122,6 +123,7 @@ class _CoordinatorBase(DataUpdateCoordinator[dict[str, Any]]):
     _field_report_tokens: dict[str, Any]
     _observed_physical_ic_count: int | None
     _bulk_collector: BulkStatusCollector | None
+    _r16d0_assembler: "R16D0StatusAssembler | None"
     _bulk_query_deadline: float | None
     _segment_query_generation: int | None
     _configured_strings_confirmed: bool

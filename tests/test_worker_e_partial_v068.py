@@ -533,13 +533,13 @@ class WorkerERefusalTests(unittest.TestCase):
                          "appliance_coordinator.py"):
             self.assertNotIn("build_h6138_", _source(relative), relative)
 
-    def test_h5089_wake_sleep_wired_colour_still_unwired(self):
+    def test_h5089_wake_sleep_and_colour_wired(self):
         coordinator, _ = make("H5089")
         self.assertTrue(hasattr(
             coordinator, "async_set_plug_night_light_wake_enabled"))
         self.assertTrue(hasattr(
             coordinator, "async_set_plug_night_light_sleep_enabled"))
-        self.assertFalse(hasattr(
+        self.assertTrue(hasattr(
             coordinator, "async_set_plug_night_light_colour"))
 
     def test_heater_auto_still_not_in_mode_select(self):

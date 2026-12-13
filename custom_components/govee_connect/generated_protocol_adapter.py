@@ -11,7 +11,7 @@ from kaitaistruct import KaitaiStream, KaitaiStructError
 
 from .community_ports_protocol import is_ceiling_native_frame, is_h60b0_native_frame
 from .const import WHOLE_BULB_GRAMMARS, ModelProfile, ReadDomain, get_profile
-from . import h6181_protocol, speculative_grammar_protocol
+from . import h6181_protocol, richer_light_upload_protocol, speculative_grammar_protocol
 from .music_protocol import music_slug_for
 from .music_semantics import music_variant
 from .protocol_core import (
@@ -237,10 +237,15 @@ def parse_command_result(
             frame, effective_profile.command_grammar, "command", effective_profile)
         if result.parsed is not None and (
             result.parsed.opcode.startswith("refused:")
-            or result.parsed.mode == "music"
+            or (result.parsed.mode == "music" and not (
+                effective_profile.command_operations is not None
+                and "music" in effective_profile.command_operations
+                and richer_light_upload_protocol.is_evidenced_music_selector(
+                    effective_profile.command_grammar, frame)))
         ):
-            # Music selectors and native/installation writes stay
-            # refused: no companion codec / qualification in this tree.
+            # Batch 3: evidenced H1771/H1AB2 music selectors parse;
+            # music companion upload and native/installation writes
+            # stay refused (no companion codec in the packet).
             return ProtocolParseResult(
                 None, result.parser, ProtocolParseRejection.SEMANTIC_REJECTED)
         return result
@@ -500,7 +505,10 @@ def _require_speculative_packet(frame: bytes, profile: ModelProfile) -> None:
     AA queries only for readable domains the SKU grammar names (plus
     gradual/power-on setting readbacks the profile declares); 0x33
     commands only for authorized operations, with mask/Kelvin/scene
-    bounds.  A3/A1/A4 uploads and music selectors never pass.
+    bounds.  Batch 3: A3 effect-upload frames pass only for the
+    grammar's APK-traced command (richer_light_upload_protocol) and
+    evidenced H1771/H1AB2 music selectors pass; A1/A4 uploads and
+    music companion uploads never pass.
     Native setting writes pass only where the profile declares them
     (boolean_controls / supports_power_on_behaviour /
     speculative_setting_writes).
@@ -525,6 +533,16 @@ def _require_speculative_packet(frame: bytes, profile: ModelProfile) -> None:
                 segment_group=frame[2] if name == "segments" else None)
             return
         raise ValueError(f"{profile.name} does not support {grammar} status domain {name}")
+    if frame[0] == 0xA3:
+        if (profile.command_operations is not None
+                and "effect_upload" in profile.command_operations
+                and richer_light_upload_protocol.is_evidenced_upload_frame(grammar, frame)):
+            return
+        raise ValueError(f"{profile.name} does not support this A3 upload")
+    if richer_light_upload_protocol.is_evidenced_music_selector(grammar, frame):
+        if profile.command_operations is not None and "music" in profile.command_operations:
+            return
+        raise ValueError(f"{profile.name} does not support music")
     command = speculative_grammar_protocol.parse_command(grammar, frame)
     if command is None or command.opcode.startswith("refused:") or command.mode == "music":
         raise ValueError(f"{profile.name} does not support this operation")
@@ -600,6 +618,16 @@ def require_profile_packet(frame: bytes, profile: ModelProfile) -> None:
             if all(getattr(domain, "name", None) in bulk_allowed for domain in query.domains):
                 return
             raise ValueError("Bulk query domains are outside profile capabilities")
+    if profile.bulk_status_grammar == "R16D0":
+        # Exact AC status read only (AC 03 02 A5 A3); the restricted
+        # wrong-pact profile has no bulk grammar, so it never passes.
+        from .r16d0_protocol import is_r16d0_status_query
+
+        if is_r16d0_status_query(frame):
+            return
+        if frame[:3] == b"\x33\x04\x00" or frame[:5] == b"\x33\x05\x15\x02\x00":
+            # Row brightness range is 1-100 % (whole and segment).
+            raise ValueError("R16D0 brightness byte 0 is outside the row range")
     if profile.setting_grammar == "H60A6":
         setting = _parse_xor_frame(frame, "setting", {"setting": ("h60a6_control", H60a6Control)}).parsed
         if setting is not None:
@@ -1150,6 +1178,12 @@ def bulk_status_domains(profile: ModelProfile) -> frozenset[str]:
 
 def build_bulk_status_query(profile: ModelProfile, *, domains: tuple[str, ...] | None = None) -> bytes:
     """Request independently admitted extension records alongside the base observations."""
+    if profile.bulk_status_grammar == "R16D0":
+        if domains:
+            raise ValueError("R16D0 status read has fixed types [color_group, gradual]")
+        from .r16d0_protocol import build_r16d0_status_query
+
+        return build_r16d0_status_query()
     if profile.bulk_status_grammar != "H60A":
         raise ValueError("Device profile does not support bulk observations")
     allowed = bulk_status_domains(profile)
@@ -1211,7 +1245,7 @@ def parse_zone_notification(frame: bytes, profile: ModelProfile) -> ProtocolPars
 
 
 def is_bulk_status_frame(frame: bytes, profile: ModelProfile) -> bool:
-    return profile.bulk_status_grammar == "H60A" and frame[:1] == b"\xac"
+    return profile.bulk_status_grammar in {"H60A", "R16D0"} and frame[:1] == b"\xac"
 
 
 class BulkStatusCollector:
@@ -1738,10 +1772,15 @@ def _build_whole_bulb_static_colour(
 ) -> bytes:
     if mask != profile.whole_device_mask or not mask:
         raise ValueError(f"{profile.command_grammar} supports whole-device colour only")
-    if kelvin and not 2700 <= kelvin <= 6500:
-        raise ValueError(f"{profile.command_grammar} Kelvin outside 2700..6500")
+    # Kelvin range is the profile's evidenced range (batch 5
+    # bulblightv3 rows extend beyond 2700..6500 per model/pact/
+    # firmware override); companion RGB is the 100 K table.
+    if kelvin and not profile.min_color_temp_kelvin <= kelvin <= profile.max_color_temp_kelvin:
+        raise ValueError(
+            f"{profile.command_grammar} Kelvin outside "
+            f"{profile.min_color_temp_kelvin}..{profile.max_color_temp_kelvin}")
     if kelvin and kelvin not in _TABLE_KELVIN_RGB:
-        raise ValueError(f"{profile.command_grammar} Kelvin must use 100 K steps from 2700 to 6500")
+        raise ValueError(f"{profile.command_grammar} Kelvin must use the 100 K grid")
     root_type = _COMMAND_ROOTS[profile.command_grammar or ""][1]
     root = root_type()
     root.header = b"\x33"
@@ -1905,7 +1944,10 @@ def build_segment_brightness(
     *,
     profile: ModelProfile | None = None,
 ) -> bytes:
-    value = max(0, min(100, percent))
+    # R16D0 row segment-brightness range is 1-100 % (Brady builder
+    # clamps to that range); other grammars keep 0..100.
+    floor = 1 if (profile or get_profile(model)).bulk_status_grammar == "R16D0" else 0
+    value = max(floor, min(100, percent))
     resolved = (profile or get_profile(model)).command_grammar
     if resolved == "H6179":
         raise ValueError("H6179 has no segment-brightness operation")

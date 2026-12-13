@@ -179,7 +179,8 @@ class ExtrasTest(unittest.TestCase):
                          bytes([0x33, 0x1A, 4, 7]))
         self.assertEqual(apk.build_h5127_only_identify_human_write(True)[:4],
                          bytes([0x33, 0x1F, 1, 1]))
-        frame = apk.build_h5127_config_params_write(1, -2, 300)
+        # Unsigned BE16 triple (batch 5 parser distinction).
+        frame = apk.build_h5127_config_params_write(1, 65534, 300)
         self.assertEqual(frame[2:9], bytes([1, 0, 1, 0xFF, 0xFE, 1, 44]))
 
     def test_h5129(self) -> None:

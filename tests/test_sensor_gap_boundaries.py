@@ -33,7 +33,8 @@ GAP_MODELS = {
     "H5040", "H5041", "R5044", "H5151",  # gateways still blocked
     # H5042/H5043/H5044 left the gap set in batch 2: they have a live
     # gateway entry (gateway_coordinator.py, manual address + model).
-    "H5192", "H5194", "H5196", "H5199", "H5610",  # meat
+    # meat: H5610 wired batch 1, H5196/H5199 local BLE batch 2
+    "H5192", "H5194",
     "H5023", "H5024", "H5026", "B5023",  # contact/motion
     "H5210",
     "H5901",  # water timer (boundary registered 0.6.7; valve not operated)

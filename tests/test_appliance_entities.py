@@ -329,8 +329,8 @@ class CreationTests(unittest.TestCase):
                   | _const_values["SIMPLE_POWER_APPLIANCE_MODELS"]
                   | _const_values["PLUG_MODELS"])
         self.assertEqual(len(_const_values["ICE_MAKER_MODELS"]
-                             | _const_values["SIMPLE_POWER_APPLIANCE_MODELS"]), 57)
-        self.assertEqual(len(models), 57 + len(_const_values["PLUG_MODELS"]))
+                             | _const_values["SIMPLE_POWER_APPLIANCE_MODELS"]), 61)
+        self.assertEqual(len(models), 61 + len(_const_values["PLUG_MODELS"]))
         for model in sorted(models):
             coordinator, _ = make(model)
             groups = ent_mod.appliance_control_entities(coordinator)

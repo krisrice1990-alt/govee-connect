@@ -118,14 +118,19 @@ class SpeculativeSettingTests(unittest.TestCase):
              "tail": b"\x01\x02\x03"})
         with self.assertRaises(ValueError):
             spec.build_music_palette_body("H705A", 49, [])
-        # Upload transport / music selector still refused by gate.
+        # Batch 3: A3 start frame without the grammar's command and
+        # unevidenced music selectors still refused by gate; mode 49
+        # is an evidenced H1AB2 plain music selector.
         for sku in ("H1771", "H1AB2", "H705A", "H607C"):
             profile = const.get_profile(sku)
             with self.assertRaises(ValueError):
                 adapter.require_profile_packet(frame("a3000102"), profile)
-            with self.assertRaises(ValueError):
-                adapter.require_profile_packet(
-                    frame("3305133163"), profile)
+            if sku == "H1AB2":
+                adapter.require_profile_packet(frame("3305133163"), profile)
+            else:
+                with self.assertRaises(ValueError):
+                    adapter.require_profile_packet(
+                        frame("3305133163"), profile)
 
 
 class H5089ScheduleTests(unittest.TestCase):
@@ -190,7 +195,8 @@ class BlockedRemainderTests(unittest.TestCase):
         for model in ("H1162", "H5089", "H60B0", "CATALOGUE_BASIC_374",
                       "H1250", "H1880", "R16D0"):
             record = blocked.BLOCKED_ROUTE_RECORDS[model]
-            self.assertFalse(record.completed, model)
+            # R16D0 completed in investigation batch 1.
+            self.assertEqual(record.completed, model == "R16D0", model)
             self.assertTrue(record.missing_capture.strip(), model)
             self.assertTrue(record.next_unblocker.strip(), model)
         h1162 = blocked.BLOCKED_ROUTE_RECORDS["H1162"]
@@ -198,7 +204,10 @@ class BlockedRemainderTests(unittest.TestCase):
         self.assertIn("NOT a light", h1162.evidenced)
         self.assertIn("up to 7", h1162.evidenced)
         self.assertNotIn("H1162", const.MODEL_PROFILES)
-        self.assertIn("H1162", const.WORKERD_OMITTED_STILL_BLOCKED)
+        # Batch 5: power wired, so H1162 left the still-blocked set;
+        # controller functions remain the blocked record above.
+        self.assertNotIn("H1162", const.WORKERD_OMITTED_STILL_BLOCKED)
+        self.assertIn("H1162", const.SIMPLE_POWER_APPLIANCE_MODELS)
         catalogue = blocked.BLOCKED_ROUTE_RECORDS["CATALOGUE_BASIC_374"]
         self.assertIn("374", catalogue.evidenced)
         self.assertIn("0 newly featured", catalogue.evidenced)

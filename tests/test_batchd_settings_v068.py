@@ -201,6 +201,8 @@ class FakeSensorClient:
         self.only_human = False
         self.radar = 3
         self.config = (10, 20, 30)
+        self.te_range = (100, 200)
+        self.te_range_valid = True
         self.light = False
         self.distance = 1
         outer = self
@@ -226,9 +228,14 @@ class FakeSensorClient:
                 self.only_human = payload[1] == 1
             elif cmd == 0x1A:
                 self.radar = payload[1]
+            elif cmd == 0x05 and payload[0] == 3:
+                self.te_range = tuple(
+                    int.from_bytes(payload[o:o + 2], "big")
+                    for o in (3, 5))
+                self.te_range_valid = payload[2] == 1
             elif cmd == 0x05:
                 self.config = tuple(
-                    int.from_bytes(payload[o:o + 2], "big", signed=True)
+                    int.from_bytes(payload[o:o + 2], "big")
                     for o in (1, 3, 5))
             elif cmd == 0x03:
                 self.light = payload[0] == 1
@@ -241,9 +248,13 @@ class FakeSensorClient:
             reply = frame(0xAA, cmd, bytes([1 if self.only_human else 0]))
         elif cmd == 0x1A:
             reply = frame(0xAA, cmd, bytes([4, 0, 0, self.radar]))
+        elif cmd == 0x05 and payload[0] == 3:
+            reply = frame(0xAA, cmd, bytes(
+                [3, 0, 1 if self.te_range_valid else 0]) + b"".join(
+                v.to_bytes(2, "big") for v in self.te_range))
         elif cmd == 0x05:
             reply = frame(0xAA, cmd, bytes([1]) + b"".join(
-                v.to_bytes(2, "big", signed=True) for v in self.config))
+                v.to_bytes(2, "big") for v in self.config))
         elif cmd == 0x03:
             reply = frame(0xAA, cmd, bytes([1 if self.light else 0]))
         elif cmd == 0x01:
@@ -270,8 +281,12 @@ class PureGrammarTests(unittest.TestCase):
             "331a0407")
         with self.assertRaises(ValueError):
             apk.build_h5127_radar_sensitivity_write(256)
+        # Batch 5: config triple is unsigned BE16 (H5127ParseUtils.b).
+        apk.build_h5127_config_params_write(0, 0, 32768)
         with self.assertRaises(ValueError):
-            apk.build_h5127_config_params_write(0, 0, 32768)
+            apk.build_h5127_config_params_write(0, 0, 65536)
+        with self.assertRaises(ValueError):
+            apk.build_h5127_config_params_write(0, -1, 0)
         self.assertEqual(apk.parse_h5127_radar_sensitivity(
             bytes([4, 0, 0, 9])), 9)
         with self.assertRaises(ValueError):
@@ -280,10 +295,10 @@ class PureGrammarTests(unittest.TestCase):
             apk.parse_h5127_only_identify_human(bytes([2]))
         params = apk.parse_h5127_config_params(
             bytes([1]) + b"".join(
-                v.to_bytes(2, "big", signed=True) for v in (1, -2, 300)))
+                v.to_bytes(2, "big") for v in (1, 65534, 300)))
         self.assertEqual(
             (params.check_distance, params.no_human_judge_time,
-             params.has_human_judge_time), (1, -2, 300))
+             params.has_human_judge_time), (1, 65534, 300))
         with self.assertRaises(ValueError):
             apk.parse_h5129_light_sensor_switch(bytes([2]))
         with self.assertRaises(ValueError):
@@ -352,7 +367,7 @@ class SensorSettingsTests(unittest.IsolatedAsyncioTestCase):
         numbers = settings_ent.sensor_setting_number_entities(h5127)
         self.assertEqual([e._attr_name for e in switches],
                          ["Only Identify Human"])
-        self.assertEqual(len(numbers), 4)
+        self.assertEqual(len(numbers), 6)  # + 2 te-range raw fields
         self.assertTrue(switches[0].extra_state_attributes["experimental"])
         self.assertFalse(
             switches[0].extra_state_attributes["hardware_proven"])
@@ -365,6 +380,29 @@ class SensorSettingsTests(unittest.IsolatedAsyncioTestCase):
         other = make_passive("H5075", FakeSensorClient())
         self.assertEqual(settings_ent.sensor_setting_switch_entities(other), [])
         self.assertEqual(settings_ent.sensor_setting_number_entities(other), [])
+
+    async def test_h5127_te_range_merge_and_readback(self):
+        client = FakeSensorClient()
+        coordinator = make_passive("H5127", client)
+        value = await coordinator.async_set_h5127_te_range_field(
+            "te_range_field_2", 40000)
+        self.assertEqual(value, 40000)
+        self.assertEqual(client.te_range, (100, 40000))
+        self.assertEqual(coordinator.settings_state["te_range_field_1"], 100)
+        self.assertEqual(
+            coordinator.settings_state["te_range_field_2"], 40000)
+        self.assertTrue(coordinator.settings_state["te_range_valid"])
+
+    async def test_h5127_te_range_invalid_read_refuses_pre_write(self):
+        client = FakeSensorClient()
+        client.te_range_valid = False
+        coordinator = make_passive("H5127", client)
+        with self.assertRaises(ValueError):
+            await coordinator.async_set_h5127_te_range_field(
+                "te_range_field_1", 5)
+        # Only the read frame was sent; no write.
+        self.assertEqual([w[0] for w in client.writes], [0xAA])
+        self.assertEqual(client.te_range, (100, 200))
 
 
 class FakeFanClient:
@@ -554,24 +592,23 @@ class H5089WakeSleepTests(unittest.IsolatedAsyncioTestCase):
             asyncio.wait_for = original
         self.assertEqual([w[0] for w in client.writes], [0xAA])
 
-    def test_entities_and_colour_refusal(self):
+    def test_entities_and_colour_wired(self):
         coordinator, _ = self._coordinator()
         names = [e._attr_name for e in
                  app_ent.appliance_switch_entities(coordinator)]
         self.assertIn("Night Light Wake", names)
         self.assertIn("Night Light Sleep", names)
-        self.assertFalse(hasattr(
+        self.assertTrue(hasattr(
             coordinator, "async_set_plug_night_light_colour"))
-        self.assertIn("steady night-light RGB colour payload remains",
-                      community.REFUSALS["H5089_NIGHT_LIGHT_COLOUR"])
+        self.assertNotIn("H5089_NIGHT_LIGHT_COLOUR", community.REFUSALS)
 
 
 class RefusalAuditTests(unittest.TestCase):
     def test_remaining_refusals_name_missing_artifact(self):
         for key in ("H5081", "H5129_MOTION", "POOL_GATT_CALLER",
                     "H5054", "H5058", "H5059", "H5830", "H1250",
-                    "H601F", "H1880", "H5192", "H5194", "H5196",
-                    "H5199", "H5610", "H5210", "H5023", "H5024",
+                    "H601F", "H1880", "H5192", "H5194",
+                    "H5210", "H5023", "H5024",  # H5610 wired batch 1
                     "H5026", "H5901"):
             with self.assertRaises(community.InsufficientEvidenceError):
                 community.require_evidenced(key)

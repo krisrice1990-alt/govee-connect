@@ -309,21 +309,17 @@ class H5089NightLightValueTests(unittest.IsolatedAsyncioTestCase):
         await entity._set_local(42)
         coordinator.async_set_plug_night_light_value.assert_awaited_once_with(42)
 
-    def test_wake_sleep_wired_colour_still_refused(self):
-        # Wake/sleep enable toggles are wired experimental as
-        # read-merge-write preserving untraced fields; the steady
-        # night-light RGB colour payload is not in the APK extract
-        # (lasswellt RGB is account/AWS, not a local BLE payload).
+    def test_wake_sleep_and_steady_colour_wired(self):
+        # Batch 5: steady RGB traced (LightRgbController
+        # 3A 1B 05 0D RR GG BB 0000); refusal removed.
         coordinator, _ = make("H5089")
         self.assertTrue(hasattr(
             coordinator, "async_set_plug_night_light_wake_enabled"))
         self.assertTrue(hasattr(
             coordinator, "async_set_plug_night_light_sleep_enabled"))
-        for missing in ("async_set_plug_night_light_colour",
-                        "async_set_plug_night_light_rgb"):
-            self.assertFalse(hasattr(coordinator, missing), missing)
-        self.assertIn("H5089_NIGHT_LIGHT_COLOUR", community.REFUSALS)
-        self.assertIn("untraced", community.REFUSALS["H5089_NIGHT_LIGHT_COLOUR"])
+        self.assertTrue(hasattr(
+            coordinator, "async_set_plug_night_light_colour"))
+        self.assertNotIn("H5089_NIGHT_LIGHT_COLOUR", community.REFUSALS)
 
 
 # ---------------------------------------------------------------------------

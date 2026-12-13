@@ -6,7 +6,34 @@
       "service_uuid": "00005550-0000-1000-8000-00805f9b34fb"
     },
     {
+      "service_uuid": "00001056-0000-1000-8000-00805f9b34fb"
+    },
+    {
+      "local_name": "GVH5610*"
+    },
+    {
+      "local_name": "H5610_*"
+    },
+    {
+      "local_name": "R16D0_*"
+    },
+    {
+      "local_name": "Govee_R16D0*"
+    },
+    {
+      "local_name": "GVH_R16D0*"
+    },
+    {
+      "local_name": "GVR16D0*"
+    },
+    {
       "local_name": "Govee_H*"
+    },
+    {
+      "local_name": "Govee_R*"
+    },
+    {
+      "local_name": "Govee_B708*"
     },
     {
       "local_name": "ihoment_H*"
@@ -22,6 +49,18 @@
     },
     {
       "local_name": "GVH*"
+    },
+    {
+      "local_name": "H5196*"
+    },
+    {
+      "local_name": "H5199*"
+    },
+    {
+      "local_name": "GVH5196*"
+    },
+    {
+      "local_name": "GVH5199*"
     },
     {
       "local_name": "GV5179*"

@@ -599,7 +599,7 @@ through a gateway/IoT path with no local advertisement layout.
 | H5210 | Thermo-Hygrometer mini | missing | Insufficient: catalogue only (goods type 407), no parser class |
 | **H5220** | Smart Thermo-Hygrometer 3 Plus | **missing** | **Implementable — delivered** |
 | **H5310** | Smart Thermometer P2 (pool) | **missing** | **Implementable — delivered** (17-byte frame + scan-record form) |
-| H5610 | Wi-Fi Meat Thermometer | missing | Insufficient: catalogue only |
+| H5610 | Wi-Fi Meat Thermometer | advertisement | **Implementable — delivered** (investigation batch 1: exact beta/APK layout, advertisement-only, not hardware-verified) |
 | **H5830** | Water Leak Detector 1s + cable | missing | Cloud/gateway-only in evidence |
 | H5901 | Smart water timer | — | Out of family (controller, gateway) |
 

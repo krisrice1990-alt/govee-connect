@@ -112,6 +112,14 @@ SIMPLE_POWER_APPLIANCE_MODELS = frozenset(
         "H7173",
         "H7175",
         "H714E",
+        # Batch 5 investigation 2026-12-13: h1162 accessory family
+        # exact rows (goods 87/137/182/186, pact 1,1, power only,
+        # f_01 light_nonzero; H1168 heartbeat variant).  Power
+        # only -- controller/group/music functions not claimed.
+        "H1162",
+        "H1163",
+        "H1167",
+        "H1168",
     }
 )
 # BLE smart plugs with exact APK layouts in plug_protocol.py (h5080/h5086
@@ -212,35 +220,40 @@ BATCH4_LAN_ROUTED_SKUS: dict[str, tuple[int, int, tuple[int, int]]] = {
 # No Matter-only verdict was evidenced for any of the 82 (the Matter
 # models named on the Govee Matter page read 2026-12-13 -- B5083,
 # H6006, H6076/H6076A, H61F5, H60A1, H705E -- do not overlap this set).
+# Batch 5 update 2026-12-13: the uncle investigation against
+# govee-ble-local 1.10.0 found exact generated rows for 33 of
+# the 82 (32 app-traced + R1741 modelled).  30 are wired here
+# (29 app-traced + R1741 modelled, labelled modelled); R16D0 is
+# left to its owning batch and H613G/H6192 stay blocked on the
+# secret-key session the light coordinator does not have.  The
+# 49 unmatched remain visible/blocked exactly.  Still-blocked
+# visible set is therefore 51 = 49 unmatched + H613G/H6192 exact-unwired
+# (R16D0 wired by its owning batch 1).
+# Registry: omitted_investigation.py.
 WORKERD_OMITTED_STILL_BLOCKED: frozenset[str] = frozenset({
-    "B7080", "B7081", "B7082",
-    "H1141", "H1161", "H1162", "H1163", "H1167", "H1168", "H1370",
-    "H14B1", "H3010", "H3011", "H3012", "H3013", "H3270", "H3700",
-    "H3810", "H5001", "H5010", "H5020", "H5186", "H6101", "H6103",
-    "H611B", "H611Z", "H6123", "H613G", "H6149", "H6164", "H617G",
-    "H6192", "H6197", "H61A4", "H6250", "H6611", "H6660", "H6820",
-    "H7005", "H7006", "H7007", "H7008", "H7014", "H7085", "H70C6",
-    "H70C8", "H7100", "H717C", "H7180", "H7184", "H7205", "H7212",
-    "H7214", "H7316", "H8102", "H8120", "H8121", "H8122", "H8131",
-    "H8150", "R1250", "R1310", "R1401", "R14A1", "R14B1", "R14C0",
-    "R14C1", "R14C2", "R1501", "R16D0", "R1741", "R1810", "R2A80",
-    "R2A81", "R3A51", "R60B3", "R617G", "R618D", "R6842", "R6861",
-    "R707B", "R707C",
+    "H1141", "H1161", "H1370", "H3270", "H3810", "H5001", "H5010",
+    "H5020", "H5186", "H6101", "H6103", "H611B", "H611Z", "H6123",
+    "H613G", "H6149", "H6164", "H6192", "H6197", "H61A4", "H6250",
+    "H6611", "H6660", "H6820", "H7005", "H7006", "H7007", "H7008",
+    "H7014", "H7085", "H70C6", "H70C8", "H7100", "H717C", "H7180",
+    "H7184", "H7205", "H7212", "H7214", "H7316", "H8102", "H8120",
+    "H8121", "H8122", "H8131", "H8150", "R1250", "R1310",
+    "R1810", "R3A51", "R60B3",
 })
 # Leads recorded, not wired: SKU -> what is known and what is missing.
 WORKERD_OMITTED_LEADS: dict[str, str] = {
-    "R16D0": "Brady-Woods govee-ble-local 1.8.0 PyPI docs: pact-gated "
-    "BK-firmware row grouped with H6076/H8076, admitted by default at "
-    "pact (2,1) only. Missing: devices.yaml row (support tier, "
-    "grammar). No alias to H6076 registered.",
-    "H1162": "Music Sync Box II controller accessory, NOT a light: "
-    "manual/product text evidences Bluetooth group control of up "
-    "to 7 other Govee lights, 22 music modes, one button (short "
-    "press standby/on, 3s long press power-off, five short presses "
-    "reset) and app Bluetooth pairing; Brady-Woods docs mention "
-    "an H1162 family held-link row. Controller functions remain "
-    "unimplemented -- see blocked_routes H1162 record for the "
-    "exact missing capture/caller artifact. No light profile.",
+    # R16D0 wired in investigation batch 1 (r16d0_protocol.py).
+    "H613G": "Exact app-traced row (goods2, stringlightv2) but "
+    "secret_key_pairing encryption; light coordinator has no "
+    "secret-key B1/B2 session. Missing: that session evidence.",
+    "H6192": "Exact app-traced row (goods143, stringlightv2) "
+    "but secret_key_pairing encryption; light coordinator has "
+    "no secret-key B1/B2 session. Missing: that session evidence.",
+    "R1250": "Unmatched in 1.10.0 omitted set; overlaps the "
+    "richer/H1250 batch and is left to it.",
+    "H1162": "Power-only appliance wired batch 5; Music Sync Box "
+    "controller functions remain unimplemented -- see blocked_routes "
+    "H1162 record. No light profile.",
 }
 
 # ── Worker C (2026-12-13): resolved routes for blocked SKUs ─────────────
@@ -294,7 +307,9 @@ WORKER_C_RESOLVED_ROUTES_20261213: dict[str, tuple[str, str]] = {
     ),
     "H5610": (
         "ble_advertisement",
-        "homebridge-govee #1425, 11.41.1-beta.17; per-probe temp + base battery from BLE signal",
+        "homebridge-govee #1425, 11.41.1-beta.17 + APK BcDeviceInfoParseUtil "
+        "H5610 parser; exact layout wired in investigation batch 1 "
+        "(h5610_protocol.py), advertisement-only, not hardware-verified",
     ),
     "H601F": (
         "matter_only",
@@ -306,7 +321,9 @@ WORKER_C_RESOLVED_ROUTES_20261213: dict[str, tuple[str, str]] = {
     ),
     "R16D0": (
         "ble_bk_pact_lead",
-        "Brady-Woods govee-ble-local 1.8.0 README: BK-firmware row with H6076/H8076, pact (2,1); grammar unread, no alias",
+        "Brady-Woods govee-ble-local 1.8.0 exact generated row (goods 69, "
+        "straightfloorlamp, app_traced) wired in investigation batch 1 "
+        "at pact (2,1) only; no H6076 alias, scenes gated (no catalogue)",
     ),
 }
 CONF_TYPE_BLE = "BLE"
@@ -384,7 +401,7 @@ EFFECT_CATEGORY_CONTENT_KINDS = {
     EFFECT_CATEGORY_ADVANCED: frozenset({"advanced", "workshop"}),
 }
 _BLE_MODEL_PATTERN = re.compile(
-    r"(?:(?:ihoment|Govee|Minger|GBK|GVH)_(H[0-9A-Z]{4})(?:_|$)|^GVH?([0-9A-Z]{4})(?:_[0-9A-Z]+|[0-9A-Z]{4}|$)$|^(H[0-9A-Z]{4})_[0-9A-Z]+$)",
+    r"(?:(?:ihoment|Govee|Minger|GBK|GVH)_([HRB][0-9A-Z]{4})(?:_|$)|^GVH?([0-9A-Z]{4})(?:_[0-9A-Z]+|[0-9A-Z]{4}|$)$|^([HRB][0-9A-Z]{4})_[0-9A-Z]+$)",
     re.IGNORECASE,
 )
 
@@ -442,9 +459,15 @@ SPECULATIVE_GRAMMAR_PORT_QUALIFICATION = (
     "plus gradual/power-on verified settings only where the SKU "
     "grammar names an AA readback domain (gradual H1AB2/H705A/"
     "H607C, power-on H1AB2/H607C); zone/configured/refresh are "
-    "pure gate-admitted writes with no readback claim; effect/"
-    "music companion upload transport and music selectors are "
-    "not wired"
+    "pure gate-admitted writes with no readback claim; batch 3 "
+    "(uncle investigation 2026-12-13) wires the APK-traced A3 "
+    "effect upload caller per SKU (richer_light_upload_protocol; "
+    "H1771/H1AB2 command 0x58, H705A Share0x00 command 0x04 with "
+    "explicit configured-version branch, H607C graffiti command "
+    "0x03) and H1771/H1AB2 evidenced music selectors only -- "
+    "music companion upload, param-scene companion bodies, "
+    "DreamView and installation writes remain refused, and no "
+    "route here is hardware-verified"
 )
 # Only scene_type-0 selector scenes in each shipped catalogue can be
 # activated without the unwired A3 companion upload; param scenes
@@ -2648,6 +2671,491 @@ MODEL_PROFILES.update(
     }
 )
 # ---------------------------------------------------------------------------
+# Batch 5 omitted-set investigation profiles (2026-12-13).
+# Exact generated rows from govee-ble-local 1.10.0 via the uncle
+# investigation (MIT, Brady Woods; LICENSE.govee-ble-local-MIT).
+# Registry + per-row overrides: omitted_investigation.py.
+# EXPERIMENTAL, hardware-unproven; write-only optimistic
+# acquisition (no status grammar claimed), no scenes (no per-SKU
+# catalogue), no music/effect/gradual.  R1741 is modelled, not
+# app-traced.  Pact/firmware overrides apply in device_profile.
+# ---------------------------------------------------------------------------
+
+def _omitted_qualification(sku: str) -> str:
+    from .omitted_investigation import OMITTED_EXACT_33
+
+    row = OMITTED_EXACT_33[sku]
+    tier = "modelled, not app-traced" if row.support == "modelled" \
+        else "app-traced"
+    text = (
+        f"experimental: govee-ble-local 1.10.0 generated route "
+        f"({tier}, goods{row.goods_type} {row.family}, pacts "
+        f"{'/'.join(f'{a},{b}' for a, b in row.pacts)}); "
+        "hardware-unproven; no status/scenes/music claimed")
+    return f"{text}; {row.partial}" if row.partial else text
+
+
+MODEL_PROFILES["R1501"] = ModelProfile(
+    "R1501 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H600A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    outbound_transform=transform_legacy_0d_percent_brightness,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R1501"),
+)
+MODEL_PROFILES["R14C2"] = ModelProfile(
+    "R14C2 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H600A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    outbound_transform=transform_legacy_0d_percent_brightness,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2000,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R14C2"),
+)
+MODEL_PROFILES["R14C0"] = ModelProfile(
+    "R14C0 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H600A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    outbound_transform=transform_legacy_0d_percent_brightness,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R14C0"),
+)
+MODEL_PROFILES["R14A1"] = ModelProfile(
+    "R14A1 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H600A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    outbound_transform=transform_legacy_0d_percent_brightness,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=1000,
+    max_color_temp_kelvin=10000,
+    color_temp_step_kelvin=100,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R14A1"),
+)
+MODEL_PROFILES["R14C1"] = ModelProfile(
+    "R14C1 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H600A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    outbound_transform=transform_legacy_0d_percent_brightness,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R14C1"),
+)
+MODEL_PROFILES["R1401"] = ModelProfile(
+    "R1401 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H600A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    outbound_transform=transform_legacy_0d_percent_brightness,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R1401"),
+)
+MODEL_PROFILES["R14B1"] = ModelProfile(
+    "R14B1 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H600A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    outbound_transform=transform_legacy_0d_percent_brightness,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R14B1"),
+)
+MODEL_PROFILES["H14B1"] = ModelProfile(
+    "H14B1 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H600A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    outbound_transform=transform_legacy_0d_percent_brightness,
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("H14B1"),
+)
+MODEL_PROFILES["R6842"] = ModelProfile(
+    "R6842 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H600A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    outbound_transform=transform_legacy_0d_percent_brightness,
+    supports_rgb=True,
+    supports_color_temperature=False,
+    min_color_temp_kelvin=2000,
+    max_color_temp_kelvin=9000,
+    color_temp_step_kelvin=100,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R6842"),
+)
+MODEL_PROFILES["R617G"] = ModelProfile(
+    "R617G Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0x7fff,
+    segment_count=15,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=False,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R617G"),
+)
+MODEL_PROFILES["H617G"] = ModelProfile(
+    "H617G Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0x7fff,
+    segment_count=15,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=False,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("H617G"),
+)
+MODEL_PROFILES["R618D"] = ModelProfile(
+    "R618D Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0x7fff,
+    segment_count=15,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=False,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R618D"),
+)
+MODEL_PROFILES["R1741"] = ModelProfile(
+    "R1741 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0xff,
+    segment_count=8,
+    segment_group_size=3,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=False,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R1741"),
+)
+MODEL_PROFILES["R6861"] = ModelProfile(
+    "R6861 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=9000,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0x3ff,
+    segment_count=10,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R6861"),
+)
+MODEL_PROFILES["R2A80"] = ModelProfile(
+    "R2A80 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0x3fff,
+    segment_count=14,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R2A80"),
+)
+MODEL_PROFILES["R2A81"] = ModelProfile(
+    "R2A81 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0x3fff,
+    segment_count=14,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R2A81"),
+)
+MODEL_PROFILES["B7080"] = ModelProfile(
+    "B7080 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2000,
+    max_color_temp_kelvin=9000,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0xf,
+    segment_count=4,
+    segment_group_size=3,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("B7080"),
+)
+MODEL_PROFILES["B7081"] = ModelProfile(
+    "B7081 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2000,
+    max_color_temp_kelvin=9000,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0xff,
+    segment_count=8,
+    segment_group_size=3,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("B7081"),
+)
+MODEL_PROFILES["B7082"] = ModelProfile(
+    "B7082 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2000,
+    max_color_temp_kelvin=9000,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0x3f,
+    segment_count=6,
+    segment_group_size=3,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("B7082"),
+)
+MODEL_PROFILES["R707B"] = ModelProfile(
+    "R707B Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0x1ff,
+    segment_count=9,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R707B"),
+)
+MODEL_PROFILES["R707C"] = ModelProfile(
+    "R707C Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0xfff,
+    segment_count=12,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("R707C"),
+)
+MODEL_PROFILES["H3700"] = ModelProfile(
+    "H3700 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=1000,
+    max_color_temp_kelvin=10000,
+    color_temp_step_kelvin=100,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    whole_device_mask=0xf,
+    segment_count=4,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=True,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("H3700"),
+)
+MODEL_PROFILES["H3010"] = ModelProfile(
+    "H3010 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H7020",
+    command_operations=frozenset({"power", "brightness"}),
+    supports_rgb=False,
+    supports_color_temperature=False,
+    min_color_temp_kelvin=1000,
+    max_color_temp_kelvin=10000,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("H3010"),
+)
+MODEL_PROFILES["H3011"] = ModelProfile(
+    "H3011 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H7020",
+    command_operations=frozenset({"power", "brightness"}),
+    supports_rgb=False,
+    supports_color_temperature=False,
+    min_color_temp_kelvin=1000,
+    max_color_temp_kelvin=10000,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("H3011"),
+)
+MODEL_PROFILES["H3012"] = ModelProfile(
+    "H3012 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H7020",
+    command_operations=frozenset({"power", "brightness"}),
+    supports_rgb=False,
+    supports_color_temperature=False,
+    min_color_temp_kelvin=1000,
+    max_color_temp_kelvin=10000,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("H3012"),
+)
+MODEL_PROFILES["H3013"] = ModelProfile(
+    "H3013 Govee Light",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H7020",
+    command_operations=frozenset({"power", "brightness"}),
+    supports_rgb=False,
+    supports_color_temperature=False,
+    min_color_temp_kelvin=1000,
+    max_color_temp_kelvin=10000,
+    whole_device_mask=1,
+    connection_idle_timeout=3.0,
+    support_qualification=_omitted_qualification("H3013"),
+)
+# ---------------------------------------------------------------------------
 # Batch 1 richer light profiles (2026-12-13) — teh-hippo/ha-govee-led-ble
 # @7a9b07ae2d57, MIT (see LICENSE.teh-hippo-MIT). Explicit per-SKU rows
 # replacing the generic catalogue-derived rows for these models. Only
@@ -3702,7 +4210,7 @@ MODEL_PROFILES["H1771"] = ModelProfile(
     command_grammar="H1771",
     command_ack_grammar="H617A",
     status_grammar="H1771",
-    command_operations=frozenset({"power", "brightness", "static", "scene", "diy"}),
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy", "effect_upload", "music"}),
     read_domains=frozenset(
         {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE, ReadDomain.SEGMENTS}
     ),
@@ -3727,6 +4235,8 @@ MODEL_PROFILES["H1771"] = ModelProfile(
     supports_scenes=True,
     scene_catalogue_sku="H1771",
     scene_codes=SPECULATIVE_SELECTOR_SCENE_CODES["H1771"],
+    effect_grammar="H1771",
+    diy_upload_transport="a3",
     support_qualification=SPECULATIVE_GRAMMAR_PORT_QUALIFICATION,
     effect_readback="diy_code_only",
     connection_idle_timeout=3.0,
@@ -3739,7 +4249,7 @@ MODEL_PROFILES["H1AB2"] = ModelProfile(
     command_grammar="H1AB2",
     command_ack_grammar="H617A",
     status_grammar="H1AB2",
-    command_operations=frozenset({"power", "brightness", "static", "scene", "diy"}),
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy", "effect_upload", "music"}),
     read_domains=frozenset(
         {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE,
          ReadDomain.FIRMWARE, ReadDomain.HARDWARE, ReadDomain.SUBORDINATE_20,
@@ -3773,6 +4283,8 @@ MODEL_PROFILES["H1AB2"] = ModelProfile(
     supports_scenes=True,
     scene_catalogue_sku="H1AB2",
     scene_codes=SPECULATIVE_SELECTOR_SCENE_CODES["H1AB2"],
+    effect_grammar="H1AB2",
+    diy_upload_transport="a3",
     boolean_controls=frozenset({"gradual"}),
     supports_power_on_behaviour=True,
     support_qualification=SPECULATIVE_GRAMMAR_PORT_QUALIFICATION,
@@ -3787,7 +4299,7 @@ MODEL_PROFILES["H705A"] = ModelProfile(
     command_grammar="H705A",
     command_ack_grammar="H705A",
     status_grammar="H705A",
-    command_operations=frozenset({"power", "brightness", "static", "scene", "diy"}),
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy", "effect_upload"}),
     read_domains=frozenset(
         {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE,
          ReadDomain.FIRMWARE, ReadDomain.HARDWARE,
@@ -3825,6 +4337,8 @@ MODEL_PROFILES["H705A"] = ModelProfile(
     supports_scenes=True,
     scene_catalogue_sku="H705A",
     scene_codes=SPECULATIVE_SELECTOR_SCENE_CODES["H705A"],
+    effect_grammar="H705A",
+    diy_upload_transport="a3",
     boolean_controls=frozenset({"gradual"}),
     speculative_setting_writes=frozenset({"configured_strings", "refresh_ic"}),
     support_qualification=SPECULATIVE_GRAMMAR_PORT_QUALIFICATION,
@@ -3839,7 +4353,7 @@ MODEL_PROFILES["H607C"] = ModelProfile(
     command_grammar="H607C",
     command_ack_grammar="H607C",
     status_grammar="H607C",
-    command_operations=frozenset({"power", "brightness", "static", "scene", "diy"}),
+    command_operations=frozenset({"power", "brightness", "static", "scene", "diy", "effect_upload"}),
     read_domains=frozenset(
         {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE,
          ReadDomain.SEGMENTS, ReadDomain.FIRMWARE, ReadDomain.HARDWARE}
@@ -3870,6 +4384,8 @@ MODEL_PROFILES["H607C"] = ModelProfile(
     supports_scenes=True,
     scene_catalogue_sku="H607C",
     scene_codes=SPECULATIVE_SELECTOR_SCENE_CODES["H607C"],
+    effect_grammar="H607C",
+    diy_upload_transport="a3",
     boolean_controls=frozenset({"gradual"}),
     supports_power_on_behaviour=True,
     speculative_setting_writes=frozenset({"zone_enable"}),
@@ -3949,6 +4465,68 @@ for _ceiling_model, _ceiling_ct in (("H1232", False), ("H1252", True)):
         connection_idle_timeout=3.0,
     )
 del _ceiling_model, _ceiling_ct
+
+# R16D0 (investigation batch 1, 2026-12-13): exact Brady-Woods
+# govee-ble-local 1.8.0 generated row -- family straightfloorlamp,
+# goods type 69, support tier app_traced (EXPERIMENTAL here, not
+# hardware-verified), admitted only at positively advertised pact
+# (2,1) via device_profile() below; an unknown or (1,1) pact gets
+# the restricted profile because the app serves goods 69 at (1,1)
+# on a path this row does not.  No encryption, no account lock, no
+# connect writes, AA01 power heartbeat, AC status read of
+# [color_group, gradual] (bulk_status_grammar="R16D0"), firmware
+# device-info reads.  7 segments (catalogue ic=14 is NOT the count),
+# whole mask 0x7F, 4-byte colour-group records, h60a6 kelvin_tint
+# with the rgb_white slot, CCT 2700-6500 K, brightness 1-100 %,
+# segment brightness yes, segment CCT no.  Scenes/music/effects
+# stay off: the exact R16D0 scene catalogue is still missing and
+# the H6076 catalogue/profile is never borrowed.  See
+# r16d0_protocol.py for provenance/hashes; 1.10.0-only session
+# semantics (sync-time, sleep/wake, heartbeat re-read) are not
+# mixed into this 1.8.0 row.
+_R16D0_PROFILE = ModelProfile(
+    "R16D0 Straight Floor Lamp",
+    support_quality=SupportQuality.EXPERIMENTAL,
+    command_grammar="H617A",
+    command_operations=frozenset({"power", "brightness", "static"}),
+    status_grammar="H617A",
+    bulk_status_grammar="R16D0",
+    profile_pact_dependent=True,
+    read_domains=frozenset(
+        {
+            ReadDomain.POWER,
+            ReadDomain.BRIGHTNESS,
+            ReadDomain.COLOUR_MODE,
+            ReadDomain.FIRMWARE,
+            ReadDomain.SEGMENTS,
+        }
+    ),
+    setup_required_read_domains=frozenset(
+        {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.SEGMENTS}
+    ),
+    supports_rgb=True,
+    supports_color_temperature=True,
+    min_color_temp_kelvin=2700,
+    max_color_temp_kelvin=6500,
+    kelvin_direct_rgb=(255, 255, 255),
+    kelvin_companion_uses_table=True,
+    color_temp_step_kelvin=100,
+    brightness_zero_turns_off=True,
+    whole_device_mask=0x007F,
+    segment_count=7,
+    segment_group_size=4,
+    supports_segment_writes=True,
+    supports_segment_brightness=True,
+    supports_segment_color_temperature=False,
+    boolean_controls=frozenset({"gradual"}),
+    connection_idle_timeout=3.0,
+    support_qualification=(
+        "app_traced (Brady-Woods govee-ble-local 1.8.0 exact row, "
+        "goods 69, pact (2,1) only); not hardware-verified; scenes "
+        "gated off pending an exact R16D0 scene catalogue"
+    ),
+)
+MODEL_PROFILES["R16D0"] = _R16D0_PROFILE
 
 BLE_DISCOVERABLE_MODELS = frozenset(MODEL_PROFILES)
 
@@ -4177,6 +4755,37 @@ def _h6076_profile(pact_type: int | None, pact_code: int | None, firmware: str |
     return replace(base, min_color_temp_kelvin=2700, readback_min_color_temp_kelvin=2200)
 
 
+def _r16d0_profile(pact_type: int | None, pact_code: int | None) -> ModelProfile:
+    """Full R16D0 row only at positively advertised pact (2, 1).
+
+    Unknown/wrong pact (including (1, 1), which the app serves on a
+    different path) gets a restricted profile: same geometry so
+    entity/state sizing stays stable, firmware identity read only,
+    no command operations and no light capabilities.
+    """
+    if (pact_type, pact_code) == (2, 1):
+        return _R16D0_PROFILE
+    return replace(
+        _R16D0_PROFILE,
+        command_operations=frozenset(),
+        bulk_status_grammar=None,
+        read_domains=frozenset({ReadDomain.FIRMWARE}),
+        setup_required_read_domains=frozenset(),
+        supports_rgb=False,
+        supports_color_temperature=False,
+        supports_segment_writes=False,
+        supports_segment_brightness=False,
+        supports_segment_color_temperature=False,
+        boolean_controls=frozenset(),
+        support_qualification=(
+            "restricted: the exact R16D0 row serves positively "
+            "advertised pact (2,1) only; unknown or (1,1) pact is "
+            "not served by this row (app_traced, not "
+            "hardware-verified)"
+        ),
+    )
+
+
 def device_profile(
     model: str,
     pact_type: int | None,
@@ -4186,6 +4795,8 @@ def device_profile(
     hardware: str | None = None,
 ) -> ModelProfile:
     """Resolve exact-product capabilities from evidenced revision context."""
+    if model == "R16D0":
+        return _r16d0_profile(pact_type, pact_code)
     if model in {"H6046", "H6097", "H7020"}:
         profile = get_profile(model)
         if (pact_type, pact_code) in {(1, 1), (2, 1)}:
@@ -4319,6 +4930,42 @@ def device_profile(
         return profile
     if model == "H6125":
         return _h6125_profile(pact_type, pact_code, firmware, hardware)
+    from .omitted_investigation import OMITTED_EXACT_33
+
+    if model in OMITTED_EXACT_33 and OMITTED_EXACT_33[model].wired \
+            and model in MODEL_PROFILES:
+        row = OMITTED_EXACT_33[model]
+        profile = get_profile(model)
+        # Firmware Kelvin override (R1401 soft >= 1.00.15).
+        if row.kelvin_by_firmware is not None and firmware is not None:
+            from .firmware_version import FirmwareVersion
+
+            minimum, (lo, hi) = row.kelvin_by_firmware
+            fw = FirmwareVersion.parse(firmware)
+            if fw is not None and fw >= FirmwareVersion.parse(minimum):
+                profile = replace(
+                    profile, min_color_temp_kelvin=lo,
+                    max_color_temp_kelvin=hi)
+        if pact_type is None or pact_code is None:
+            return profile
+        if (pact_type, pact_code) not in row.pacts:
+            # Known pact outside the exact row: do not serve the
+            # full profile on an unevidenced revision.
+            return replace(
+                profile,
+                command_operations=frozenset({"power", "brightness"}),
+                supports_rgb=False,
+                supports_color_temperature=False,
+                supports_segment_writes=False,
+                supports_segment_brightness=False,
+                supports_segment_color_temperature=False,
+            )
+        for pact, (lo, hi) in row.kelvin_by_pact:
+            if (pact_type, pact_code) == pact:
+                profile = replace(
+                    profile, min_color_temp_kelvin=lo,
+                    max_color_temp_kelvin=hi)
+        return profile
     if model == "H6102":
         from .h6102_capabilities import resolve_h6102_capabilities
 
@@ -4337,7 +4984,18 @@ def resolve_model(model: str) -> str | None:
     return candidate if candidate in MODEL_PROFILES else None
 
 
+_R16D0_BLE_NAME_PATTERN = re.compile(
+    r"^(?:GVH_R16D0|Govee_R16D0|ihoment_R16D0|Minger_R16D0|"
+    r"GBK_R16D0|GVR16D0|R16D0)(?:_|$)",
+    re.IGNORECASE,
+)
+
+
 def model_from_ble_name(name: str) -> str | None:
+    # R16D0 is not an Hxxxx token; only bounded name forms claim it
+    # (no exact advertised name is evidenced -- see r16d0_protocol).
+    if _R16D0_BLE_NAME_PATTERN.match(name.strip()):
+        return "R16D0"
     match = _BLE_MODEL_PATTERN.search(name)
     if match is None:
         return None

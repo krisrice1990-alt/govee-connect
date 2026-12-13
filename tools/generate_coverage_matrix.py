@@ -308,20 +308,21 @@ def build(staging: pathlib.Path):
     plugs = sorted(sets["PLUG_MODELS"])
     simple = sorted(set(sets["SIMPLE_POWER_APPLIANCE_MODELS"]))
     ice = sorted(sets["ICE_MAKER_MODELS"])
-    appliances = sorted(set(simple) | set(ice))          # 57, excl. plugs
+    appliances = sorted(set(simple) | set(ice))          # excl. plugs
     family_models = sorted({m for f in appliance_family.FAMILIES for m in f.models})
     passive = sorted(sensor.PASSIVE_SENSOR_MODELS)
     pool_parser_only = ["H5109", "H5310"]
     sensors_live = sorted(set(passive) - set(pool_parser_only))
     gateway_models, gateway_mediated = parse_gateway_sets(pkg)
     gateway_live = sorted(set(gateway_models) | set(gateway_mediated))
+    meat_ble = ["H5196", "H5199"]  # investigation batch 2 local BLE stack
 
     evidenced_wired = sorted(
         set(explicit) | set(appliances) | set(plugs) | set(sensors_live)
-        | set(gateway_live))
+        | set(gateway_live) | set(meat_ble))
     # buckets must be disjoint for the headline arithmetic to mean anything
     buckets = [set(explicit), set(appliances), set(plugs), set(sensors_live),
-               set(gateway_live), set(catalogue)]
+               set(gateway_live), set(meat_ble), set(catalogue)]
     for i in range(len(buckets)):
         for j in range(i + 1, len(buckets)):
             assert not (buckets[i] & buckets[j]), (i, j, buckets[i] & buckets[j])
@@ -383,13 +384,15 @@ def build(staging: pathlib.Path):
                           f"(simple-power {len(simple)} + ice makers {len(ice)}) + plugs {len(plugs)} "
                           f"+ live passive sensors {len(sensors_live)} "
                           f"(registered {len(passive)} - parser-only pool {len(pool_parser_only)}) "
+                          f"+ meat-probe local BLE {len(meat_ble)} (H5196/H5199) "
                           f"+ gateway live {len(gateway_live)} (gateway entries "
                           f"{len(gateway_models)} + gateway-mediated leaves {len(gateway_mediated)}); "
                           "includes source-derived, experimental, family-inherited and "
                           "H5129-unverified-diagnostic rows — see matrix caveats"},
         "explicit_light_profiles": {"value": len(explicit),
-            "derivation": "const.py MODEL_PROFILES non-catalogue rows (AST): 40 literal dict rows "
-                          "+ H3001 + H615B + H1232/H1252 ceiling loop",
+            "derivation": "const.py MODEL_PROFILES non-catalogue rows (AST): literal dict rows "
+                          "+ subscript assignments (incl. 26 batch-5 omitted-investigation "
+                          "rows, one modelled R1741) + H1232/H1252 ceiling loop",
             "by_support_quality": dict(sorted(quality.items()))},
         "catalogue_derived_basic_lights": {"value": len(catalogue),
             "derivation": f"const.py _LEGACY_GENERIC_RGB_MODELS = portable "
@@ -416,9 +419,9 @@ def build(staging: pathlib.Path):
                           "H5129 unverified diagnostic climate and H5107 advertisement slots"},
         "no_live_local_path": {"value": len(no_live_local), "models": no_live_local,
             "derivation": f"sensor_family_protocol.SENSOR_GAP_MODELS {len(sensor_gap)} "
-                          "(leak 4, gateways 4, meat probes 5, contact/motion 4, H5210, H5901) "
-                          "+ H5081/H1250/H601F/H1880 (H5901 boundary-registered; B5023 excluded from required counts: absent from supplied APK asset census, boundary guard retained) "
-                          "- gateway-mediated leaves H5058/H5059/H5830 and pool H5109/H5310, live via a gateway entry"},
+                          "(leak 4, gateways 4 incl. H5151 discovery-only, meat probes 2, contact/motion 4, H5210, H5901) "
+                          "+ H5081/H1250/H601F/H1880 - gateway-live H5151/H5058/H5059/H5830 "
+                          "- B5023 (absent from supplied APK asset census, boundary guard retained)"},
         "live_local_path_total": {"value": len(evidenced_wired) + len(catalogue),
             "derivation": "evidenced-wired-live + catalogue-derived-basic; catalogue rows are "
                           "live in code but NOT counted as supported"},
@@ -492,8 +495,15 @@ def build(staging: pathlib.Path):
             "teh-hippo speculative .ksy grammar port; "
             "not exact-SKU APK serializer proof"
             if sku in SPECULATIVE_H6181_FAMILY or sku in SPECULATIVE_GRAMMAR_PORT
+            else "Brady-Woods govee-ble-local 1.8.0 exact generated row "
+                 "(app_traced, goods 69, pact (2,1) only); "
+                 "r16d0_protocol.py"
+            if sku == "R16D0"
             else LIGHT_EVIDENCE
         )
+        if sku == "R16D0":
+            blocker = ("experimental app-traced profile; hardware-unproven; "
+                       "scenes gated off (no exact scene catalogue)")
         rows.append((sku, f"{light_capabilities(kw)} [{q}]",
                      evidence + (f"; grammar {kw['command_grammar']}" if kw.get("command_grammar") else ""),
                      "BLE", "const.py MODEL_PROFILES + coordinator/light entities",
@@ -550,6 +560,8 @@ def build(staging: pathlib.Path):
         ("environment advertisement (PM2.5/CO2)", sensor.PASSIVE_ENVIRONMENT_SENSOR_MODELS),
         ("dual-probe advertisement", sensor.PASSIVE_DUAL_PROBE_SENSOR_MODELS),
         ("six-probe advertisement", sensor.PASSIVE_SIX_PROBE_SENSOR_MODELS),
+        ("six-probe meat thermometer advertisement (probe temp/high/low, "
+         "connected/alarm, base battery)", sensor.PASSIVE_H5610_SENSOR_MODELS),
         ("multi-sensor advertisement", sensor.PASSIVE_MULTI_SENSOR_MODELS),
         ("presence occupancy/motion advertisement", sensor.PASSIVE_PRESENCE_SENSOR_MODELS),
         ("encrypted-event advertisement (motion/window/vibration/buttons/pressure)",
@@ -569,7 +581,12 @@ def build(staging: pathlib.Path):
                 blocker = "advertisement slots live; status/warning live via a gateway entry (see gateway section)"
             if sku == "H5127":
                 blocker = "occupancy/motion live; presence extras IoT/source-only (see feature gaps)"
-            rows.append((sku, cap, SENSOR_EVIDENCE, "BLE advertisement",
+            evidence = (
+                "homebridge-govee 11.41.1-beta.17 + APK "
+                "BcDeviceInfoParseUtil H5610 parser; h5610_protocol.py"
+                if sku == "H5610" else SENSOR_EVIDENCE
+            )
+            rows.append((sku, cap, evidence, "BLE advertisement",
                          "sensor_protocol.py PASSIVE_* + passive_sensor_coordinator.py",
                          "tests/test_sensor_entities.py, test_sensor_gap_boundaries.py", blocker))
     sections.append((f"Passive BLE sensors live ({len(rows)}) — evidenced-wired", rows))
@@ -582,6 +599,7 @@ def build(staging: pathlib.Path):
         "H5042": "BLE gateway entry (manual address + model); enumerates sub-devices, per-sno reads",
         "H5043": "BLE gateway entry (manual address + model); enumerates sub-devices, per-sno reads",
         "H5044": "BLE gateway entry (manual address + model); enumerates sub-devices, per-sno reads",
+        "H5151": "legacy-GATT gateway-info entry (manual address + model); compose reads, no sub-device enumeration",
         "H5058": "water-leak sub-device via gateway (leak contacts + battery)",
         "H5059": "water-leak sub-device via gateway (leak contacts + battery)",
         "H5830": "water-leak sub-device via gateway (leak contacts + battery)",
@@ -601,6 +619,13 @@ def build(staging: pathlib.Path):
                      + ("; H5901/unknown sub-device types read as uninterpreted, no entities"
                         if sku in gateway_models else "")))
     sections.append((f"Gateway entries + gateway-mediated leaves ({len(rows)}) — evidenced-wired", rows))
+
+    rows = [(sku, "meat thermometer local BLE (register map, ack+readback writes)",
+             "uncle APK investigation H5196/H5199 controller map; h5199_ble_protocol.py",
+             "BLE GATT 1910/2b11", "h5199_coordinator.py + h5199_entities.py",
+             "tests/test_investigation_batch2_v068.py", "experimental; hardware-unverified")
+            for sku in meat_ble]
+    sections.append((f"Meat-probe local BLE ({len(rows)}) — evidenced-wired", rows))
 
     rows = [(sku, "basic power/brightness/static colour [catalogue-derived]",
              "portable/Homebridge catalogue equivalence; localSkuComponentConfigs presence is "

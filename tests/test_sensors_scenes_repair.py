@@ -165,7 +165,7 @@ class BoundaryRegistryTests(unittest.TestCase):
             ("H5310", "pool"),
             ("H5127", "presence_extras"),
             ("H5129", "motion"),
-            ("H5089", "night_light_colour"),
+            # H5089 night_light_colour left in batch 5: steady RGB wired.
             # Sensor/gateway gaps (2026-12-13): no live local path.
             ("H5054", "water_leak"), ("H5058", "water_leak"),
             ("H5059", "water_leak"), ("H5830", "water_leak"),
@@ -175,15 +175,23 @@ class BoundaryRegistryTests(unittest.TestCase):
             ("R5044", "gateway"),
             ("H5151", "gateway"),
             ("H5192", "meat_probe"), ("H5194", "meat_probe"),
-            ("H5196", "meat_probe"), ("H5199", "meat_probe"),
-            ("H5610", "meat_probe"),
+            # H5610 left the boundary registry in investigation
+            # batch 1: exact beta/APK advertisement layout wired.
+            # H5196/H5199 stay registered but live (wired set below).
             ("H5023", "contact_motion"), ("H5024", "contact_motion"),
             ("H5026", "contact_motion"), ("B5023", "contact_motion"),
             ("H5210", "climate"),
             ("H5901", "water_timer"),  # registered 0.6.7; valve not operated
 
         }
-        self.assertEqual(set(family.SOURCE_ONLY_BOUNDARIES), expected)
+        # H5196/H5199 boundaries remain registered as provenance but
+        # are live now (local BLE wired, investigation batch 2).
+        wired = {("H5196", "meat_probe"), ("H5199", "meat_probe")}
+        self.assertEqual(set(family.SOURCE_ONLY_BOUNDARIES), expected | wired)
+        for model, feature in wired:
+            self.assertTrue(
+                family.source_only_boundary(model, feature).live_acquisition)
+            family.require_live_acquisition(model, feature)  # no raise
         for model, feature in expected:
             boundary = family.source_only_boundary(model, feature)
             self.assertFalse(boundary.live_acquisition)

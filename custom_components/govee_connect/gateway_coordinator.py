@@ -1,4 +1,4 @@
-"""Live BLE coordinator for Govee gateways H5042/H5043/H5044.
+"""Live BLE coordinator for Govee gateways H5042/H5043/H5044/H5151.
 
 A gateway entry is created manually (BLE address + model) because the
 gateway's advertised BLE name is unproven — there is no
@@ -19,11 +19,23 @@ uses) and enumerating the bound sub-devices:
    characteristic are decoded the same way and merged immediately;
    EE 35 (operation result) is not a reading and is ignored.
 
-Reads only.  The coordinator never writes a pro 0x33 frame: the
-factory-flag write, leak-volume write, H5310 close-warn write and
-H5901 valve write are never sent (``_write`` refuses any 0x33 frame
-as defence in depth, and the fake-client tests assert no 0x33 frame
-was ever written).  No session/auth step is attempted: none is
+Polls are reads only.  The coordinator never writes a pro 0x33
+frame from a poll: the factory-flag write, leak-volume write and
+H5310 close-warn write are never sent (``_write`` refuses any
+non-read pro as defence in depth).  The one exception is the
+explicitly opted-in guarded H5901 valve command
+(``async_h5901_valve``, default-refuse, no entity/service): the
+traced SNO wrapper frame is validated byte-for-byte before the
+single guarded write path sends it, with fresh-status readback
+and fail-safe close from ``h5901_valve.GuardedH5901Valve``.
+
+H5151 runs its legacy GATT session (494e5445-...-4857/2011/2012)
+and the read-only gateway-info compose (indicator/versions/Wi-Fi
+MAC; the compose's leading sync-time WRITE is never sent).  No
+sub-device enumeration is claimed for H5151: its UUID-list
+controller writes a supplied list, it does not enumerate.
+
+No session/auth step is attempted: none is
 evidenced for these controllers, and a gateway that needed one would
 fail its reads and report not-ready instead of silently succeeding.
 
@@ -70,6 +82,7 @@ from .ble_connection import async_establish_ble_connection
 from .const import DOMAIN
 from .gateway_protocol import (
     GATEWAY_MODELS,
+    H5901_GATEWAY_MODEL,
     GatewayEnumerationError,
     GatewayInfoResult,
     H5901GatewayStatus,
@@ -78,12 +91,23 @@ from .gateway_protocol import (
     GatewaySessionError,
     GATEWAY_LEAK_FAMILY_TYPES,
     dispatch_gateway_info_reply,
+    parse_h5901_gateway_ack,
+    parse_h5901_gateway_status,
     gateway_family_tracker,
     gateway_leak_family_for,
     gateway_pair_info_request,
     gateway_subdevice_info_request,
     gateway_subdevice_num_request,
     is_gateway_model,
+)
+from .h5151_protocol import (
+    H5151_NOTIFY_UUID,
+    H5151_READ_SPECS,
+    H5151_WRITE_UUID,
+    H5151GatewayInfo,
+    build_h5151_read_frame,
+    parse_h5151_read_reply,
+    parse_h5151_wifi_notify,
 )
 from .sensor_family_protocol import (
     FamilySensorState,
@@ -123,9 +147,11 @@ class GatewayCoordinatorData:
     uninterpreted_snos: tuple[int, ...] = ()
     # snos whose info read failed or did not validate on the last poll.
     unreadable_snos: tuple[int, ...] = ()
-    # sno -> H5901 diagnostic status (reply received, uninterpreted;
-    # sno/type echo + raw hex only, valve state unknown).
+    # sno -> parsed H5901 gateway status (H5901Utils.D via H5044;
+    # uninterpreted echo only on a non-H5044 route).
     h5901_statuses: dict[int, H5901GatewayStatus] = field(default_factory=dict)
+    # H5151 gateway-info acquisition result (None on other models).
+    h5151_info: H5151GatewayInfo | None = None
 
 
 class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
@@ -159,6 +185,10 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         self._uninterpreted: dict[int, str] = {}
         self._unreadable: set[int] = set()
         self._h5901: dict[int, H5901GatewayStatus] = {}
+        self._h5151_info: H5151GatewayInfo | None = None
+        self._h5151_wifi_connected: bool | None = None
+        # Last EE 71 ack identity (diagnostic only, never state).
+        self._h5901_last_ack: tuple[int, int] | None = None
         # sno -> (device_type, identifier) from the last enumeration;
         # a changed identity at the same sno is a different physical
         # leaf and must not inherit the old leaf's reading.
@@ -204,24 +234,109 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             return None
         return self._h5901.get(sno)
 
-    async def async_h5901_valve(self, *args: object, **kwargs: object) -> None:
-        """Refuse valve operation through a gateway (batch C).
+    @property
+    def h5151_info(self) -> H5151GatewayInfo | None:
+        """Latest H5151 gateway-info result, or None (unknown)."""
+        if self.model != "H5151":
+            return None
+        return self._snapshot_h5151_info()
 
-        No sno-addressed gateway valve-write controller is traced
-        in the supplied evidence and the traced direct-BLE valve
-        frame carries no sno, so routing it through this gateway
-        would be invented protocol.  The guarded experimental
-        direct-BLE controller lives in h5901_valve.py; no live
-        direct session supplies it yet (H5901 identity/GATT and
-        read-reply layouts are untraced).
+    def _snapshot_h5151_info(self) -> H5151GatewayInfo | None:
+        info = self._h5151_info
+        if info is None and self._h5151_wifi_connected is None:
+            return None
+        if info is None:
+            info = H5151GatewayInfo()
+        if info.wifi_connected is None and self._h5151_wifi_connected is not None:
+            from dataclasses import replace
+
+            info = replace(info, wifi_connected=self._h5151_wifi_connected)
+        return info if info.any_reading else None
+
+    async def async_h5901_valve(
+        self,
+        sno: int,
+        *,
+        on: bool,
+        duration_seconds: int = 0,
+        opted_in: bool = False,
+    ):
+        """Guarded H5901 valve command through an H5044 gateway.
+
+        Default-refuse: without ``opted_in=True`` nothing is sent.
+        The traced caller (H5901GWBleManager over H5044GWBleComm,
+        Convert2GWController SNO wrapper) is wired only for an
+        enumerated type-5 leaf on this H5044 gateway with fresh
+        online status; GuardedH5901Valve owns the duration bound,
+        unknown-state refusals, status readback (reported valve
+        bit must match) and fail-safe close on any failure,
+        cancellation or uncertain send.  No entity or service
+        calls this: it is the opt-in caller boundary only.
         """
-        raise GatewaySessionError(
-            "H5901 valve operation through a gateway is refused: "
-            "no sno-addressed gateway valve-write frame is traced "
-            "in the supplied evidence; the traced valve frame is "
-            "direct-BLE only (see h5901_valve.py, experimental, "
-            "explicit opt-in, valve state unknown)"
+        if not opted_in:
+            raise GatewaySessionError(
+                "H5901 valve operation through a gateway is refused: "
+                "it is experimental, off by default, and requires "
+                "explicit opt-in"
+            )
+        if self.model != H5901_GATEWAY_MODEL:
+            raise GatewaySessionError(
+                f"H5901 gateway valve route is traced only via "
+                f"{H5901_GATEWAY_MODEL} (H5901GWBleManager/"
+                f"H5044GWBleComm); gateway {self.model} is refused"
+            )
+        record = next(
+            (r for r in self._sub_devices if r.sno == sno), None
         )
+        if record is None or record.device_type != 5:
+            raise GatewaySessionError(
+                f"H5901 valve refused: sno {sno} is not an enumerated "
+                "type-5 sub-device on this gateway"
+            )
+        status = self.h5901_status(sno)
+        if status is None or not status.online:
+            raise GatewaySessionError(
+                "H5901 valve refused: no fresh online gateway status "
+                f"for sno {sno}; valve state/contact is unknown"
+            )
+        from .h5901_valve import GuardedH5901Valve
+
+        async def _send(frame: bytes) -> None:
+            await self._write_guarded_h5901(frame, sno=sno)
+
+        async def _read_status(frame: bytes) -> bytes:
+            # frame is the AA 04 [sno] status read built by the
+            # guarded controller; await its exact reply.
+            return await self._request(frame, command=0x04)
+
+        valve = GuardedH5901Valve(
+            _send, _read_status, opted_in=True, gateway_sno=sno
+        )
+        valve.record_status_contact()
+        async with self._lock:
+            await self._ensure_connected()
+            if on:
+                result = await valve.async_open(duration_seconds)
+            else:
+                result = await valve.async_close()
+            # Refresh the published status from a fresh read so
+            # entities never keep a pre-command valve bit; a
+            # failed refresh invalidates instead of going stale.
+            try:
+                reply = await self._request(
+                    gateway_subdevice_info_request(sno), command=0x04
+                )
+                refreshed = dispatch_gateway_info_reply(
+                    reply, gateway_model=self.model, device_type=5
+                )
+                if refreshed.h5901_status is not None:
+                    self._h5901[sno] = refreshed.h5901_status
+                    self._unreadable.discard(sno)
+            except (GatewaySessionError, BleakError):
+                self._invalidate_sno(sno)
+                self._unreadable.add(sno)
+            self.async_set_updated_data(self._snapshot())
+            return result
 
     def is_unreadable(self, sno: int) -> bool:
         """Whether this sno's last read failed (value is unknown)."""
@@ -255,6 +370,8 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
     def _invalidate_all(self) -> None:
         """Gateway-level failure: every leaf becomes unknown."""
         self._ensure_state()
+        self._h5151_info = None
+        self._h5151_wifi_connected = None
         for sno in list(self._current_snos() | set(self._leaks)
                         | set(self._uninterpreted)):
             self._invalidate_sno(sno)
@@ -354,6 +471,16 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         self._invalidate_all()
         _LOGGER.debug("Gateway %s disconnected unexpectedly", self.address)
 
+    @property
+    def _write_uuid(self) -> str:
+        # H5151's own legacy session; other gateways share the
+        # base2light transport.  Never interchanged.
+        return H5151_WRITE_UUID if self.model == "H5151" else WRITE_UUID
+
+    @property
+    def _notify_uuid(self) -> str:
+        return H5151_NOTIFY_UUID if self.model == "H5151" else READ_UUID
+
     async def _ensure_connected(self) -> None:
         if self._client is not None and self._client.is_connected:
             return
@@ -364,30 +491,65 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             disconnected_callback=self._disconnected_callback,
             model=self.model,
         )
-        if self._client.services.get_characteristic(WRITE_UUID) is None:
+        if self._client.services.get_characteristic(self._write_uuid) is None:
             raise GatewaySessionError(
                 f"Govee {self.model} has no APK control characteristic"
             )
-        if self._client.services.get_characteristic(READ_UUID) is not None:
-            await self._client.start_notify(READ_UUID, self._notify)
+        if self._client.services.get_characteristic(self._notify_uuid) is not None:
+            await self._client.start_notify(self._notify_uuid, self._notify)
         _LOGGER.debug("Gateway %s connected (model %s)", self.address, self.model)
 
     async def _write(self, frame: bytes) -> None:
-        """Write one evidenced read frame; 0x33 writes are refused.
+        """Write one evidenced read frame; write pros are refused.
 
-        Defence in depth: this coordinator only ever sends read
-        frames (pro 0xAA / 0xAC).  Any write-pro frame is a bug, not
-        a gateway operation, and must fail loudly instead of reaching
-        the device.
+        Defence in depth: polls only ever send read frames (pro
+        0xAA / 0xAC pair-info).  Any write/multi-write frame
+        (0x33/0xA3/0xFE...) is a bug here, not a gateway
+        operation, and must fail loudly instead of reaching the
+        device.  The single guarded H5901 valve write has its own
+        byte-validated path below.
         """
         assert self._client is not None
-        if len(frame) != 20 or frame[0] == 0x33:
+        if len(frame) != 20 or frame[0] not in (0xAA, 0xAC):
             raise GatewaySessionError(
                 "gateway coordinator refuses to send a write frame; "
                 "only evidenced read frames are sent"
             )
         _LOGGER.debug("Gateway tx %s: %s", self.address, frame.hex())
-        await self._client.write_gatt_char(WRITE_UUID, frame, response=False)
+        await self._client.write_gatt_char(
+            self._write_uuid, frame, response=False
+        )
+
+    async def _write_guarded_h5901(self, frame: bytes, *, sno: int) -> None:
+        """Send the one traced SNO-wrapped H5901 valve frame.
+
+        Only ``async_h5901_valve`` (opt-in, enumerated type-5 leaf
+        on H5044, fresh online status) may call this, and only
+        with the exact Convert2GWController shape for this sno:
+        33 70 [sno] 01 [0/1] ... with a valid XOR.  Anything else
+        refuses before touching the transport.
+        """
+        assert self._client is not None
+        checksum = 0
+        for byte in frame[:19]:
+            checksum ^= byte
+        if (
+            len(frame) != 20
+            or frame[0] != 0x33
+            or frame[1] != 0x70
+            or frame[2] != sno
+            or frame[3] != 0x01
+            or frame[4] not in (0, 1)
+            or checksum != frame[19]
+        ):
+            raise GatewaySessionError(
+                "guarded H5901 write refused: frame is not the "
+                "traced SNO-wrapped valve frame for this sno"
+            )
+        _LOGGER.debug("Gateway tx %s: %s", self.address, frame.hex())
+        await self._client.write_gatt_char(
+            self._write_uuid, frame, response=False
+        )
 
     def _notify(self, _sender: int, data: bytearray) -> None:
         frame = bytes(data)
@@ -416,6 +578,29 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
                 if waiter is not None and not waiter.done():
                     waiter.set_result(None)
             return
+        # H5901 EE 71 command ack: identity recorded for
+        # diagnostics only.  The app callback synthesises a zero
+        # reply from this; it is never valve-state proof and
+        # never resolves a status waiter or publishes a reading.
+        if header == (0xEE, 0x71):
+            self._handle_h5901_ack(frame)
+            return
+        # H5151 Wi-Fi notify (EE 17, valid[0]==0 -> connected).
+        if self.model == "H5151" and header == (0xEE, 0x11):
+            try:
+                self._h5151_wifi_connected = parse_h5151_wifi_notify(frame)
+            except ValueError:
+                _LOGGER.debug(
+                    "Gateway rx %s: malformed H5151 wifi notify dropped",
+                    self.address)
+                return
+            self.async_set_updated_data(self._snapshot())
+            return
+        # Unsolicited H5901 status (EE 32 / EE 34 via H5044,
+        # H5901GWBleManager.i -> H5901Utils.D): a type-5 frame for
+        # an enumerated leaf is that leaf's status, not a leak.
+        if header in ((0xEE, 0x32), (0xEE, 0x34)) and self._handle_unsolicited_h5901(frame):
+            return
         # Unsolicited leak reports (EE 32 / EE 34); EE 35 is an
         # operation-result event, not a reading.
         if header in ((0xEE, 0x32), (0xEE, 0x34)):
@@ -431,6 +616,66 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
         waiter, self._pair_info_waiter = self._pair_info_waiter, None
         if waiter is not None and not waiter.done():
             waiter.set_exception(err)
+
+    def _handle_h5901_ack(self, frame: bytes) -> None:
+        """Record an EE 71 ack identity; publish nothing from it."""
+        valid = frame[2:19]
+        record = next(
+            (r for r in self._sub_devices if r.sno == valid[0]), None
+        )
+        if (
+            self.model != H5901_GATEWAY_MODEL
+            or record is None
+            or record.device_type != 5
+        ):
+            _LOGGER.debug(
+                "Gateway rx %s: EE71 ack for unenumerated/mismatched "
+                "sno=%s dropped", self.address, valid[0])
+            return
+        try:
+            ack = parse_h5901_gateway_ack(
+                frame, expected_sno=valid[0], origin_command=valid[1]
+            )
+        except ValueError:
+            _LOGGER.debug(
+                "Gateway rx %s: malformed EE71 ack dropped", self.address)
+            return
+        self._h5901_last_ack = (ack.sno, ack.echoed_command)
+
+    def _handle_unsolicited_h5901(self, frame: bytes) -> bool:
+        """Merge an EE 32/EE 34 H5901 status; True if it was one."""
+        if self.model != H5901_GATEWAY_MODEL:
+            return False
+        valid = frame[2:19]
+        if valid[1] != 5:
+            return False
+        checksum = 0
+        for byte in frame[:19]:
+            checksum ^= byte
+        if checksum != frame[19]:
+            return True  # malformed H5901 report: dropped, not a leak
+        record = next(
+            (r for r in self._sub_devices if r.sno == valid[0]), None
+        )
+        if record is None or record.device_type != 5:
+            _LOGGER.debug(
+                "Gateway rx %s: H5901 report for unenumerated/"
+                "mismatched sno=%s dropped", self.address, valid[0])
+            return True
+        try:
+            status = parse_h5901_gateway_status(
+                valid, expected_sno=record.sno
+            )
+        except ValueError:
+            _LOGGER.debug(
+                "Gateway rx %s: undecodable H5901 report dropped",
+                self.address)
+            return True
+        self._h5901[record.sno] = status
+        self._unreadable.discard(record.sno)
+        self._uninterpreted.pop(record.sno, None)
+        self.async_set_updated_data(self._snapshot())
+        return True
 
     def _handle_unsolicited_leak(self, frame: bytes) -> None:
         family = gateway_leak_family_for(self.model)
@@ -630,11 +875,15 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             self._leaks[result.sno] = result.leak
             self._unreadable.discard(result.sno)
             self._uninterpreted.pop(result.sno, None)
+        elif result.kind == "h5901_status" and result.h5901_status is not None:
+            self._h5901[result.sno] = result.h5901_status
+            self._unreadable.discard(result.sno)
+            self._uninterpreted.pop(result.sno, None)
         elif result.kind == "uninterpreted":
             # Readable but untraced: any prior interpreted reading
             # for this sno is no longer publishable.  An H5901 reply
-            # additionally publishes its diagnostic status (echo +
-            # raw hex only; no field is interpreted).
+            # on a non-H5044 route additionally publishes its
+            # uninterpreted diagnostic status (echo + raw hex).
             self._invalidate_sno(result.sno)
             self._unreadable.discard(result.sno)
             self._uninterpreted[result.sno] = (
@@ -670,6 +919,10 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
                 for sno, status in self._h5901.items()
                 if sno in current and sno not in self._unreadable
             },
+            h5151_info=(
+                self._snapshot_h5151_info()
+                if self.model == "H5151" else None
+            ),
         )
 
     # -- refresh -----------------------------------------------------------
@@ -681,6 +934,17 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
             except (BleakError, GatewaySessionError) as err:
                 self._invalidate_all()
                 raise UpdateFailed(f"Govee {self.model}: {err}") from err
+            if self.model == "H5151":
+                # Legacy gateway-info acquisition only; no
+                # sub-device enumeration is traced for H5151.
+                try:
+                    await self._read_h5151_info()
+                except (GatewaySessionError, BleakError) as err:
+                    self._invalidate_all()
+                    raise UpdateFailed(
+                        f"Govee {self.model}: {err}"
+                    ) from err
+                return self._snapshot()
             try:
                 valid = await self._request_valid_bytes(
                     gateway_subdevice_num_request(), command=0x03
@@ -712,6 +976,46 @@ class GoveeGatewayCoordinator(DataUpdateCoordinator[GatewayCoordinatorData]):
                     f"Govee {self.model}: Bluetooth error: {err}"
                 ) from err
             return self._snapshot()
+
+    async def _read_h5151_info(self) -> None:
+        """Read-only H5151 gateway-info compose (no sync-time write).
+
+        Each field is rebuilt from this poll only: a failed or
+        malformed read makes that field unknown, never stale.
+        Other fields still publish.  If every read fails the
+        gateway did not answer and the poll raises.
+        """
+        from dataclasses import replace
+
+        info = H5151GatewayInfo()
+        failures = 0
+        for name, command in H5151_READ_SPECS:
+            try:
+                reply = await self._request(
+                    build_h5151_read_frame(name), command=command
+                )
+                fragment = parse_h5151_read_reply(name, reply)
+            except (GatewaySessionError, BleakError, ValueError) as err:
+                failures += 1
+                _LOGGER.debug(
+                    "Gateway %s: H5151 %s read failed: %s",
+                    self.address, name, err)
+                continue
+            for field_name in (
+                "indicator_on", "indicator_raw",
+                "software_version_raw_hex", "hardware_version_raw_hex",
+                "wifi_software_version_raw_hex",
+                "wifi_hardware_version_raw_hex", "wifi_mac_raw_hex",
+            ):
+                value = getattr(fragment, field_name)
+                if value is not None:
+                    info = replace(info, **{field_name: value})
+        if failures == len(H5151_READ_SPECS):
+            raise GatewaySessionError(
+                "every H5151 gateway-info read failed; no state "
+                "was claimed"
+            )
+        self._h5151_info = info
 
     async def _read_all_sub_devices(self) -> None:
         """Info (+warning) reads for every enumerated sub-device.

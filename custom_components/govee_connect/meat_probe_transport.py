@@ -13,14 +13,18 @@ uncle 5b22814 set actually supports, and what it does not:
   list and each inbound ``op.command`` list is concatenated before
   parsing -- grouping several request frames into one list is not
   evidenced and is not done.
-* NOT SUPPORTED anywhere checked (tree, uncle 5b22814 files,
-  coverage inputs): the AWS IoT endpoint/host, MQTT topic(s) for
-  publish or subscribe, account login / token / credential flow,
-  device addressing inside the payload (any fields beside
-  ``op.command``), QoS/session parameters, or reply correlation.
-  Inventing any of those would be a fabricated transport, so this
-  module contains none of them: no endpoint, no topic, no
-  credential handling, no network code at all.
+* UPDATE (investigation batch 2, 2026-12-13): the uncle APK
+  investigation traced the account-MQTT bootstrap/session --
+  dynamic certificate endpoint, account-topic subscribe,
+  per-device publish topic lookup, client-id, TLS 8883, QoS 0,
+  keepalive 300, app-owned retry, and the msg envelope -- now
+  implemented opt-in/default-off in ``account_mqtt.py`` with an
+  injected transport.  What remains missing is a production
+  caller: the credential scope/config-flow decision (login uses
+  @EncryptDecrypt middleware; no password handling exists here),
+  a real mutual-TLS MQTT transport, the per-device topic lookup
+  caller, and the ptReal cmdVersion/AbsCmd base fields, which
+  the packet does not pin and which are never invented.
 
 This is therefore the defensible skeleton, mirroring
 ``h5901_valve.GuardedH5901Valve``: the live pull/write route is
@@ -82,25 +86,28 @@ __all__ = [
 ]
 
 #: Exact artifacts a real AWS IoT account transport still needs.
-#: None of these appears in the tree or the uncle 5b22814 set;
-#: each must come from a traced capture / pinned-commit source
+#: The bootstrap/session/envelope code now exists in
+#: account_mqtt.py (investigation batch 2, fake-tested,
+#: opt-in/default-off); what remains is the production caller,
+#: the credential-scope decision, and the unpinned ptReal fields.
+#: Each must come from a traced capture / pinned-commit source
 #: read, never from guessing a plausible-looking value.
 MISSING_AWS_IOT_ARTIFACTS: tuple[str, ...] = (
-    "AWS IoT endpoint/host and port for the Govee account channel",
-    "MQTT publish topic for ptReal op.command requests and "
-    "subscribe topic for replies (incl. how the device/account "
-    "identity is addressed in the topic)",
-    "account login flow: credential type, token exchange, "
-    "expiry/refresh, and where credentials may be stored (this "
-    "tree's cloud lane is Developer-API-key only, no account "
-    "password by design)",
-    "full request/reply payload shape beyond op.command base64 "
-    "blocks (device addressing fields, message ids, timestamps) "
-    "and reply correlation to a request",
-    "MQTT session parameters (client id rules, QoS, keepalive, "
-    "TLS/auth mechanism) as evidenced, not assumed",
     "a scope decision to accept account credentials at all, "
-    "plus config-flow/options/repair UX for that lane",
+    "plus config-flow/options/repair UX for that lane (login is "
+    "bff-app/v2/account/login with @EncryptDecrypt middleware; "
+    "plain password JSON must not be assumed)",
+    "a real mutual-TLS MQTT transport + authenticated HTTP "
+    "caller to inject into account_mqtt.AccountMqttSession "
+    "(bootstrap/session/envelope code exists, fake-tested, "
+    "opt-in/default-off; endpoint is account-issued, TLS 8883, "
+    "QoS 0, keepalive 300, client AP/{accountId}/a_{uuid})",
+    "per-device publish-topic lookup caller "
+    "(device/rest/devices/v1/appDeviceTopic) -- topics are "
+    "supplied per device, never guessed from the account id",
+    "ptReal cmdVersion and AbsCmd base fields for the write "
+    "envelope (CmdPtReal.command base64 blocks are traced; "
+    "cmdVersion is not pinned by the packet)",
 )
 
 

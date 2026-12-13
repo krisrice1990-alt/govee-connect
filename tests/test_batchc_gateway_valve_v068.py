@@ -67,12 +67,14 @@ class H5901DiagnosticStatusTests(unittest.TestCase):
         frame = aa04()
         result = gw.dispatch_gateway_info_reply(
             frame, gateway_model="H5044", device_type=5)
-        self.assertEqual(result.kind, "uninterpreted")
+        # valid[2]=0x11: offline/unknown, never closed.
+        self.assertEqual(result.kind, "h5901_status")
         status = result.h5901_status
         self.assertIsNotNone(status)
         self.assertEqual((status.sno, status.device_type), (5, 5))
         self.assertEqual(status.raw_valid_hex, frame[2:19].hex())
-        self.assertEqual(status.interpretation, "uninterpreted")
+        self.assertEqual(status.interpretation, "gateway_status")
+        self.assertFalse(status.online)
         self.assertIsNone(status.valve_state)
 
     def test_parse_rejects_wrong_type_and_length(self):
@@ -90,10 +92,12 @@ class H5901DiagnosticStatusTests(unittest.TestCase):
         self.assertIn('"valve_state": "unknown"', text)
 
     def test_coordinator_refuses_gateway_valve_routing(self):
+        # Traced SNO wrapper now wired, but default-refuse/opt-in
+        # only; the coordinator never names the direct builder.
         text = (PKG / "gateway_coordinator.py").read_text()
         self.assertIn("async_h5901_valve", text)
-        self.assertIn("no sno-addressed gateway valve-write frame is traced",
-                      text)
+        self.assertIn("opted_in: bool = False", text)
+        self.assertIn("Convert2GWController", text)
         self.assertNotIn("build_h5901_valve_frame", text)
 
 
@@ -208,24 +212,32 @@ class CloudPushTests(unittest.TestCase):
 
 class StillBlockedTests(unittest.TestCase):
     def test_gateway_four_still_blocked_no_alias(self):
-        for model in ("H5040", "H5041", "R5044", "H5151"):
+        for model in ("H5040", "H5041", "R5044"):
             self.assertFalse(gw.is_gateway_model(model), model)
             self.assertIsNotNone(blocked.gateway_entry_refusal(model))
             record = routes.BLOCKED_ROUTE_RECORDS[model]
             self.assertFalse(record.completed, model)
+        # H5151 gateway-info entry wired; sub-device route remains.
+        self.assertTrue(gw.is_gateway_model("H5151"))
+        self.assertIsNone(blocked.gateway_entry_refusal("H5151"))
+        self.assertFalse(routes.BLOCKED_ROUTE_RECORDS["H5151"].completed)
         self.assertIn("NOT protocol evidence",
                       blocked.GATEWAY_BLOCKED_RECORDS["R5044"].evidenced)
-        self.assertIn("appear nowhere in supplied evidence",
+        self.assertIn("sub-device",
                       blocked.GATEWAY_BLOCKED_RECORDS["H5151"].unblocker)
 
     def test_h5901_record_honest_after_batchc(self):
         record = routes.BLOCKED_ROUTE_RECORDS["H5901"]
         self.assertFalse(record.completed)
-        self.assertIn("diagnostic uninterpreted", record.evidenced)
-        self.assertIn("GuardedH5901Valve", record.evidenced)
-        self.assertIn("direct-BLE session", record.next_unblocker)
+        self.assertIn("H5901Utils.D", record.evidenced)
+        self.assertIn("default-refuse", record.evidenced)
+        self.assertIn("hardware", record.next_unblocker)
         for item in blocked.H5901_FAIL_SAFE_PROOF:
-            self.assertEqual(item.status, "unproven", item.item)
+            expected = (
+                "traced" if item.item == "gateway-reply-mapping"
+                else "unproven"
+            )
+            self.assertEqual(item.status, expected, item.item)
 
 
 if __name__ == "__main__":

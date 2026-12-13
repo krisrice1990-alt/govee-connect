@@ -551,6 +551,10 @@ class _FakeGatewayCoordinator:
     pass
 
 
+class _FakeH5199Coordinator:
+    pass
+
+
 class R6FailedUnloadTests(unittest.TestCase):
     """Failed unload preserves routing registration, every branch."""
 
@@ -565,10 +569,12 @@ class R6FailedUnloadTests(unittest.TestCase):
             "APPLIANCE_PLATFORMS": ["appliance"],
             "PASSIVE_SENSOR_PLATFORMS": ["passive"],
             "GATEWAY_PLATFORMS": ["gateway"],
+            "H5199_PLATFORMS": ["h5199"],
             "BLE_PLATFORMS": ["ble"],
             "GoveeApplianceCoordinator": _FakeApplianceCoordinator,
             "GoveePassiveSensorCoordinator": _FakePassiveCoordinator,
             "GoveeGatewayCoordinator": _FakeGatewayCoordinator,
+            "H5199Coordinator": _FakeH5199Coordinator,
             "get_effect_backend": lambda hass: None,
             "_async_update_editor_panel": _panel,
             "_routing_unregister": lambda hass, entry: unregistered.append(
@@ -609,6 +615,7 @@ class R6FailedUnloadTests(unittest.TestCase):
             ({"lan_ip": "192.0.2.1"}, None),
             ({}, _FakeApplianceCoordinator()),
             ({}, _FakePassiveCoordinator()),
+            ({}, _FakeH5199Coordinator()),
             ({}, SimpleNamespace()),  # ordinary BLE
         ]
         for data, runtime in branches:
@@ -624,6 +631,7 @@ class R6FailedUnloadTests(unittest.TestCase):
             ({"lan_ip": "192.0.2.1"}, None),
             ({}, _FakeApplianceCoordinator()),
             ({}, _FakePassiveCoordinator()),
+            ({}, _FakeH5199Coordinator()),
             ({}, SimpleNamespace()),
         ]
         for data, runtime in branches:

@@ -38,9 +38,12 @@ pure protocol + pull planner + reply state tracker.  It opens no
 session: this tree has no AWS IoT account transport (the cloud
 lane is Developer-API-key only, no account password by design),
 so nothing here is wired to a live transport yet -- see
-``blocked_routes.py`` H5192/H5194 records.  H5196/H5199/H5610 are
-deliberately absent: no per-SKU register map/layout is evidenced
-for them and this grammar must not be inherited by family name.
+``blocked_routes.py`` H5192/H5194 records and ``account_mqtt.py``
+(traced bootstrap/session, opt-in/default-off, no production
+caller yet).  H5196/H5199 are deliberately absent from *this*
+grammar: they have their own local BLE stack
+(``h5199_ble_protocol.py``) and must not inherit ptReal registers
+by family name.  H5610 remains absent (separate batch).
 """
 
 from __future__ import annotations
@@ -93,8 +96,9 @@ _LIMITS_NONE_SET = 0xFF
 def probes_for_sku(sku: str) -> tuple[int, ...]:
     """Probe numbers for an evidenced SKU; unknown SKUs raise.
 
-    No default is invented: H5196/H5199/H5610 have no evidenced
-    register map, so they must not silently inherit this grammar.
+    No default is invented: H5196/H5199 use their own local BLE
+    map (h5199_ble_protocol) and H5610 is separate; none may
+    silently inherit this ptReal grammar.
     """
     count = PROBE_COUNT_BY_SKU.get(sku.strip().upper())
     if count is None:

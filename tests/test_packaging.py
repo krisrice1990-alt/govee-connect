@@ -96,6 +96,8 @@ def _catalogue_models():
     appliances = _strings(const_env["APPLIANCE_MODELS"], const_env)
     sensor_env, _ = _assignments(PKG / "sensor_protocol.py")
     sensors = _strings(sensor_env["PASSIVE_SENSOR_MODELS"], sensor_env)
+    meat_env, _ = _assignments(PKG / "h5199_ble_protocol.py")
+    sensors |= _strings(meat_env["MODELS"], meat_env)
     return lights, appliances, sensors
 
 

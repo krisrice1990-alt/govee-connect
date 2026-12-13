@@ -81,28 +81,34 @@ class FinalBatchAStillBlockedTests(unittest.TestCase):
         for model in ("R16D0", "H5610", "H5196", "H5199",
                       "H5210", "H1880"):
             record = routes.BLOCKED_ROUTE_RECORDS[model]
-            self.assertFalse(record.completed, model)
+            # R16D0/H5610 completed batch 1; H5196/H5199 batch 2.
+            wired = model in ("H5196", "H5199")
+            self.assertEqual(
+                record.completed,
+                model in {"R16D0", "H5610", "H5196", "H5199"}, model)
             self.assertEqual(
                 record.sources_checked,
-                routes.SOURCES_CHECKED_BATCHA_FINAL, model)
+                routes.SOURCES_CHECKED_INVESTIGATION_BATCH2 if wired
+                else routes.SOURCES_CHECKED_BATCHA_FINAL, model)
 
     def test_r16d0_no_alias(self):
-        self.assertNotIn('"R16D0": ModelProfile', CONST_TEXT)
+        # Own pact-gated profile since investigation batch 1;
+        # still no LAN row and no H6076 alias.
+        self.assertIn('MODEL_PROFILES["R16D0"]', CONST_TEXT)
         self.assertNotIn('"R16D0": (0x', CONST_TEXT)
         self.assertNotIn(
             "R16D0", lan_caps.WHOLE_LIGHT_ONLY_LAN_RECORDS)
         record = routes.BLOCKED_ROUTE_RECORDS["R16D0"]
-        self.assertIn("devices.yaml", record.missing_caller)
-        self.assertIn("no alias", record.next_unblocker)
+        self.assertTrue(record.completed)
+        self.assertIn("scene catalogue", record.missing_caller)
 
     def test_meat_and_thermo_layouts_not_invented(self):
         for model in ("H5610", "H5196", "H5199", "H5210"):
             self.assertNotIn(f'"{model}": ModelProfile', CONST_TEXT)
+        self.assertTrue(
+            routes.BLOCKED_ROUTE_RECORDS["H5610"].completed)
         self.assertIn(
-            "company id",
-            routes.BLOCKED_ROUTE_RECORDS["H5610"].missing_serializer)
-        self.assertIn(
-            "register map",
+            "hardware acceptance",
             routes.BLOCKED_ROUTE_RECORDS["H5196"].next_unblocker)
         self.assertIn(
             "capture",

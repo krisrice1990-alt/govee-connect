@@ -280,10 +280,10 @@ class WorkerCRouteRecordTests(unittest.TestCase):
         self.assertEqual(route, "ble_bk_pact_lead")
         self.assertIn("(2,1)", provenance)
         self.assertIn("H6076", provenance)
-        # A lead is not a route: R16D0 gains no profile, no LAN row,
-        # no plug/appliance row, and no explicit-model membership.
+        # Investigation batch 1 wired the exact row as its own
+        # pact-gated profile; still no LAN row or plug row.
         self.assertNotIn("R16D0", const.BATCH4_LAN_ROUTED_SKUS)
-        self.assertNotIn("R16D0", const.MODEL_PROFILES)
+        self.assertIn("R16D0", const.MODEL_PROFILES)
         self.assertNotIn("R16D0", const.PLUG_MODELS)
 
     def test_h1162_lead_is_not_recorded_as_a_route(self):
@@ -299,7 +299,8 @@ class WorkerCRouteRecordTests(unittest.TestCase):
         # the plug models after this worker.
         for sku in EXPECTED_WORKER_C_ROUTES:
             with self.subTest(sku=sku):
-                self.assertNotIn(sku, const.MODEL_PROFILES, sku)
+                if sku != "R16D0":  # wired investigation batch 1
+                    self.assertNotIn(sku, const.MODEL_PROFILES, sku)
                 self.assertNotIn(sku, const.BATCH4_LAN_ROUTED_SKUS, sku)
                 self.assertNotIn(sku, const.PLUG_MODELS, sku)
 
@@ -331,28 +332,27 @@ class WorkerCMeatProbeRouteTests(unittest.TestCase):
         self.assertIn("0xFFFF", boundary.evidenced)
         self.assertIn("100.0", boundary.evidenced)
 
-    def test_h5196_h5199_stay_blocked_without_a_register_map(self):
+    def test_h5196_h5199_local_ble_wired_from_register_map(self):
+        # Investigation batch 2: dedicated pact_h5199 stack traced;
+        # wired experimental, hardware-unverified.
         h5196 = self._boundary("H5196")
-        self.assertFalse(h5196.live_acquisition)
-        self.assertIn("no register map", h5196.evidenced)
-        self.assertIn("H5192", h5196.missing)
+        self.assertTrue(h5196.live_acquisition)
+        self.assertIn("21-controller register", h5196.evidenced)
+        self.assertIn("hardware acceptance", h5196.missing)
         h5199 = self._boundary("H5199")
-        self.assertFalse(h5199.live_acquisition)
-        self.assertIn("no register map", h5199.evidenced)
-        # H5199's missing field is the "as H5196" shorthand: it
-        # resolves to the H5196 text above, which names H5192.
+        self.assertTrue(h5199.live_acquisition)
+        self.assertIn("2 probes", h5199.evidenced)
         self.assertEqual(h5199.missing, "as H5196")
 
     def test_h5610_boundary_records_ble_route_and_missing_layout(self):
-        boundary = self._boundary("H5610")
-        self.assertFalse(boundary.live_acquisition)
-        self.assertIn("Bluetooth signal", boundary.evidenced)
-        self.assertIn("11.41.1-beta.17", boundary.evidenced)
-        self.assertIn("1425", boundary.evidenced)
-        self.assertIn("advertisement layout", boundary.missing)
+        # Investigation batch 1: exact layout recovered and wired,
+        # so the source-only boundary is gone.
+        self.assertIsNone(
+            sensor_family.source_only_boundary("H5610", "meat_probe"))
 
     def test_meat_probe_boundaries_still_refuse_live_acquisition(self):
-        for sku in ("H5192", "H5194", "H5196", "H5199", "H5610"):
+        # H5610 wired batch 1; H5196/H5199 wired batch 2.
+        for sku in ("H5192", "H5194"):
             with self.subTest(sku=sku):
                 with self.assertRaises(sensor_family.SourceOnlyAcquisitionError):
                     sensor_family.require_live_acquisition(sku, "meat_probe")
@@ -419,7 +419,7 @@ class WorkerCH601FTests(unittest.TestCase):
 class WorkerCH1250H1880Tests(unittest.TestCase):
     def test_h1250_reverified_still_blocked(self):
         text = community.REFUSALS["H1250"]
-        self.assertIn("re-verified 2026-12-13", text)
+        self.assertIn("batch 3 implemented the APK effect", text)
         self.assertIn("#1333", text)
         with self.assertRaises(community.InsufficientEvidenceError):
             community.require_evidenced("H1250")
@@ -431,7 +431,7 @@ class WorkerCH1250H1880Tests(unittest.TestCase):
 
     def test_h1880_still_blocked_with_no_row_anywhere(self):
         text = community.REFUSALS["H1880"]
-        self.assertIn("no BLE/projector-grammar row anywhere", text)
+        self.assertIn("no local BLE/LAN zone transport", text)
         self.assertIn("homebridge wiki", text)
         with self.assertRaises(community.InsufficientEvidenceError):
             community.require_evidenced("H1880")

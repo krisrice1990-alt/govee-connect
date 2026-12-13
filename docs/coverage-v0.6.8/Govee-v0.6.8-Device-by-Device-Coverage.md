@@ -28,14 +28,15 @@ settings are not excluded merely because the app configures them.
 
 - CATALOGUE_BASIC_BLE: 374
 - DISPUTED_SENSOR_MAPPING: 1
-- EXPLICIT_BLE_LIGHT: 66
-- GATEWAY_IMPLEMENTED_REVIEW_BLOCKED: 3
+- EXPLICIT_BLE_LIGHT: 93
+- GATEWAY_IMPLEMENTED_REVIEW_BLOCKED: 4
 - GATEWAY_LEAF_IMPLEMENTED_REVIEW_BLOCKED: 5
 - LAN_DECLARATION_ONLY: 5
-- NO_DEDICATED_LOCAL_REGISTRY: 97
-- PURE_GRAMMAR_ONLY: 6
-- WIRED_PASSIVE_SENSOR: 43
-- WIRED_PLUG_OR_APPLIANCE: 65
+- NO_DEDICATED_LOCAL_REGISTRY: 63
+- PURE_GRAMMAR_ONLY: 5
+- WIRED_MEAT_BLE: 2
+- WIRED_PASSIVE_SENSOR: 44
+- WIRED_PLUG_OR_APPLIANCE: 69
 
 ## Individual devices
 
@@ -54,38 +55,38 @@ settings are not excluded merely because the app configures them.
 ### B7080 — 4 pcs Rock Lights
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2000-9000; segment RGB (4); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods45 h7080, pacts 2,1); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[B7080]
 
 ### B7081 — 8 pcs Rock Lights
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2000-9000; segment RGB (8); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods55 h7080, pacts 2,1); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[B7081]
 
 ### B7082 — 6 pcs Rock Lights
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2000-9000; segment RGB (6); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods56 h7080, pacts 2,1); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[B7082]
 
 ### H1141 — Linear Pendant Light
 
@@ -114,50 +115,50 @@ settings are not excluded merely because the app configures them.
 ### H1162 — Govee Music Sync Box
 
 - APK: 7.6.21:categories.json,sku_ic.json | 7.7.10:categories.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: WIRED_PLUG_OR_APPLIANCE
+- BLE/local code present: primary power
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: family gate: Power only via the shared 33 01 frame; controller/group/music functions have no traced serializer and stay unimplemented.; Preserve identity/revision gates; any remaining APK device functions require exact caller evidence, not family-name inheritance; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: appliance_features / controllable_modes / appliance_protocol | govee-ble-local 1.10.0 generated rows via uncle investigation 2026-12-13: goods 87/137/182/186, pact 1,1, capabilities power only, f_01 light_nonzero (H1168 heartbeat variant, f_07_07 signed form)
 
 ### H1163 — Music Sync Box 2
 
 - APK: 7.6.21:categories.json,sku_ic.json | 7.7.10:categories.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: WIRED_PLUG_OR_APPLIANCE
+- BLE/local code present: primary power
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: family gate: Power only via the shared 33 01 frame; controller/group/music functions have no traced serializer and stay unimplemented.; Preserve identity/revision gates; any remaining APK device functions require exact caller evidence, not family-name inheritance; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: appliance_features / controllable_modes / appliance_protocol | govee-ble-local 1.10.0 generated rows via uncle investigation 2026-12-13: goods 87/137/182/186, pact 1,1, capabilities power only, f_01 light_nonzero (H1168 heartbeat variant, f_07_07 signed form)
 
 ### H1167 — Light Show Box
 
 - APK: 7.6.21:categories.json,sku_ic.json | 7.7.10:categories.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: WIRED_PLUG_OR_APPLIANCE
+- BLE/local code present: primary power
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: family gate: Power only via the shared 33 01 frame; controller/group/music functions have no traced serializer and stay unimplemented.; Preserve identity/revision gates; any remaining APK device functions require exact caller evidence, not family-name inheritance; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: appliance_features / controllable_modes / appliance_protocol | govee-ble-local 1.10.0 generated rows via uncle investigation 2026-12-13: goods 87/137/182/186, pact 1,1, capabilities power only, f_01 light_nonzero (H1168 heartbeat variant, f_07_07 signed form)
 
 ### H1168 — Sync Box
 
 - APK: 7.6.21:categories.json,sku_ic.json | 7.7.10:categories.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: WIRED_PLUG_OR_APPLIANCE
+- BLE/local code present: primary power
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: family gate: Power only via the shared 33 01 frame; controller/group/music functions have no traced serializer and stay unimplemented.; Preserve identity/revision gates; any remaining APK device functions require exact caller evidence, not family-name inheritance; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: appliance_features / controllable_modes / appliance_protocol | govee-ble-local 1.10.0 generated rows via uncle investigation 2026-12-13: goods 87/137/182/186, pact 1,1, capabilities power only, f_01 light_nonzero (H1168 heartbeat variant, f_07_07 signed form)
 
 ### H1232 — Ceiling Light
 
@@ -270,14 +271,14 @@ settings are not excluded merely because the app configures them.
 ### H14B1 — Smart LED Bulb
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods408 bulblightv3, pacts 1,1/1,2); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[H14B1]
 
 ### H14C0 — Govee Edison Bulb
 
@@ -367,7 +368,7 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, diy, power, scene, static; RGB; Kelvin 1000-10000; segment RGB (4); segment brightness; segment Kelvin; scenes (profile qualified); qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; effect/music companion upload transport and music selectors are not wired
+- BLE/local code present: profile-declared light commands: brightness, diy, effect_upload, music, power, scene, static; RGB; Kelvin 1000-10000; segment RGB (4); segment brightness; segment Kelvin; scenes (profile qualified); qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; batch 3 (uncle investigation 2026-12-13) wires the APK-traced A3 effect upload caller per SKU (richer_light_upload_protocol; H1771/H1AB2 command 0x58, H705A Share0x00 command 0x04 with explicit configured-version branch, H607C graffiti command 0x03) and H1771/H1AB2 evidenced music selectors only -- music companion upload, param-scene companion bodies, DreamView and installation writes remain refused, and no route here is hardware-verified
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
@@ -487,7 +488,7 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, diy, power, scene, static; RGB; Kelvin 1000-10000; segment RGB (10); segment brightness; segment Kelvin; scenes (profile qualified); settings: gradual; power-on behavior; qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; effect/music companion upload transport and music selectors are not wired
+- BLE/local code present: profile-declared light commands: brightness, diy, effect_upload, music, power, scene, static; RGB; Kelvin 1000-10000; segment RGB (10); segment brightness; segment Kelvin; scenes (profile qualified); settings: gradual; power-on behavior; qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; batch 3 (uncle investigation 2026-12-13) wires the APK-traced A3 effect upload caller per SKU (richer_light_upload_protocol; H1771/H1AB2 command 0x58, H705A Share0x00 command 0x04 with explicit configured-version branch, H607C graffiti command 0x03) and H1771/H1AB2 evidenced music selectors only -- music companion upload, param-scene companion bodies, DreamView and installation writes remain refused, and no route here is hardware-verified
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
@@ -570,50 +571,50 @@ settings are not excluded merely because the app configures them.
 ### H3010 — LED Bulb String Lights
 
 - APK: 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods411 h7020, pacts 1,1); hardware-unproven; no status/scenes/music claimed; power/brightness only; RGB/CT/segment static form for goods411 not in wire map
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[H3010]
 
 ### H3011 — LED Bulb String Lights
 
 - APK: 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods411 h7020, pacts 1,1); hardware-unproven; no status/scenes/music claimed; power/brightness only; RGB/CT/segment static form for goods411 not in wire map
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[H3011]
 
 ### H3012 — LED Bulb String Lights
 
 - APK: 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods411 h7020, pacts 1,1); hardware-unproven; no status/scenes/music claimed; power/brightness only; RGB/CT/segment static form for goods411 not in wire map
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[H3012]
 
 ### H3013 — LED Bulb String Lights
 
 - APK: 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods411 h7020, pacts 1,1); hardware-unproven; no status/scenes/music claimed; power/brightness only; RGB/CT/segment static form for goods411 not in wire map
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[H3013]
 
 ### H30D0 — Bulb String Lights
 
@@ -738,14 +739,14 @@ settings are not excluded merely because the app configures them.
 ### H3700 — Classic Wall Light
 
 - APK: 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 1000-10000; segment RGB (4); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods383 h3700, pacts 1,1); hardware-unproven; no status/scenes/music claimed
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[H3700]
 
 ### H3751 — Wall Light Pro
 
@@ -1159,11 +1160,11 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,sku_ic.json | 7.7.10:categories.json,sku_ic.json
 - Implementation bucket: WIRED_PLUG_OR_APPLIANCE
-- BLE/local code present: authenticated outlet switching: 2 outlet(s); extras=outlet_0, outlet_1, total, night_light, child_lock; two outlets, total switch, night-light on/value (number entity wired), child lock; pure wake/sleep helpers
+- BLE/local code present: authenticated outlet switching: 2 outlet(s); extras=outlet_0, outlet_1, total, night_light, night_light_colour, child_lock; two outlets, total switch, night-light on/value (number entity wired), child lock; pure wake/sleep helpers
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: RGB and wake/sleep live entity wiring incomplete; verify ack/readback/rejections; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies; Acquisition boundary keys still registered: night_light_colour
+- Still to finish/establish: Steady RGB + wake/sleep wired experimental; Kelvin range/scene payloads unresolved; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: plug_protocol.capability_for / plug_entity_keys
 
@@ -1446,14 +1447,14 @@ settings are not excluded merely because the app configures them.
 ### H5151 — Bluetooth WiFi Gateway
 
 - APK: 7.6.21:categories.json,sku_ic.json | 7.7.10:categories.json,sku_ic.json
-- Implementation bucket: PURE_GRAMMAR_ONLY
-- BLE/local code present: some pure gateway enumeration/read/parse helpers; not a live gateway entry
+- Implementation bucket: GATEWAY_IMPLEMENTED_REVIEW_BLOCKED
+- BLE/local code present: gateway coordinator/entity path present (framing assembler, stale-state invalidation, type-12 unknown fixed 2026-12-13)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Gateway discovery/identity, session/auth, reassembly, sub-device acquisition and safe steady-state behavior missing; Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies; Acquisition boundary keys still registered: gateway
+- Still to finish/establish: Hardware acquisition unproven; byte-3/single-packet framing form untraced and refused; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies; Acquisition boundary keys still registered: gateway
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: gateway_protocol.GATEWAY_MODELS / gateway_coordinator
 
 ### H5160 — Smart Outdoor Plug
 
@@ -1638,12 +1639,12 @@ settings are not excluded merely because the app configures them.
 ### H5196 — Wi-Fi Meat Thermometer
 
 - APK: 7.6.21:categories.json,sku_ic.json | 7.7.10:categories.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: WIRED_MEAT_BLE
+- BLE/local code present: local BLE meat-probe stack wired experimental (register map, ack+readback)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: No proven live local meat-probe parser/acquisition; register map missing; Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies; Acquisition boundary keys still registered: meat_probe
+- Still to finish/establish: Hardware acceptance unproven; advertised identity/session on real firmware; Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies; Acquisition boundary keys still registered: meat_probe
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: No matching dedicated registry; see source-only boundary/APK assets
 
@@ -1662,12 +1663,12 @@ settings are not excluded merely because the app configures them.
 ### H5199 — Wi-FiMeat Thermometer
 
 - APK: 7.6.21:categories.json,sku_ic.json | 7.7.10:categories.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: WIRED_MEAT_BLE
+- BLE/local code present: local BLE meat-probe stack wired experimental (register map, ack+readback)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: No proven live local meat-probe parser/acquisition; register map missing; Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies; Acquisition boundary keys still registered: meat_probe
+- Still to finish/establish: Hardware acceptance unproven; advertised identity/session on real firmware; Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies; Acquisition boundary keys still registered: meat_probe
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: No matching dedicated registry; see source-only boundary/APK assets
 
@@ -1710,14 +1711,14 @@ settings are not excluded merely because the app configures them.
 ### H5610 — Wi-Fi Meat Thermometer
 
 - APK: 7.6.21:categories.json,sku_ic.json | 7.7.10:categories.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: WIRED_PASSIVE_SENSOR
+- BLE/local code present: advertisement parser wired experimental (beta.17 + APK, six probes)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: BLE advertisement route pinned (homebridge-govee #1425) but byte layout missing; no parser invented; Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies; Acquisition boundary keys still registered: meat_probe
+- Still to finish/establish: Read-only sensor path; no claim of device settings absent explicit settings wiring; Hardware acceptance unproven; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: sensor_protocol registries; sensor.py/binary_sensor.py/event.py
 
 ### H5830 — Water Leak Detector 1s
 
@@ -1735,11 +1736,11 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,sku_ic.json | 7.7.10:categories.json,sku_ic.json
 - Implementation bucket: PURE_GRAMMAR_ONLY
-- BLE/local code present: pure valve/read/gateway-status/IoT grammar, NOT live control
+- BLE/local code present: SNO gateway status parser wired via H5044; guarded opt-in valve path default-refuse
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Live local session/entities absent; prove close/duration/failure safety before wiring valve writes; never operated; Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies; Acquisition boundary keys still registered: water_timer
+- Still to finish/establish: Physical fail-safe/direct-BLE session unproven; never operated in tests; Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies; Acquisition boundary keys still registered: water_timer
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: No matching dedicated registry; see source-only boundary/APK assets
 
@@ -2515,7 +2516,7 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, diy, power, scene, static; RGB; Kelvin 2200-6500; segment RGB (13); segment brightness; scenes (profile qualified); settings: gradual; power-on behavior; qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; effect/music companion upload transport and music selectors are not wired
+- BLE/local code present: profile-declared light commands: brightness, diy, effect_upload, power, scene, static; RGB; Kelvin 2200-6500; segment RGB (13); segment brightness; scenes (profile qualified); settings: gradual; power-on behavior; qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; batch 3 (uncle investigation 2026-12-13) wires the APK-traced A3 effect upload caller per SKU (richer_light_upload_protocol; H1771/H1AB2 command 0x58, H705A Share0x00 command 0x04 with explicit configured-version branch, H607C graffiti command 0x03) and H1771/H1AB2 evidenced music selectors only -- music companion upload, param-scene companion bodies, DreamView and installation writes remain refused, and no route here is hardware-verified
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: Declared by dependency (carried-forward bits/segment count): power/status (controller), RGB, Kelvin, brightness, segments, scenes; segment count=13; CONDITIONAL on firmware LAN API
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
@@ -3894,14 +3895,14 @@ settings are not excluded merely because the app configures them.
 ### H617G — RGBIC LED Strip Light
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (15); segment brightness; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods351 rgbiclight, pacts 1,1/1,2); hardware-unproven; no status/scenes/music claimed
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[H617G]
 
 ### H6181 — TV Backlight
 
@@ -5599,7 +5600,7 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, diy, power, scene, static; RGB; Kelvin 2000-9000; segment RGB (9); segment brightness; segment Kelvin; scenes (profile qualified); settings: gradual; qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; effect/music companion upload transport and music selectors are not wired
+- BLE/local code present: profile-declared light commands: brightness, diy, effect_upload, power, scene, static; RGB; Kelvin 2000-9000; segment RGB (9); segment brightness; segment Kelvin; scenes (profile qualified); settings: gradual; qualification: experimental: speculative teh-hippo .ksy grammar port (not exact-SKU APK proof, not hardware-verified); ordinary power/brightness/static/scene-selector/DIY-selector/status, plus gradual/power-on verified settings only where the SKU grammar names an AA readback domain (gradual H1AB2/H705A/H607C, power-on H1AB2/H607C); zone/configured/refresh are pure gate-admitted writes with no readback claim; batch 3 (uncle investigation 2026-12-13) wires the APK-traced A3 effect upload caller per SKU (richer_light_upload_protocol; H1771/H1AB2 command 0x58, H705A Share0x00 command 0x04 with explicit configured-version branch, H607C graffiti command 0x03) and H1771/H1AB2 evidenced music selectors only -- music companion upload, param-scene companion bodies, DreamView and installation writes remain refused, and no route here is hardware-verified
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: Declared by dependency (carried-forward bits/segment count): power/status (controller), RGB, Kelvin, brightness, scenes; segment count=0; CONDITIONAL on firmware LAN API
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
@@ -7722,86 +7723,86 @@ settings are not excluded merely because the app configures them.
 ### R1401 — Smart LED Bulb
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods348 bulblightv3, pacts 1,1/3,1/3,2); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R1401]
 
 ### R14A1 — Smart LED Bulb
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 1000-10000; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods342 bulblightv3, pacts 1,1/3,1); hardware-unproven; no status/scenes/music claimed
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R14A1]
 
 ### R14B1 — Smart LED Bulb
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods408 bulblightv3, pacts 1,1/1,2); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue); row model H14B1
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R14B1]
 
 ### R14C0 — Smart LED Bulb
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods342 bulblightv3, pacts 1,1/3,1); hardware-unproven; no status/scenes/music claimed
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R14C0]
 
 ### R14C1 — Smart LED Bulb
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods342 bulblightv3, pacts 1,1/3,1); hardware-unproven; no status/scenes/music claimed
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R14C1]
 
 ### R14C2 — Edison Bulb
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2000-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods342 bulblightv3, pacts 1,1/3,1); hardware-unproven; no status/scenes/music claimed
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R14C2]
 
 ### R1501 — Downlight
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods111 bulblightv3, pacts 1,1/2,1); hardware-unproven; no status/scenes/music claimed; scenes not wired (no per-SKU catalogue)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R1501]
 
 ### R1630 — Lantern Floor Lamp S
 
@@ -7818,26 +7819,26 @@ settings are not excluded merely because the app configures them.
 ### R16D0 — Floor Lamp Original
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
-- Revision gate: No additional revision gate identified in profile metadata
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: grammar-default operations (see exact profile flags); qualification: restricted: the exact R16D0 row serves positively advertised pact (2,1) only; unknown or (1,1) pact is not served by this row (app_traced, not hardware-verified); exact pact-(2,1) profile wired experimental (Brady-Woods 1.8.0 row)
+- Revision gate: Identity unknown: conservative device_profile used; revision-dependent fields=command_operations, bulk_status_grammar, read_domains, setup_required_read_domains, supports_rgb, supports_color_temperature, supports_segment_writes, supports_segment_brightness, boolean_controls, support_qualification; eligible variants require actual firmware/hardware/Pact/string identity
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Brady-Woods pact (2,1) BK row lead only; spec/devices.yaml grammar row unread; no alias registered; Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; Scenes gated off (no exact catalogue); hardware unproven; not H6076 alias; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R16D0]
 
 ### R1741 — Table Lamp
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (8); segment brightness; qualification: experimental: govee-ble-local 1.10.0 generated route (modelled, not app-traced, goods365 h1741, pacts 1,1/1,2); hardware-unproven; no status/scenes/music claimed; modelled, not app-traced
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R1741]
 
 ### R1810 — Star Light Projector
 
@@ -7854,26 +7855,26 @@ settings are not excluded merely because the app configures them.
 ### R2A80 — TV Backlight 3 Pro
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (14); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods327 pact_h6099, pacts 1,1/2,1); hardware-unproven; no status/scenes/music claimed; gradual not wired; segment brightness groups [[0,1,2],[3,4,5,6],[7,8,9],[10,11,12,13]] preserved here, group size 4 is read-grouping approximation only; row model H66A0
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R2A80]
 
 ### R2A81 — TV Backlight 3 Pro
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (14); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods327 pact_h6099, pacts 1,1/2,1); hardware-unproven; no status/scenes/music claimed; gradual not wired; uneven segment brightness groups as R2A80; row model H66A0
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R2A81]
 
 ### R3A51 — Permanent Lights
 
@@ -7926,50 +7927,50 @@ settings are not excluded merely because the app configures them.
 ### R617G — RGBIC LED Strip Light
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (15); segment brightness; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods351 rgbiclight, pacts 1,1/1,2); hardware-unproven; no status/scenes/music claimed
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R617G]
 
 ### R618D — RGBIC LED Strip Light
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (15); segment brightness; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods352 rgbiclight, pacts 1,1/1,2); hardware-unproven; no status/scenes/music claimed; row model H618G
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R618D]
 
 ### R6842 — Cone Tree Lights
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods381 h6840, pacts 1,1); hardware-unproven; no status/scenes/music claimed; RGB/power/brightness wired; colour temperature not enabled (0d_nocct parse, no CT serializer)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R6842]
 
 ### R6861 — C9 String Lights
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-9000; segment RGB (10); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods362 h6609, pacts 1,1); hardware-unproven; no status/scenes/music claimed
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R6861]
 
 ### R6871 — RGBWIC String Lights
 
@@ -7998,24 +7999,24 @@ settings are not excluded merely because the app configures them.
 ### R707B — Permanent Lights Prism
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (9); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods326 h707a, pacts 1,1/2,1/3,1); hardware-unproven; no status/scenes/music claimed
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R707B]
 
 ### R707C — Permanent Lights Prism
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
-- Implementation bucket: NO_DEDICATED_LOCAL_REGISTRY
-- BLE/local code present: No dedicated BLE light/appliance/passive-sensor path found in runtime registries
+- Implementation bucket: EXPLICIT_BLE_LIGHT
+- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2700-6500; segment RGB (12); segment brightness; segment Kelvin; qualification: experimental: govee-ble-local 1.10.0 generated route (app-traced, goods326 h707a, pacts 1,1/2,1/3,1); hardware-unproven; no status/scenes/music claimed
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: Establish applicable APK transport/caller and implement discovery/auth/acquisition/entities, or document evidenced route limitation; asset listing alone is not protocol proof; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
-- Code references: No matching dedicated registry; see source-only boundary/APK assets
+- Code references: const.MODEL_PROFILES[R707C]
 

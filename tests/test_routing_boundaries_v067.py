@@ -288,7 +288,8 @@ class GatewayGrammarSeparationTests(unittest.TestCase):
         self.assertEqual(
             importers, {"gateway_protocol.py", "gateway_coordinator.py",
                         "passive_sensor_coordinator.py",
-                        "appliance_coordinator.py", "h5901_valve.py"})
+                        "appliance_coordinator.py", "h5901_valve.py",
+                        "h5151_protocol.py"})
         # The write builders are never imported by any production
         # module: no factory reset, volume, close-warn or valve write
         # can reach a device through this code.  (apk_trace_protocol.py
@@ -303,7 +304,9 @@ class GatewayGrammarSeparationTests(unittest.TestCase):
                 "build_h5310_close_warn_frame",
             ):
                 self.assertNotIn(builder, text, path.name)
-            if path.name != "h5901_valve.py":
+            if path.name not in ("h5901_valve.py", "gateway_protocol.py"):
+                # gateway_protocol builds the traced SNO wrapper
+                # (pure); sending is guarded/opt-in only.
                 self.assertNotIn("build_h5901_valve_frame", text, path.name)
 
     def test_gateway_items_have_registered_live_blockers(self):
@@ -315,7 +318,10 @@ class GatewayGrammarSeparationTests(unittest.TestCase):
         # not blocked items: they have no ("model", "gateway")
         # boundary any more, and their remaining gaps live in
         # gateway_protocol.GATEWAY_REMAINING_GAPS.
-        self.assertEqual(gateway.GATEWAY_MODELS, {"H5042", "H5043", "H5044"})
+        self.assertEqual(
+            gateway.GATEWAY_MODELS,
+            {"H5042", "H5043", "H5044", "H5151"},
+        )
         for model in ("H5042", "H5043", "H5044"):
             self.assertIsNone(family.source_only_boundary(model, "gateway"))
             self.assertIn(model, gateway.GATEWAY_REMAINING_GAPS)

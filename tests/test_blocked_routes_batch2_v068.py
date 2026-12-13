@@ -67,7 +67,12 @@ class BlockedRouteRegistryTests(unittest.TestCase):
     def test_blocked_is_not_completed_and_fields_are_exact(self):
         for model, record in routes.BLOCKED_ROUTE_RECORDS.items():
             with self.subTest(model=model):
-                self.assertFalse(record.completed)
+                # Investigation batch 1 wired R16D0/H5610 and
+                # batch 2 wired H5196/H5199 local BLE, all from
+                # exact evidence; every other record stays incomplete.
+                self.assertEqual(
+                    record.completed,
+                    model in {"R16D0", "H5610", "H5196", "H5199"}, model)
                 self.assertEqual(record.model, model)
                 for field in (
                     record.evidenced, record.missing_caller,
@@ -82,7 +87,9 @@ class BlockedRouteRegistryTests(unittest.TestCase):
                      routes.SOURCES_CHECKED_BATCHA,
                      routes.SOURCES_CHECKED_BATCHA_FINAL,
                      routes.SOURCES_CHECKED_BATCHB_B8061B6,
-                     routes.SOURCES_CHECKED_BATCHC_B8061B6),
+                     routes.SOURCES_CHECKED_BATCHC_B8061B6,
+                     routes.SOURCES_CHECKED_INVESTIGATION_BATCH2,
+                     routes.SOURCES_CHECKED_BATCH5),
                 )
 
     def test_sources_checked_name_the_gaps(self):
@@ -106,9 +113,15 @@ class ConsistencyWithPerAreaRegistriesTests(unittest.TestCase):
         for model in ("H5040", "H5041", "H5151", "R5044"):
             with self.subTest(model=model):
                 self.assertIn(model, gateway_blocked.GATEWAY_BLOCKED_RECORDS)
-                self.assertIsNotNone(
-                    gateway_blocked.gateway_entry_refusal(model)
-                )
+                if model == "H5151":
+                    # Gateway-info entry wired; sub-device record only.
+                    self.assertIsNone(
+                        gateway_blocked.gateway_entry_refusal(model)
+                    )
+                else:
+                    self.assertIsNotNone(
+                        gateway_blocked.gateway_entry_refusal(model)
+                    )
         self.assertIn(
             "NOT protocol evidence",
             routes.BLOCKED_ROUTE_RECORDS["R5044"].evidenced,
@@ -117,8 +130,8 @@ class ConsistencyWithPerAreaRegistriesTests(unittest.TestCase):
     def test_sensor_boundaries_still_refuse(self):
         for model, feature in (
             ("H5192", "meat_probe"), ("H5194", "meat_probe"),
-            ("H5196", "meat_probe"), ("H5199", "meat_probe"),
-            ("H5610", "meat_probe"), ("H5210", "climate"),
+            # H5610 boundary removed batch 1; H5196/H5199 live batch 2.
+            ("H5210", "climate"),
             ("H5129", "motion"), ("H5901", "water_timer"),
         ):
             with self.subTest(model=model):
@@ -132,8 +145,8 @@ class ConsistencyWithPerAreaRegistriesTests(unittest.TestCase):
 
     def test_community_refusals_still_refuse(self):
         for key in (
-            "H5081", "H601F", "H1880", "H5192", "H5194", "H5196",
-            "H5199", "H5610", "H5210", "H1250", "H5901", "H5129_MOTION",
+            "H5081", "H601F", "H1880", "H5192", "H5194",
+            "H5210", "H1250", "H5901", "H5129_MOTION",  # H5610 wired
         ):
             with self.subTest(key=key):
                 with self.assertRaises(community.InsufficientEvidenceError):
@@ -142,24 +155,32 @@ class ConsistencyWithPerAreaRegistriesTests(unittest.TestCase):
 
 class SpecificRouteTests(unittest.TestCase):
     def test_h5610_layout_still_missing_no_parser_claimed(self):
+        # Superseded by investigation batch 1: exact layout wired.
         record = routes.BLOCKED_ROUTE_RECORDS["H5610"]
+        self.assertTrue(record.completed)
         self.assertIn("11.41.1-beta.17", record.evidenced)
-        self.assertIn("company id", record.missing_serializer)
+        self.assertIn("not hardware-verified", record.evidenced)
         self.assertIn("known probe temperatures", record.missing_capture)
 
     def test_r16d0_lead_only_no_alias(self):
+        # Superseded by investigation batch 1: exact row wired as
+        # its own pact-gated profile, still never an H6076 alias.
         record = routes.BLOCKED_ROUTE_RECORDS["R16D0"]
+        self.assertTrue(record.completed)
         self.assertIn("(2,1)", record.evidenced)
-        self.assertIn("devices.yaml", record.missing_caller)
-        self.assertIn("no alias", record.next_unblocker)
+        self.assertIn("scene catalogue", record.missing_caller)
         const_text = (PKG / "const.py").read_text()
-        self.assertIn('"R16D0"', const_text)  # lead/blocked records only
+        self.assertIn('MODEL_PROFILES["R16D0"]', const_text)
         self.assertNotIn('"R16D0": (0x', const_text)  # no LAN row
 
     def test_h5901_fail_safe_checklist_only_never_operated(self):
         self.assertTrue(gateway_blocked.H5901_FAIL_SAFE_PROOF)
         for item in gateway_blocked.H5901_FAIL_SAFE_PROOF:
-            self.assertEqual(item.status, "unproven", item.item)
+            expected = (
+                "traced" if item.item == "gateway-reply-mapping"
+                else "unproven"
+            )
+            self.assertEqual(item.status, expected, item.item)
         with self.assertRaises(gateway_blocked.H5901ValveRefused):
             gateway_blocked.refuse_h5901_valve_write()
         record = routes.BLOCKED_ROUTE_RECORDS["H5901"]

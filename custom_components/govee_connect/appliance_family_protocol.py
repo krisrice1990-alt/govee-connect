@@ -418,6 +418,18 @@ FAMILIES: tuple[ApplianceFamily, ...] = (
         "Power/work-status already in appliance_protocol.py; this adds "
         "ice size, delay start and the cmd 0x1F base switches.",
     ),
+    ApplianceFamily(
+        "accessory_h1162", ("H1162", "H1163", "H1167", "H1168"),
+        "com.govee.h1162 (generated route)",
+        LocalVerdict.INSUFFICIENT, None, {}, (),
+        ("govee-ble-local 1.10.0 generated rows via uncle "
+         "investigation 2026-12-13: goods 87/137/182/186, pact "
+         "1,1, capabilities power only, f_01 light_nonzero "
+         "(H1168 heartbeat variant, f_07_07 signed form)",),
+        "Power only via the shared 33 01 frame; controller/"
+        "group/music functions have no traced serializer and "
+        "stay unimplemented.",
+    ),
 )
 
 _BY_MODEL: dict[str, ApplianceFamily] = {}

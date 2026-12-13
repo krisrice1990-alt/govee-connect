@@ -30,11 +30,14 @@ code was extracted or run):
   lead exists; no alias is registered.
 
 Result: nothing below became implementable from those sources, so
-nothing is wired here.  This module is the single machine-readable
-record naming, per model, the exact missing caller, serializer,
-session/transport and capture, so "blocked" is never silently
-read as "completed" (``completed`` is False for every record and
-is pinned by tests).  It imports nothing from the package, opens
+nothing was wired by that reassessment.  Investigation batch 1
+(2026-12-13) later recovered the exact R16D0 row and H5610
+advertisement layout and wired both; their records below are
+``completed=True`` with the remaining limits named, and every
+other record stays ``completed=False``.  This module is the single
+machine-readable record naming, per model, the exact missing
+caller, serializer, session/transport and capture, so "blocked"
+is never silently read as "completed" (pinned by tests).  It imports nothing from the package, opens
 no session, builds no frame and operates no valve; the detailed
 per-area records remain in ``gateway_blocked.py`` (gateway four +
 H5901 fail-safe checklist), ``sensor_family_protocol.py``
@@ -56,6 +59,7 @@ __all__ = [
     "SOURCES_CHECKED_BATCHA_FINAL",
     "SOURCES_CHECKED_BATCHB_B8061B6",
     "SOURCES_CHECKED_BATCHC_B8061B6",
+    "SOURCES_CHECKED_INVESTIGATION_BATCH2",
 ]
 
 SOURCES_CHECKED_BATCH2: tuple[str, ...] = (
@@ -155,6 +159,25 @@ SOURCES_CHECKED_BATCHC_B8061B6: tuple[str, ...] = SOURCES_CHECKED_BATCHA_FINAL +
     "H5089 steady RGB, H1250/H1880 zones or R16D0 grammar",
 )
 
+SOURCES_CHECKED_INVESTIGATION_BATCH2: tuple[str, ...] = (
+    "investigation batch 2 2026-12-13: uncle APK investigation "
+    "READ-FIRST + Results (H5196/H5199 local BLE map, account "
+    "MQTT bootstrap/session) and extracted evidence packet "
+    "(H5196-H5199-controller-map.csv, recovered-7.5.30/h5199, "
+    "classes3 com.govee.iot, classes9 base2home.iot/account); "
+    "SHA256SUMS.json verified for all 2937 packet files; 23 "
+    "offline reference tests re-run green",
+)
+
+SOURCES_CHECKED_BATCH5: tuple[str, ...] = SOURCES_CHECKED_BATCHC_B8061B6 + (
+    "batch 5 investigation 2026-12-13: uncle Results MD + "
+    "LightRgbController/LightModeInfo/ModeColor decompile "
+    "(H5089 command 0x1B, selector 5, COLOR submode 13); "
+    "H5127ParseUtils/Controller4TeRange; gateway push "
+    "Type/Msg/H5054Msg; govee-ble-local 1.10.0 generated "
+    "routes for the omitted set (MIT)",
+)
+
 PURE_GRAMMAR_SIX: tuple[str, ...] = (
     "H5040", "H5041", "H5151", "R5044", "H5901", "H601F",
 )
@@ -221,13 +244,41 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         "no traced sub-device info-read controller for H5041, and "
         "which sub-device families it serves is unknown",
     ),
-    "H5151": _gateway(
-        "H5151",
-        "Bluetooth Wi-Fi gateway (APK h5151 BleConstants command "
-        "bytes exist but their values are not recorded in supplied "
-        "evidence, so no frame is built; leak/thermo sub-device UI)",
-        "no traced leak/thermo sub-device info-read controller "
-        "for H5151",
+    "H5151": BlockedRouteRecord(
+        model="H5151",
+        bucket="PURE_GRAMMAR_ONLY",
+        evidenced=(
+            "investigation batch 4: legacy GATT session traced "
+            "(494e5445-...-4857/2011/2012, goods 65 pact (1,1)) "
+            "and gateway-info acquisition wired read-only "
+            "(indicator/versions/Wi-Fi MAC compose minus its "
+            "sync-time WRITE, EE 17 Wi-Fi notify, diagnostic "
+            "entities, manual entry).  This record now covers "
+            "only the remaining sub-device route"
+        ),
+        missing_caller=(
+            "a traced leak/thermo sub-device info-read caller "
+            "for H5151 (Controller4SubDeviceUuids writes a "
+            "supplied list; it does not enumerate children)"
+        ),
+        missing_serializer=(
+            "sub-device enumeration/info-read reply layout; "
+            "BleProtocolUtils.parseVersion/parseWifiMac "
+            "formatting (raw hex published instead)"
+        ),
+        missing_session=(
+            "advertised BLE name/identity (manual entry only) "
+            "and steady-state poll safety proof"
+        ),
+        missing_capture=(
+            "H5151 BLE capture outside binding with bound "
+            "leak/thermo sub-devices: advertisement, GATT "
+            "UUIDs, frames, firmware"
+        ),
+        next_unblocker=(
+            "that capture, tracing an H5151 sub-device "
+            "info-read controller and reply layout in the APK"
+        ),
     ),
     "R5044": _gateway(
         "R5044",
@@ -242,50 +293,52 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         model="H5901",
         bucket="PURE_GRAMMAR_ONLY",
         evidenced=(
-            "pure APK grammar traced (IoT status parser, direct-BLE "
-            "read builders, gateway AA 04 [sno] status read, "
-            "direct-BLE valve frame); batch C: the gateway "
-            "coordinator publishes a diagnostic uninterpreted-"
-            "status entity (sno/type echo + raw hex, valve state "
-            "unknown) and h5901_valve.GuardedH5901Valve codes the "
-            "defensive experimental direct-BLE valve path "
-            "(explicit opt-in, unknown-state refusals, duration "
-            "bound, readback timeout with fail-safe close, never "
-            "default-on) -- but no live direct session supplies "
-            "it, and valve writes through a gateway stay refused "
-            "(no sno-addressed gateway valve-write frame traced)"
+            "investigation batch 4: real SNO gateway caller "
+            "traced and wired -- H5901GWBleManager over the "
+            "H5044 session, Convert2GWController wrapper "
+            "(33 70 [sno] + origin bytes 1..16) wrapping "
+            "Controller4ToggleValve, GwReadStatusController "
+            "AA 04 [sno], H5901Utils.D status parser (offline "
+            "is unknown, never closed; valve bit valid[15] "
+            "bit0) for AA 04 + EE 32/EE 34, EE 71 ack shape "
+            "(identity only, never state proof).  Status "
+            "entities publish from fresh replies; the valve "
+            "write is sent only through the guarded opt-in "
+            "default-refuse path (fresh online status, "
+            "duration bound, reported-bit readback, fail-safe "
+            "close on exception/cancellation/uncertain send); "
+            "no entity/service exposes it and no poll writes"
         ),
         missing_caller=(
-            "a live local caller for valve/status control (gateway "
-            "reply mapping onto H5901IotStatus is unproven -- the "
-            "traced layout misreads gateway valid bytes)"
+            "a direct-BLE caller/session for H5901 (advertised "
+            "identity, direct GATT proof, direct-read reply "
+            "layouts) and any HA entity/service opt-in surface "
+            "(deliberately absent)"
         ),
         missing_serializer=(
-            "close-command acknowledgement reply layout and "
-            "failure-reporting fields (stuck valve/no-water/low "
-            "battery)"
+            "physical close-execution proof (EE 71 ack "
+            "callback synthesises a zero reply) and "
+            "failure-reporting semantics beyond the raw "
+            "error byte"
         ),
         missing_session=(
             "direct-BLE session proof and a Developer-API "
-            "capability dump; fail-safe proof is the gate, not "
-            "session plumbing"
+            "capability dump"
         ),
         missing_capture=(
-            "gateway/direct-BLE capture of the app reading/closing "
-            "H5901 outside binding, plus hardware fail-safe "
-            "observations (power-loss and disconnect valve state, "
-            "duration bound enforcement)"
+            "hardware fail-safe observations (power-loss and "
+            "disconnect valve state, duration-bound "
+            "enforcement) and a gateway capture confirming "
+            "the traced frames on real firmware"
         ),
         next_unblocker=(
-            "a traced direct-BLE session for H5901 (advertised "
-            "identity, GATT UUIDs, read-reply layouts) to supply "
-            "the guarded controller, or a traced sno-addressed "
-            "gateway valve-write frame; the six fail-safe items "
-            "in gateway_blocked.H5901_FAIL_SAFE_PROOF remain "
-            "unproven and are labelled as such (proof is not "
-            "the gate per user direction, but untraced routing/"
-            "session is); until then the gateway route refuses "
-            "and the valve is never operated"
+            "those hardware observations; the remaining "
+            "unproven items in "
+            "gateway_blocked.H5901_FAIL_SAFE_PROOF stay "
+            "labelled unproven (gateway-reply-mapping is now "
+            "traced).  Until then the valve path stays "
+            "opt-in/default-refuse and is never operated by "
+            "a poll or entity"
         ),
     ),
     "H601F": BlockedRouteRecord(
@@ -354,31 +407,29 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "status/probe/limits parsers implemented"
         ),
         missing_session=(
-            "an AWS IoT account transport in this tree (ptReal "
-            "here is LAN-only): endpoint, publish/subscribe "
-            "topics, login/token flow, payload addressing beyond "
-            "op.command, and session parameters are evidenced "
-            "nowhere checked -- see meat_probe_transport."
-            "MISSING_AWS_IOT_ARTIFACTS; none is invented"
+            "production caller only: account_mqtt.py implements "
+            "the traced bootstrap/session/envelope opt-in/"
+            "default-off (dynamic endpoint, account-topic "
+            "subscribe, TLS 8883, QoS 0, keepalive 300, client "
+            "AP/{accountId}/a_{uuid}); remaining are the "
+            "credential scope/config-flow decision, a real "
+            "mutual-TLS transport + authenticated HTTP caller, "
+            "per-device topic lookup, and ptReal cmdVersion -- "
+            "see meat_probe_transport.MISSING_AWS_IOT_ARTIFACTS"
         ),
         missing_capture=(
             "already captured upstream (lasswellt #174 fixtures); "
             "no new capture unblocks the in-tree gap"
         ),
         next_unblocker=(
-            "an AWS IoT account transport (account login + MQTT "
-            "ptReal publish/subscribe) -- a scope/design decision, "
-            "since this tree's cloud lane is Developer-API-key only "
-            "with no account password by design; the protocol, "
-            "pull planner and state tracker are implemented and "
-            "exact-frame tested in meat_probe_protocol.py (batch A) "
-            "and the guarded injected-transport route in "
-            "meat_probe_transport.py (final batch B) -- what "
-            "remains is exactly the traced endpoint/topic/login/"
-            "addressing artifacts plus the credential scope "
-            "decision, not more protocol code"
+            "credential scope/config-flow decision + real "
+            "transport/topic-lookup/cmdVersion caller for the "
+            "implemented account_mqtt session (investigation "
+            "batch 2); protocol, pull planner, guarded route and "
+            "MQTT bootstrap/session/envelope are implemented and "
+            "fake-transport tested, opt-in/default-off"
         ),
-        sources_checked=SOURCES_CHECKED_BATCHA,
+        sources_checked=SOURCES_CHECKED_INVESTIGATION_BATCH2,
     ),
     "H5194": BlockedRouteRecord(
         model="H5194",
@@ -392,7 +443,7 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         ),
         missing_caller="as H5192 (live AWS IoT caller only; builders implemented)",
         missing_serializer="none for the grammar (big-endian retrieved batch A)",
-        missing_session="as H5192 (no AWS IoT account transport)",
+        missing_session="as H5192 (production caller only)",
         missing_capture="already captured upstream (issue #197)",
         next_unblocker="as H5192 (AWS IoT account transport), on an H5194",
         sources_checked=SOURCES_CHECKED_BATCHA,
@@ -401,112 +452,108 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         model="H5196",
         bucket="NO_DEDICATED_LOCAL_REGISTRY",
         evidenced=(
-            "Wi-Fi meat thermometer, catalogue only; no broadcast "
-            "parser, no cloud dump, no register map; govee-ble has "
-            "no H5196; family resemblance to H5192/H5194 is not "
-            "per-SKU transport proof"
+            "local BLE meat thermometer (1 probe, goods 169): "
+            "dedicated pact_h5199 stack recovered (21-controller "
+            "map + preset 0x12, GATT 1910/2b11/2b10/2b12, AA03 "
+            "heartbeat parser); wired experimental in "
+            "h5199_ble_protocol/h5199_coordinator/h5199_entities "
+            "with discovery + manual entry, hardware-unverified"
         ),
-        missing_caller="any exact APK/community caller for H5196",
-        missing_serializer="per-SKU register/advertisement layout",
-        missing_session=(
-            "which transport answers for H5196 (AWS IoT pull, BLE "
-            "advertisement or other) is unproven"
+        missing_caller="none for local BLE (coordinator wired)",
+        missing_serializer=(
+            "none for polled reads/writes; auto-reduce write "
+            "proType unpinned and refused, volume/auto-reduce "
+            "firmware gates do not pass for this SKU"
         ),
+        missing_session="hardware acceptance on real firmware",
         missing_capture=(
-            "AWS IoT capture with known probe temperatures (as "
-            "lasswellt #174 did for H5192) or raw advertisement "
-            "capture"
+            "real-device session confirming advertised identity, "
+            "heartbeat/settings reads, write ack/readback"
         ),
-        next_unblocker=(
-            "per-SKU register map or a Developer-API "
-            "capability/state dump"
-        ),
-        sources_checked=SOURCES_CHECKED_BATCHA_FINAL,
+        next_unblocker="hardware acceptance; no source request remains",
+        sources_checked=SOURCES_CHECKED_INVESTIGATION_BATCH2,
+        completed=True,
     ),
     "H5199": BlockedRouteRecord(
         model="H5199",
         bucket="NO_DEDICATED_LOCAL_REGISTRY",
         evidenced=(
-            "Wi-Fi meat thermometer (2 probes, Wi-Fi + Bluetooth "
-            "base per manual); APK UI resources only, no broadcast "
-            "parser, no register map; govee-ble has no H5199"
+            "local BLE meat thermometer (2 probes, goods 155): "
+            "same recovered pact_h5199 stack, preset probes 1+2; "
+            "wired experimental, hardware-unverified"
         ),
-        missing_caller="any exact APK/community caller for H5199",
-        missing_serializer="per-SKU register/advertisement layout",
-        missing_session="as H5196 (transport unproven per SKU)",
+        missing_caller="as H5196",
+        missing_serializer="as H5196",
+        missing_session="as H5196",
         missing_capture="as H5196, on an H5199",
         next_unblocker="as H5196, on an H5199",
-        sources_checked=SOURCES_CHECKED_BATCHA_FINAL,
+        sources_checked=SOURCES_CHECKED_INVESTIGATION_BATCH2,
+        completed=True,
     ),
     "H5610": BlockedRouteRecord(
         model="H5610",
-        bucket="NO_DEDICATED_LOCAL_REGISTRY",
+        bucket="WIRED_INVESTIGATION_BATCH1",
         evidenced=(
-            "BLE advertisement route identified: homebridge-govee "
-            "issue #1425, beta 11.41.1-beta.17 decodes per-probe "
-            "temperature + base battery from the Bluetooth signal; "
-            "route classification is not a parser"
+            "exact advertisement layout recovered 2026-12-13: "
+            "homebridge-govee 11.41.1-beta.17 decode/validation/ble "
+            "(MIT) + APK BcDeviceInfoParseUtil H5610 parser and "
+            "BbqConstant.j0 scan prefix (service UUID 0x1056); "
+            "22-byte manufacturer record, rotating probe pairs "
+            "1-2/3-4/5-6, connected/alarm flags, current/high/low "
+            "signed BE16/100 C, FFFF unavailable, base battery + "
+            "display-unit flag; wired advertisement-only in "
+            "h5610_protocol.py with probe/high/low/battery sensors "
+            "and connected/alarm binary sensors; not "
+            "hardware-verified, no GATT/cloud/control claim"
         ),
-        missing_caller=(
-            "the homebridge-govee H5610 commit (11.41.1-beta.17) "
-            "diff -- not in uncle files, local inputs, this tree, "
-            "or homebridge main ad78e97 (batch A text read: "
-            "sensor-probe.js there offers no readings at all)"
-        ),
-        missing_serializer=(
-            "advertisement byte layout: company id, per-probe "
-            "offsets/scale/sentinel, base-battery byte"
-        ),
-        missing_session=(
-            "none beyond passive advertisement scanning, once the "
-            "layout exists"
-        ),
+        missing_caller="none for the advertisement route",
+        missing_serializer="none for the advertisement route",
+        missing_session="none beyond passive advertisement scanning",
         missing_capture=(
-            "raw advertisement + scan-response capture with known "
-            "probe temperatures and base battery state"
+            "hardware acceptance capture (known probe temperatures "
+            "+ base battery) -- proof does not gate the wiring, "
+            "users report back"
         ),
-        next_unblocker=(
-            "that commit diff or that capture; no parser is "
-            "invented from sibling meat-probe layouts"
-        ),
+        next_unblocker="hardware acceptance report",
         sources_checked=SOURCES_CHECKED_BATCHA_FINAL,
+        completed=True,
     ),
     # --- routes ---------------------------------------------------------
     "R16D0": BlockedRouteRecord(
         model="R16D0",
-        bucket="NO_DEDICATED_LOCAL_REGISTRY",
+        bucket="WIRED_INVESTIGATION_BATCH1",
         evidenced=(
-            "Brady-Woods govee-ble-local PyPI README lead only "
-            "(1.8.0, re-read latest 1.10.0 final batch A): "
-            "pact-gated BK-firmware row grouped with "
-            "H6076/H8076, admitted by default at pact (2,1), "
-            "segment walk/Kelvin-tint behaviour mentioned for "
-            "the group; APK asset listing in 7.6.21/7.7.10; "
-            "FCC 2A7VD-H6076AB filing lists an R16D0 label "
-            "(Smart Floor Lamp Original Midnight) under the "
-            "H6076AB filing -- identity only; absent from "
-            "Govee's official WLAN guide; row/layout still "
-            "unread (final batch A: GitHub get_file_contents "
-            "spec/devices.yaml 404, code search 0/incomplete)"
+            "exact Brady-Woods govee-ble-local 1.8.0 generated row "
+            "recovered 2026-12-13 (MIT; cross-checked 1.10.0): "
+            "straightfloorlamp, goods 69, app_traced, pact (2,1) "
+            "only with pact_required, no encryption/account lock, "
+            "7 segments mask 7F00, h60a6 kelvin_tint 2700-6500 K, "
+            "brightness 1-100, AC status [color_group, gradual], "
+            "AA01 heartbeat, no connect writes; wired as its own "
+            "pact-gated EXPERIMENTAL profile (r16d0_protocol.py), "
+            "never an H6076 alias; not hardware-verified"
         ),
         missing_caller=(
-            "the spec/devices.yaml row at a pinned commit "
-            "(grammar/support tier/capabilities/segments/"
-            "Kelvin) -- repo not readable from here and "
-            "third-party code was not extracted/run to get it"
+            "exact R16D0 scene catalogue (scenes stay gated off; "
+            "the H6076 catalogue is not borrowed) and 1.10.0-only "
+            "session semantics (sync-time connect read, "
+            "sleep/wake-with-colour, heartbeat re-read, push_20 "
+            "brightness) -- deliberately not mixed into the "
+            "complete 1.8.0 row"
         ),
-        missing_serializer=(
-            "which grammar the row assigns R16D0; grouping with "
-            "H6076 is not proof this tree's H6076 profile "
-            "(scenes/music/effects) applies"
+        missing_serializer="none for the wired 1.8.0 row",
+        missing_session="none for the wired 1.8.0 row (held, plaintext)",
+        missing_capture=(
+            "hardware acceptance capture (advertisement name/pact, "
+            "AC burst, segment walk) -- proof does not gate the "
+            "wiring, users report back"
         ),
-        missing_session="BLE session/identity evidence for R16D0",
-        missing_capture="R16D0 advertisement + BLE session capture",
         next_unblocker=(
-            "pinned-commit text read of the devices.yaml row, or "
-            "that capture; no alias to H6076 is registered"
+            "exact scene catalogue for scenes; hardware acceptance "
+            "report for the wired route"
         ),
         sources_checked=SOURCES_CHECKED_BATCHA_FINAL,
+        completed=True,
     ),
     "H5210": BlockedRouteRecord(
         model="H5210",
@@ -544,14 +591,18 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "whole-light LAN implemented "
             "(lan_capabilities.WHOLE_LIGHT_ONLY_LAN_RECORDS "
             "0x07, no scenes/segments); Matter cert "
-            "CSA263W8MAT54456-24 is a separate route; batch B "
-            "local searches found no BLE/projector serializer"
+            "CSA263W8MAT54456-24 is a separate route; batch 3 "
+            "(uncle investigation 2026-12-13) implemented the APK "
+            "effect codec (goods 402, h1250_h1880_effect_protocol: "
+            "0x50 envelope, layer records, actions 1-4) -- codec "
+            "only, no local transport"
         ),
-        missing_caller="local tri-zone/projector-effect caller",
+        missing_caller="local tri-zone/projector-effect transport caller",
         missing_serializer=(
-            "tri-zone and projector-effect serializer; the "
-            "official LAN guide documents no zone/effect "
-            "commands, so none are invented"
+            "transport wrapper/selector/ACK for the implemented "
+            "0x50 effect payload; the official LAN guide documents "
+            "no zone/effect commands, so none are invented and "
+            "the raw payload is never sent to UDP/BLE"
         ),
         missing_session=(
             "BLE session evidence (LAN whole-light session is "
@@ -563,9 +614,9 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "exercising projector zone/effect controls"
         ),
         next_unblocker=(
-            "whole-light LAN shipped final batch A; zones/"
-            "effects need that capture or an exact APK caller "
-            "trace"
+            "whole-light LAN shipped final batch A and effect "
+            "codec implemented batch 3; zones/effects still need "
+            "that capture or an exact APK transport caller trace"
         ),
         sources_checked=SOURCES_CHECKED_BATCHA_FINAL,
     ),
@@ -623,11 +674,19 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "control stays refused: ignores LAN ptReal, main "
             "panel outside cloud segment range, dead cloud "
             "main/background toggles suppressed "
-            "(homebridge-govee #1333)"
+            "(homebridge-govee #1333); batch 3 (uncle "
+            "investigation 2026-12-13) implemented the APK effect "
+            "codec (goods 370, h1250_h1880_effect_protocol: 0x50 "
+            "envelope, main/sub zone records, graffiti envelope) "
+            "-- codec only, no local transport"
         ),
         missing_caller="local zone caller (account/AWS zone path "
         "is not local)",
-        missing_serializer="local zone serializer layout",
+        missing_serializer=(
+            "transport wrapper/selector/ACK for the implemented "
+            "0x50 effect payload (raw payload never sent to "
+            "UDP/BLE; H1232/H1252 zone frames not inherited)"
+        ),
         missing_session=(
             "a local session that accepts zone frames (LAN ptReal "
             "is ignored in evidence)"
@@ -638,9 +697,10 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         ),
         next_unblocker=(
             "whole-light LAN shipped batch B, conditional on "
-            "firmware LAN API (users report back); zones need "
-            "that capture -- dependency segment rows alone do "
-            "not settle zone acceptance"
+            "firmware LAN API (users report back), and effect "
+            "codec implemented batch 3; zones still need that "
+            "capture -- dependency segment rows alone do not "
+            "settle zone acceptance"
         ),
     ),
     # --- RF leaves / H5026 (batch B b8061b6: were boundary-only) -----
@@ -709,9 +769,11 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         bucket="NO_DEDICATED_LOCAL_REGISTRY",
         evidenced=(
             "433 MHz RF-only leak leaf (rtl_433 protocols 192/231 "
-            "decode it upstream; APK H5054Msg cloud-push shape "
-            "parsed honestly in gateway_blocked.parse_h5054_cloud_"
-            "push with leak state unknown, no push transport here); "
+            "decode it upstream; APK H5054Msg cloud-push alert "
+            "types resolved 2026-12-13 and parsed in h5054_alert "
+            "(Leaked/BatteryLow/MsForceBind by type, never by "
+            "message text; no dry/recovery state, leak state "
+            "unknown, no push transport here); "
             "Developer-API bodyAppearedEvent never delivers leak "
             "state; account/BFF warnMessage polling via H5040 is "
             "the upstream cloud path (out of scope: API-key-only)"
@@ -778,9 +840,11 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
             "power, one button (short press standby/on, 3s long "
             "press power-off, five short presses reset) and app "
             "Bluetooth pairing; Brady-Woods docs mention an H1162 "
-            "family held-link row read on every poll.  No light "
-            "profile/alias is registered; not being a light is not "
-            "completion -- the controller functions are the work"
+            "family held-link row read on every poll.  Batch 5 "
+            "2026-12-13: exact generated row (goods87, pact 1,1, "
+            "power only, f_01 light_nonzero) wired as simple-power "
+            "appliance with H1163/H1167/H1168; no light profile.  "
+            "Controller functions remain the blocked work"
         ),
         missing_caller=(
             "APK caller trace for H1162 controller functions "
@@ -810,29 +874,36 @@ BLOCKED_ROUTE_RECORDS: dict[str, BlockedRouteRecord] = {
         bucket="PARTIAL_APPLIANCE_GRAMMAR",
         evidenced=(
             "outlets/total/night-light on+value/child-lock wired; "
-            "wake/sleep enable plus named fields (wake hour/minute/"
-            "end brightness, sleep start brightness) wired "
+            "steady night-light RGB wired experimental 2026-12-13 "
+            "from the uncle investigation trace "
+            "(NightLightFragment4Color -> changeLightRgb -> "
+            "LightRgbController: 3A 1B 05 0D RR GG BB 0000, read "
+            "AA 1B 05, RGB unswapped/unscaled, Kelvin big-endian); "
+            "wake/sleep enable plus named fields wired "
             "experimental as fresh-read merge-write with readback "
             "verification, preserving extra/repeat/wake_time/"
             "close_time/cur_time/RGB/kelvin exactly"
         ),
-        missing_caller="steady night-light colour caller (local BLE)",
+        missing_caller="wake/sleep unknown-field semantics (local BLE)",
         missing_serializer=(
-            "steady RGB payload layout and channel order/scaling; "
-            "account/AWS RGB evidence is not local BLE; semantics "
-            "of extra/repeat/wake_time/close_time/cur_time untraced"
+            "semantics of extra/repeat/wake_time/close_time/"
+            "cur_time untraced; steady-colour Kelvin range and "
+            "scene/DIY submode payloads not evidenced, so no "
+            "colour-temperature mode is exposed"
         ),
         missing_session="none beyond the authenticated plug session",
         missing_capture=(
-            "BLE capture of the app setting at least two known "
-            "steady colours (write + reply, firmware), plus wake/"
-            "sleep timer setting for the unknown field semantics"
+            "BLE capture of the app setting wake/sleep timers "
+            "and steady colour temperature (write + reply, "
+            "firmware) for the unknown field semantics and "
+            "Kelvin range"
         ),
         next_unblocker=(
-            "that capture; until then steady RGB and the unknown "
-            "schedule fields stay unlabelled and preserved only"
+            "that capture; until then the unknown schedule "
+            "fields stay unlabelled and preserved only, and "
+            "steady colour is RGB-only"
         ),
-        sources_checked=SOURCES_CHECKED_BATCHC_B8061B6,
+        sources_checked=SOURCES_CHECKED_BATCH5,
     ),
     "H60B0": BlockedRouteRecord(
         model="H60B0",

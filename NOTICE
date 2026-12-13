@@ -22,10 +22,27 @@ Copied / derived sources
   foundation rows): MIT, Copyright (c) 2024 teh-hippo.
   See custom_components/govee_connect/LICENSE.teh-hippo-MIT.
 
+- Brady-Woods/govee-ble-local 1.10.0 (generated device routes
+  for the omitted-set rows in omitted_investigation.py, via the
+  2026-12-13 uncle investigation): MIT, Copyright (c) 2026
+  Brady Woods.  See
+  custom_components/govee_connect/LICENSE.govee-ble-local-MIT.
+
 - homebridge-govee (generic legacy catalogue: the 334-model
   Homebridge-default list, default BLE builder and legacy
-  transforms): MIT, Copyright (c) Ben Potter.
-  See LICENSE.homebridge-govee-MIT.
+  transforms; and, investigation batch 1 2026-12-13, the H5610
+  advertisement decoder facts from 11.41.1-beta.17
+  lib/utils/decode.js + validation.js + connection/ble.js,
+  reimplemented in h5610_protocol.py): MIT, Copyright (c) Ben
+  Potter.  See LICENSE.homebridge-govee-MIT.
+
+- Brady-Woods/govee-ble-local (investigation batch 1 2026-12-13:
+  the exact R16D0 generated row and wire facts from 1.8.0 --
+  straightfloorlamp goods-69 pact-(2,1) profile, h60a6
+  kelvin_tint/gradual forms, AC status burst assembly --
+  reimplemented in r16d0_protocol.py and const.py): MIT,
+  Copyright (c) 2026 Brady Woods.
+  See custom_components/govee_connect/LICENSE.brady-woods-MIT.
 
 - virtuald/govee-ble-plugs (H5086 power decoding, H5083
   encrypted plug session, plug advertisement state):

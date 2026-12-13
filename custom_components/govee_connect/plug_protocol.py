@@ -85,6 +85,27 @@ CMD_SWITCH = 0x01
 # * H5086 PowerWarningController: cmd 0x27; d()=[on,BE16]
 #   (0xFFFF when value null), e()=[2,on,BE16]; read empty.
 CMD_NIGHT_LIGHT_H5089 = 0x1B
+# H5089 steady night-light colour (investigation 2026-12-13):
+# NightLightFragment4Color -> H5089OpManager.changeLightRgb ->
+# LightRgbController(LightModeInfo(COLOR, ModeColor(rgb, 0))).
+# LightRgbController.getCommandType() = BleProtocolConstants.b0()
+# = h1 = BleProtocol.L = 27 (0x1B, same command as the switch);
+# getProType() write = v1() = DiyConstant.W = 58 (0x3A sync write),
+# read = O0() = BleThProtocol.a = -86 (0xAA).  LightModeInfo
+# serialises [subcmd, (extra), submode, ModeColor.d()] with
+# subcmd = LightSubCmd.c = BleProtocolConstants.g() = V1 = 5 and
+# COLOR submode = j() = Q1 = 13; ModeColor.d() is RGB (3 bytes,
+# no channel swap/scaling) + Kelvin big-endian (0000 for steady
+# RGB).  The read form p() = [5]; its reply body is
+# [5, submode, RGB, Kelvin BE].  This is a different selector
+# from Controller4NlSwitch ([1, ...]) and from the wake/sleep
+# compound controllers (0x29/0x28, Kelvin little-endian there --
+# do not apply that endian rule here).
+PRO_WRITE_SYNC = 0x3A
+NIGHT_LIGHT_COLOUR_SELECTOR = 5
+NIGHT_LIGHT_SUBMODE_COLOR = 13
+NIGHT_LIGHT_SUBMODE_SCENE = 19
+NIGHT_LIGHT_SUBMODE_DIY = 10
 CMD_TOTAL_SWITCH_H5089 = 0x02
 CMD_DEVICE_BASIC_INFO_H5086 = 0x07
 CMD_INDICATOR_LIGHT = 0x16
@@ -339,6 +360,7 @@ def plug_entity_keys(model: str) -> tuple[str, ...]:
         keys.append("total")
     if cap.night_light_cmd is not None:
         keys.append("night_light")
+        keys.append("night_light_colour")
     if cap.model in CHILD_LOCK_MODELS:
         keys.append("child_lock")
     if cap.model == "H5086":
@@ -378,7 +400,7 @@ MATTER_PREFERRED_PLUG_MODELS = frozenset({"H5083", "H5085", "H5089"})
 #: Working extras (beyond basic on/off) this integration adds per plug.
 PLUG_WORKING_EXTRAS: dict[str, tuple[str, ...]] = {
     "H5086": ("electric_reading", "child_lock"),
-    "H5089": ("night_light", "child_lock"),
+    "H5089": ("night_light", "night_light_colour", "child_lock"),
 }
 
 
@@ -754,6 +776,111 @@ def parse_night_light_frame(
     return NightLightState(on=body[1] == 1, value=value)
 
 
+@dataclass(frozen=True, slots=True)
+class NightLightColourState:
+    """H5089 steady-colour readback (LightModeInfo parse).
+
+    ``rgb``/``kelvin`` are only present for the COLOR submode;
+    scene/DIY submodes carry no steady colour in this layout and
+    are reported by name/raw byte only, never as a colour.
+    """
+
+    submode: int
+    submode_name: str | None
+    rgb: tuple[int, int, int] | None
+    kelvin: int | None
+
+
+def _require_h5089_colour(model: str) -> PlugCapability:
+    cap = _require_implementable(model)
+    if cap.model != "H5089" or cap.night_light_cmd is None:
+        raise ValueError(
+            f"{cap.model} steady night-light colour is not evidenced; "
+            "refusing to borrow the H5089 LightRgbController route")
+    return cap
+
+
+def build_night_light_colour_write_frame(
+    model: str,
+    rgb: tuple[int, int, int],
+    *,
+    kelvin: int = 0,
+    extra: int | None = None,
+) -> bytes:
+    """H5089 steady colour: ``3A 1B 05 [extra] 0D RR GG BB KK KK``.
+
+    Steady RGB uses Kelvin 0000 (ModeColor(rgb, 0)); the app's
+    colour-temperature path reuses the same frame with the
+    existing RGB and a big-endian Kelvin, so ``kelvin`` is
+    accepted here but no Kelvin range is claimed.  ``extra`` is
+    the optional LightModeInfo byte the app inserts between the
+    selector and submode when changeLightRgb is called with one;
+    the palette/my-colour UI path passes none.
+    """
+    cap = _require_h5089_colour(model)
+    if (type(rgb) is not tuple or len(rgb) != 3 or any(
+            type(channel) is not int or not 0 <= channel <= 0xFF
+            for channel in rgb)):
+        raise ValueError("rgb must be a tuple of three ints in 0..255")
+    if type(kelvin) is not int or not 0 <= kelvin <= 0xFFFF:
+        raise ValueError("kelvin must be an int in 0..65535")
+    if extra is not None and (type(extra) is not int
+                              or not 0 <= extra <= 0xFF):
+        raise ValueError("extra must be None or an int in 0..255")
+    payload = bytes([NIGHT_LIGHT_COLOUR_SELECTOR])
+    if extra is not None:
+        payload += bytes([extra])
+    payload += bytes([NIGHT_LIGHT_SUBMODE_COLOR]) + bytes(rgb)
+    payload += kelvin.to_bytes(2, "big")
+    return build_frame(PRO_WRITE_SYNC, cap.night_light_cmd, payload)
+
+
+def build_night_light_colour_read_frame(model: str) -> bytes:
+    """H5089 steady-colour read: ``AA 1B 05`` (LightRgbController p())."""
+    cap = _require_h5089_colour(model)
+    return build_frame(PRO_READ, cap.night_light_cmd,
+                       bytes([NIGHT_LIGHT_COLOUR_SELECTOR]))
+
+
+def parse_night_light_colour_frame(
+    model: str, frame: bytes, *, verify_checksum: bool = True
+) -> NightLightColourState | None:
+    """Parse an ``AA 1B`` colour reply body ``[5, submode, ...]``.
+
+    Also accepts the 0x3A sync-write reply when it carries the
+    full body.  Returns None for the switch body ([1, on, value]),
+    other commands, and truncated COLOR bodies -- a reply that
+    does not match is not a colour readback.
+    """
+    cap = _require_implementable(model)
+    if cap.model != "H5089" or cap.night_light_cmd is None:
+        return None
+    parsed = try_parse_frame(frame, verify_checksum=verify_checksum)
+    if parsed is None or parsed.command_type != cap.night_light_cmd:
+        return None
+    if parsed.pro_type not in (PRO_READ, PRO_WRITE_SYNC):
+        return None
+    body = parsed.payload
+    if len(body) < 2 or body[0] != NIGHT_LIGHT_COLOUR_SELECTOR:
+        return None
+    submode = body[1]
+    names = {
+        NIGHT_LIGHT_SUBMODE_COLOR: "color",
+        NIGHT_LIGHT_SUBMODE_SCENE: "scene",
+        NIGHT_LIGHT_SUBMODE_DIY: "diy",
+    }
+    if submode != NIGHT_LIGHT_SUBMODE_COLOR:
+        return NightLightColourState(submode, names.get(submode), None, None)
+    if len(body) < 7:
+        return None
+    return NightLightColourState(
+        submode=submode,
+        submode_name="color",
+        rgb=(body[2], body[3], body[4]),
+        kelvin=int.from_bytes(body[5:7], "big"),
+    )
+
+
 # --------------------------------------------------------------------------
 # Plug child lock (H5086/H5089) and H5086 indicator not-disturb /
 # power warning.  Layouts traced in the CMD_NIGHT_LIGHT note above.
@@ -1049,6 +1176,7 @@ class PlugEvent:
     kind: str
     switch_states: tuple[bool, ...] | None = None
     night_light: NightLightState | None = None
+    night_light_colour: NightLightColourState | None = None
     child_lock: bool | None = None
     indicator_not_disturb: IndicatorNotDisturb | None = None
     electric: ElectricReading | None = None
@@ -1075,6 +1203,7 @@ class PlugSessionState:
     verify_checksum: bool = True
     switch_states: tuple[bool, ...] | None = None
     night_light: NightLightState | None = None
+    night_light_colour: NightLightColourState | None = None
     child_lock: bool | None = None
     indicator_not_disturb: IndicatorNotDisturb | None = None
     electric: ElectricReading | None = None
@@ -1165,6 +1294,12 @@ class PlugSessionState:
             if parsed.command_type == CMD_ELECTRIC_H5086:
                 self.electric = parse_electric_payload(parsed.payload)
                 return PlugEvent("electric", electric=self.electric)
+            colour = parse_night_light_colour_frame(
+                self.model, frame, verify_checksum=self.verify_checksum)
+            if colour is not None:
+                self.night_light_colour = colour
+                return PlugEvent(
+                    "night_light_colour_state", night_light_colour=colour)
             nl = parse_night_light_frame(
                 self.model, frame, verify_checksum=self.verify_checksum)
             if nl is not None:
@@ -1181,6 +1316,15 @@ class PlugSessionState:
                 self.indicator_not_disturb = ind
                 return PlugEvent("indicator_state")
             return PlugEvent("unknown_read")
+
+        if parsed.pro_type == PRO_WRITE_SYNC:
+            colour = parse_night_light_colour_frame(
+                self.model, frame, verify_checksum=self.verify_checksum)
+            if colour is not None:
+                self.night_light_colour = colour
+                return PlugEvent(
+                    "night_light_colour_state", night_light_colour=colour)
+            return PlugEvent("write_result", write_success=None)
 
         if parsed.pro_type == PRO_WRITE:
             success = parsed.payload[0] == 0

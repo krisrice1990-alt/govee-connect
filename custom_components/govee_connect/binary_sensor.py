@@ -12,9 +12,13 @@ from .appliance_entity import GoveePassiveSensorEntity
 from .gateway_coordinator import GoveeGatewayCoordinator
 from .gateway_protocol import (
     GatewayLeakDescriptor,
+    H5901Descriptor,
     gateway_leak_descriptors,
     gateway_leak_value,
+    h5901_descriptors,
+    h5901_value,
 )
+from .h5151_protocol import H5151Descriptor, h5151_descriptors, h5151_value
 from .passive_sensor_coordinator import GoveePassiveSensorCoordinator
 from .sensor_family_protocol import (
     FAMILY_SENSOR_MODELS,
@@ -23,6 +27,7 @@ from .sensor_family_protocol import (
     family_entity_descriptors,
     family_state_value,
 )
+from .h5610_protocol import H5610Advertisement
 from .sensor_protocol import EncryptedEventAdvertisement, PresenceAdvertisement, pressure_state
 
 
@@ -30,6 +35,11 @@ async def async_setup_entry(
     hass: HomeAssistant, config_entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     """Dispatch LAN connectivity and passive BLE binary sensors."""
+    from .h5199_coordinator import H5199Coordinator
+    if isinstance(config_entry.runtime_data, H5199Coordinator):
+        from .h5199_entities import binary_sensor_entities
+        async_add_entities(binary_sensor_entities(config_entry.runtime_data))
+        return
     if isinstance(config_entry.runtime_data, GoveeGatewayCoordinator):
         coordinator = config_entry.runtime_data
         # Gateway sub-device binary fields (leak, online, warning
@@ -41,7 +51,7 @@ async def async_setup_entry(
             data = coordinator.data
             if data is None:
                 return
-            new: list[GoveeGatewayFamilyBinarySensor | GoveeGatewayLeakBinarySensor] = []
+            new: list = []
             for leaf_model, state in sorted(data.family_states.items()):
                 for descriptor in family_entity_descriptors(state):
                     if descriptor.platform != "binary_sensor":
@@ -67,6 +77,29 @@ async def async_setup_entry(
                     new.append(
                         GoveeGatewayLeakBinarySensor(coordinator, sno, descriptor)
                     )
+            for sno in sorted(data.h5901_statuses):
+                for descriptor in h5901_descriptors(data.h5901_statuses[sno]):
+                    if descriptor.platform != "binary_sensor":
+                        continue
+                    key = f"h5901:{descriptor.unique_suffix}"
+                    if key in added:
+                        continue
+                    added.add(key)
+                    new.append(
+                        GoveeGatewayH5901BinarySensor(
+                            coordinator, sno, descriptor
+                        )
+                    )
+            for descriptor in h5151_descriptors(data.h5151_info):
+                if descriptor.platform != "binary_sensor":
+                    continue
+                key = f"h5151:{descriptor.unique_suffix}"
+                if key in added:
+                    continue
+                added.add(key)
+                new.append(
+                    GoveeGatewayH5151BinarySensor(coordinator, descriptor)
+                )
             if new:
                 async_add_entities(new)
 
@@ -108,6 +141,12 @@ async def async_setup_entry(
             async_add_entities([GoveeEncryptedWindowSensor(coordinator)])
         elif coordinator.model == "H5130":
             async_add_entities([GoveeEncryptedPressureSensor(coordinator)])
+        elif coordinator.model == "H5610":
+            entities = []
+            for probe in range(1, 7):
+                entities.append(GoveeH5610ProbeConnectedSensor(coordinator, probe))
+                entities.append(GoveeH5610ProbeAlarmSensor(coordinator, probe))
+            async_add_entities(entities)
         return
     from .appliance_coordinator import GoveeApplianceCoordinator
 
@@ -131,6 +170,74 @@ class _GoveePassivePresenceSensor(GoveePassiveSensorEntity, BinarySensorEntity):
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.address.replace(':', '').lower()}_{suffix}"
         self._attr_device_info = coordinator.device_info
+
+
+class _GoveeH5610ProbeBinarySensor(_GoveePassivePresenceSensor):
+    """H5610 probe flag entity (exact beta/APK advertisement layout,
+    advertisement-only, not hardware-verified)."""
+
+    def __init__(
+        self, coordinator: GoveePassiveSensorCoordinator, probe: int,
+        suffix: str, label: str,
+    ) -> None:
+        super().__init__(coordinator, f"h5610_probe_{probe}_{suffix}")
+        self._probe = probe
+        self._attr_name = f"Probe {probe} {label}"
+
+    @property
+    def _reading(self):
+        data = self.coordinator.data
+        return data.reading(self._probe) if isinstance(
+            data, H5610Advertisement
+        ) else None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {
+            "experimental": True,
+            "hardware_proven": False,
+            "evidence": "homebridge-govee 11.41.1-beta.17 + APK "
+                        "H5610 advertisement parser",
+        }
+
+
+class GoveeH5610ProbeConnectedSensor(_GoveeH5610ProbeBinarySensor):
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+
+    def __init__(self, coordinator: GoveePassiveSensorCoordinator, probe: int) -> None:
+        super().__init__(coordinator, probe, "connected", "Connected")
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._reading is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        reading = self._reading
+        return reading.connected if reading is not None else None
+
+
+class GoveeH5610ProbeAlarmSensor(_GoveeH5610ProbeBinarySensor):
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: GoveePassiveSensorCoordinator, probe: int) -> None:
+        super().__init__(coordinator, probe, "alarm", "Alarm")
+
+    @property
+    def available(self) -> bool:
+        reading = self._reading
+        return (
+            super().available
+            and reading is not None
+            and reading.connected
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        reading = self._reading
+        if reading is None or not reading.connected:
+            return None
+        return reading.alarm
 
 
 class GoveePassiveOccupancySensor(_GoveePassivePresenceSensor):
@@ -311,5 +418,77 @@ class GoveeGatewayLeakBinarySensor(_GoveePassivePresenceSensor):
         value = gateway_leak_value(
             self.coordinator.leak_reading(self._sno),
             self.descriptor.value_key,
+        )
+        return value if isinstance(value, bool) else None
+
+
+class GoveeGatewayH5901BinarySensor(_GoveePassivePresenceSensor):
+    """One parsed H5901 binary field (online/valve-reported/flags).
+
+    Offline publishes Online=False and no valve entity value:
+    offline is unknown, never closed.  A failed/removed leaf is
+    unavailable, not stale.
+    """
+
+    def __init__(
+        self,
+        coordinator: GoveeGatewayCoordinator,
+        sno: int,
+        descriptor: H5901Descriptor,
+    ) -> None:
+        super().__init__(coordinator, descriptor.unique_suffix)
+        self._sno = sno
+        self.descriptor = descriptor
+        self._attr_name = f"{descriptor.name} (experimental)"
+        if descriptor.device_class in _BINARY_DEVICE_CLASSES:
+            self._attr_device_class = _BINARY_DEVICE_CLASSES[
+                descriptor.device_class
+            ]
+        if descriptor.diagnostic:
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and not self.coordinator.is_unreadable(self._sno)
+            and self.coordinator.h5901_status(self._sno) is not None
+            and self.is_on is not None
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        if self.coordinator.is_unreadable(self._sno):
+            return None
+        value = h5901_value(
+            self.coordinator.h5901_status(self._sno),
+            self.descriptor.value_key,
+        )
+        return value if isinstance(value, bool) else None
+
+
+class GoveeGatewayH5151BinarySensor(_GoveePassivePresenceSensor):
+    """H5151 indicator / Wi-Fi-connected binary (diagnostic)."""
+
+    def __init__(
+        self,
+        coordinator: GoveeGatewayCoordinator,
+        descriptor: H5151Descriptor,
+    ) -> None:
+        super().__init__(coordinator, descriptor.unique_suffix)
+        self.descriptor = descriptor
+        self._attr_name = f"{descriptor.name} (experimental)"
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        if descriptor.value_key == "wifi_connected":
+            self._attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.is_on is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        value = h5151_value(
+            self.coordinator.h5151_info, self.descriptor.value_key
         )
         return value if isinstance(value, bool) else None

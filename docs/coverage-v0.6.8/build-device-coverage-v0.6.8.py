@@ -57,7 +57,8 @@ SUPPLEMENTAL = {
         "dex5-decompiled/sources/com/govee/h7135/pact/Support.java:38",
     ),
 }
-GATEWAY_MODELS = frozenset({"H5042", "H5043", "H5044"})
+GATEWAY_MODELS = frozenset({"H5042", "H5043", "H5044", "H5151"})
+MEAT_BLE_MODELS = frozenset({"H5196", "H5199"})
 GATEWAY_LEAF_MODELS = frozenset({"H5058", "H5059", "H5830", "H5109", "H5310"})
 # Named teh-hippo richer-profile parity gaps still not ported in full
 # (H6138/H6139/H6159/H6182/H7029 left this list when their explicit
@@ -76,8 +77,8 @@ EXTRA = {
     "H1250": ("", "Local zone/caller route unresolved (ignores LAN ptReal); dead cloud main/background toggles suppressed; do not guess account/AWS frames"),
     "H1880": ("", "APK-listed projector; no exact dedicated local whole-device serializer/caller established; generic row is not proven projector support"),
     "H5081": ("", "AWS-only (Wi-Fi, no BLE radio evidenced); no proven implemented local plug transport/protocol"),
-    "H5901": ("pure valve/read/gateway-status/IoT grammar, NOT live control",
-              "Live local session/entities absent; prove close/duration/failure safety before wiring valve writes; never operated"),
+    "H5901": ("SNO gateway status parser wired via H5044; guarded opt-in valve path default-refuse",
+              "Physical fail-safe/direct-BLE session unproven; never operated in tests"),
     "H5054": ("", "RF leaf; no direct BLE path established; gateway-local/RF acquisition absent"),
     "H5127": ("occupancy/motion advertisements; pure settings/status grammar separate",
               "Settings/extras acquisition and entity wiring incomplete; do not count pure setters as live controls"),
@@ -86,23 +87,24 @@ EXTRA = {
     "H5107": ("live dual-slot sub-sensor advertisements; gateway status/warning ingest parsers",
               "Gateway status/warning acquisition missing; advertise live subset separately"),
     "H5089": ("two outlets, total switch, night-light on/value (number entity wired), child lock; pure wake/sleep helpers",
-              "RGB and wake/sleep live entity wiring incomplete; verify ack/readback/rejections"),
+              "Steady RGB + wake/sleep wired experimental; Kelvin range/scene payloads unresolved"),
     "H5086": ("energy/current/voltage/power; child lock; indicator not-disturb switch (AA 16 readback-gated); electric notification parsing",
               "Energy/runtime units and real-load readings unverified; power-warning 0x27 write-only, refused"),
     "H7106": ("", "Beyond-power appliance layout insufficient; do not infer sibling controls"),
     "H7112": ("", "Beyond-power appliance layout insufficient; mode bean is not a write serializer"),
     "H7149": ("rhythm write per family path", "Beyond evidenced power/rhythm functions unresolved"),
     "H5210": ("", "7.7.10 resource-listed; no exact local advertisement/GATT parser established"),
-    "H5610": ("", "BLE advertisement route pinned (homebridge-govee #1425) but byte layout missing; no parser invented"),
-    "R16D0": ("", "Brady-Woods pact (2,1) BK row lead only; spec/devices.yaml grammar row unread; no alias registered"),
+    "H5610": ("advertisement parser wired experimental (beta.17 + APK, six probes)", "Hardware acceptance unproven"),
+    "R16D0": ("exact pact-(2,1) profile wired experimental (Brady-Woods 1.8.0 row)", "Scenes gated off (no exact catalogue); hardware unproven; not H6076 alias"),
 }
-for _sku in ("H5040", "H5041", "R5044", "H5151"):
+for _sku in ("H5040", "H5041", "R5044"):
     EXTRA[_sku] = ("some pure gateway enumeration/read/parse helpers; not a live gateway entry",
                    "Gateway discovery/identity, session/auth, reassembly, sub-device acquisition and safe steady-state behavior missing")
 for _sku in ("H5192", "H5194"):
     EXTRA[_sku] = ("", "AWS IoT ptReal pull route pinned; no AWS IoT account transport in tree; not direct BLE")
-for _sku in ("H5196", "H5199"):
-    EXTRA[_sku] = ("", "No proven live local meat-probe parser/acquisition; register map missing")
+for _sku in sorted(MEAT_BLE_MODELS):
+    EXTRA[_sku] = ("local BLE meat-probe stack wired experimental (register map, ack+readback)",
+                   "Hardware acceptance unproven; advertised identity/session on real firmware")
 for _sku in ("H5023", "H5024", "H5026"):
     EXTRA[_sku] = ("", "No proven live local contact/motion acquisition; gateway/RF requirements unresolved; no generic light fallback")
 for _sku in sorted(GATEWAY_MODELS):
@@ -487,6 +489,8 @@ def build_rows(repo: pathlib.Path, carried_csv: pathlib.Path | None):
             bucket = "GATEWAY_IMPLEMENTED_REVIEW_BLOCKED"
         elif sku in GATEWAY_LEAF_MODELS:
             bucket = "GATEWAY_LEAF_IMPLEMENTED_REVIEW_BLOCKED"
+        elif sku in MEAT_BLE_MODELS:
+            bucket = "WIRED_MEAT_BLE"
         elif sku in appliance_models:
             bucket = "WIRED_PLUG_OR_APPLIANCE"
         elif sku in sensor.PASSIVE_SENSOR_MODELS or sku == "B5178":
