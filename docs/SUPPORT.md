@@ -1,6 +1,14 @@
 # Govee Connect support matrix
 
-Version 0.7.2 — **regular release, experimental per device.**
+Version 0.7.3 — **regular release, experimental per device.**
+
+Version 0.7.3: brightness-interceptor
+pact branching for the 20 profiled eligible models (H613E at
+pact (10,1) is percent; 6-254 is legacy/sentinel only; unknown
+pact static fallback is a named guess, no physical test),
+goodsType-13/11 decidable branches, Signal Strength monotonic
+clock + timer callback fixes. H613E state readback/effects
+remain missing.
 Use is for explicitly qualified devices only: the models and
 transports listed here and in
 [COVERAGE-MATRIX.md](COVERAGE-MATRIX.md), at the proof tier stated
@@ -140,7 +148,7 @@ the fallback element loads. Neither is hardware-proven.
 `iot_class` stays `local_polling`: local is the primary transport and
 cloud is optional/second, labelled per device above.
 
-## Support labels (0.7.2)
+## Support labels (0.7.3)
 
 Coverage counts: 608 known model tokens (607 SKUs; B5178 is an
 advertisement alias of H5178); 223 evidenced-wired live models;

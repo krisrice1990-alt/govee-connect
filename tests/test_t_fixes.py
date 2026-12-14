@@ -456,9 +456,9 @@ _stub(
     "lan_protocol",
     GoveeBLE=SimpleNamespace(
         build_segment_packets=lambda colors, count, sku: [b"seg"] if colors else [],
-        kelvin_to_rgb=lambda kelvin: (255, 240, 220),
     ),
 )
+_stub("light_commands", kelvin_to_rgb=lambda kelvin: (255, 240, 220))
 _stub("lan_fade", FADE_INTERVAL=0.1, run_fade=_dummy_fn)
 _stub("coordinator", GoveeBLECoordinator=_Dummy, PACKET_LOG_LIMIT=50,
       PACKET_LOG_RAW_BYTES_LIMIT=512, enforce_local_command_allowed=_dummy_fn)
@@ -469,7 +469,6 @@ _stub("effect_diagnostics", empty_effect_diagnostic_snapshot=lambda: {})
 _stub("h6199_calibration", WHITE_BALANCE_POSITIONS=())
 _stub("video_applicability", h6199_camera_controls_state=lambda m, c: SimpleNamespace(value="x"),
       video_control_states=lambda p, c: {})
-_stub("cloud_api", redact=lambda value: value)
 _stub("transport_label", UNKNOWN_MODEL_EXPLANATION="unknown",
       transport_label=lambda t: str(t))
 _stub("advertisement", plug_advertisement_match=_dummy_fn)
@@ -1065,6 +1064,44 @@ class T5LanTruthfulOutcomeTests(unittest.TestCase):
         entity._attr_is_on = True
         with self.assertRaises(_HomeAssistantError):
             run(entity.async_turn_off())
+        self.assertTrue(entity._attr_is_on)
+
+    def test_lan_brightness_min_one_percent(self):
+        # F2: HA brightness 1 is on/dimmest, never 0% on the wire
+        # (WLAN guide range 1-100; cloud rule reused).
+        hass = fake_hass()
+        coord, hub = make_lan(hass)
+        dev = FakeDevice("192.0.2.10", "AA:BB:CC:DD:EE:FF")
+        self.assertTrue(hub.on_discovered(dev, True))
+        for ha, percent in ((1, 1), (2, 1), (3, 1), (128, 50),
+                            (254, 100), (255, 100)):
+            run(coord.async_set_brightness(ha))
+            self.assertEqual(dev.calls[-1], ("brightness", percent), ha)
+            self.assertEqual(coord.brightness_raw, percent, ha)
+
+    def test_lan_light_color_temp_turn_on_sends_kelvin(self):
+        # F1: direct-LAN colour-temperature turn-on crashed with
+        # AttributeError (GoveeBLE.kelvin_to_rgb does not exist).
+        calls = []
+
+        async def turn_on():
+            calls.append("on")
+
+        async def set_color_temp(kelvin, verify=True):
+            calls.append(("kelvin", kelvin))
+
+        async def set_rgb(r, g, b, verify=True):
+            calls.append(("rgb", r, g, b))
+
+        hub = self._fake_hub(
+            async_turn_on=turn_on,
+            async_set_color_temp=set_color_temp,
+            async_set_rgb_color=set_rgb,
+        )
+        entity = self._lan_entity(hub)
+        entity._attr_is_on = False
+        run(entity.async_turn_on(color_temp_kelvin=4000))
+        self.assertIn(("kelvin", 4000), calls)
         self.assertTrue(entity._attr_is_on)
 
     def test_lan_light_brightness_zero_turns_off(self):

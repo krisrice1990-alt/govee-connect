@@ -23,6 +23,7 @@ Policy (documented for the signal-strength requirement):
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 STALE_AFTER_SECONDS = 180.0
@@ -44,6 +45,24 @@ def valid_rssi(value: object) -> int | None:
     if type(value) is not int or not -127 <= value < 0:
         return None
     return value
+
+
+def monotonic_age(seen_monotonic: object, now_monotonic: float) -> float | None:
+    """Age of an HA advertisement timestamp, or None if unprovable.
+
+    BluetoothServiceInfoBleak.time is monotonic, not Unix wall
+    time.  Future timestamps clamp to age 0; missing/invalid
+    ones return None so callers drop the reading instead of
+    marking stale cached data fresh.
+    """
+    if (
+        isinstance(seen_monotonic, bool)
+        or not isinstance(seen_monotonic, (int, float))
+        or not math.isfinite(seen_monotonic)
+        or seen_monotonic <= 0
+    ):
+        return None
+    return max(0.0, now_monotonic - float(seen_monotonic))
 
 
 class SignalStrengthTracker:

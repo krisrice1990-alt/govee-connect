@@ -31,6 +31,7 @@ from .effect_names import is_effect_off
 from .lan_h6022_protocol import H6022_MATRIX_MODES
 from .lan_fade import FADE_INTERVAL, run_fade
 from .lan_protocol import GoveeBLE
+from .light_commands import kelvin_to_rgb
 from .routing import RouteCommandError
 
 if TYPE_CHECKING:
@@ -296,7 +297,7 @@ class GoveeLight(LightEntity, RestoreEntity):
         elif self._attr_rgb_color is not None:
             start = self._attr_rgb_color
         elif self._attr_color_temp_kelvin is not None:
-            start = GoveeBLE.kelvin_to_rgb(self._attr_color_temp_kelvin)
+            start = kelvin_to_rgb(self._attr_color_temp_kelvin)
 
         async def send_frame(color: RGBColor) -> None:
             if self._render_epoch != my_epoch:
@@ -489,7 +490,7 @@ class GoveeLight(LightEntity, RestoreEntity):
         if self._pre_off_color_temp_kelvin is not None:
             kelvin = self._pre_off_color_temp_kelvin
             await self._async_fade_to(
-                GoveeBLE.kelvin_to_rgb(kelvin), fade, from_black,
+                kelvin_to_rgb(kelvin), fade, from_black,
                 lambda: self._async_commit_color_temp(kelvin),
             )
         else:
@@ -553,7 +554,7 @@ class GoveeLight(LightEntity, RestoreEntity):
                     self._fade_on if was_off else self._fade
                 )
                 await self._async_fade_to(
-                    GoveeBLE.kelvin_to_rgb(kelvin), fade, from_black,
+                    kelvin_to_rgb(kelvin), fade, from_black,
                     lambda: self._async_commit_color_temp(kelvin),
                 )
                 self._attr_effect = EFFECT_OFF

@@ -35,9 +35,18 @@ def transform_legacy_0d_percent_brightness(packet: bytes) -> bytes:
     return packet
 
 
-def transform_extended_rgb_raw_brightness(packet: bytes) -> bytes:
-    """H6053: 15/01 extended RGB envelope and 0..255 brightness register."""
-    return _scale_brightness_to_255(packet)
+def transform_extended_rgb_percent_brightness(packet: bytes) -> bytes:
+    """H6053 percent branch: extended static frame and percent byte as-is.
+
+    BrightnessConfig goodsType-23 lambda (APK 7.6.21 smali): pact
+    (1,1) is the 20..254 register, every other pact is percent.
+    """
+    return packet
+
+
+def transform_extended_rgb_register_20_254_brightness(packet: bytes) -> bytes:
+    """H6053 pact-(1,1) branch: extended static, 20..254 register byte."""
+    return _brightness_register(packet, 20, 254)
 
 
 def transform_legacy_generic_rgb_raw_brightness(packet: bytes) -> bytes:
@@ -76,6 +85,11 @@ def _brightness_register(packet: bytes, low: int, high: int) -> bytes:
 def transform_brightness_register_6_254(packet: bytes) -> bytes:
     """APK 6..254 brightness register (e.g. h613839/h6159 families)."""
     return _brightness_register(packet, 6, 254)
+
+
+def transform_brightness_percent_passthrough(packet: bytes) -> bytes:
+    """APK percent range {1, 100}: brightness byte already percent."""
+    return packet
 
 
 def transform_brightness_register_20_254(packet: bytes) -> bytes:

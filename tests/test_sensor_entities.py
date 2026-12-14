@@ -599,5 +599,59 @@ class SignalStrengthEntityTests(FamilyEntityTestCase):
             sorted(removed[2:]), ["advertisement-unsub", "tick-unsub"])
 
 
+class GatewayLeafSignalAnnotationTests(unittest.TestCase):
+    """Gateway-reported raw Signal: annotation only, IDs unchanged.
+
+    Leaves have no BLE address in the enumeration record, so no
+    advertisement-RSSI sensor; the raw Signal diagnostic gets
+    measurement_type=gateway_reported, no dBm/device-class claim.
+    """
+
+    def _descriptor(self, suffix, value_key):
+        return types.SimpleNamespace(
+            name="Signal", unique_suffix=suffix, device_class=None,
+            unit=None, diagnostic=True, measurement=False,
+            value_key=value_key,
+        )
+
+    def _coordinator(self):
+        return types.SimpleNamespace(
+            address="AA:BB:CC:DD:EE:FF", device_info={}, data=object(),
+            family_state=lambda model: None,
+            leak_reading=lambda sno: None,
+            is_unreadable=lambda sno: False,
+            h5901_status=lambda sno: types.SimpleNamespace(
+                sno=sno, device_type=5, raw_valid_hex="00"),
+        )
+
+    def test_gateway_signal_entities_annotated_ids_unchanged(self):
+        coord = self._coordinator()
+        family = sensor_mod.GoveeGatewayFamilySensor(
+            coord, "H5107",
+            self._descriptor("sub_1_signal", ("status", 1, "signal")))
+        self.assertEqual(
+            family._attr_unique_id, "aabbccddeeff_h5107_sub_1_signal")
+        self.assertEqual(
+            family.extra_state_attributes,
+            {"measurement_type": "gateway_reported"})
+        leak = sensor_mod.GoveeGatewayLeakSensor(
+            coord, 2, self._descriptor("leak_2_signal", ("signal",)))
+        self.assertEqual(leak._attr_unique_id, "aabbccddeeff_leak_2_signal")
+        self.assertEqual(
+            leak.extra_state_attributes,
+            {"measurement_type": "gateway_reported"})
+        h5901 = sensor_mod.GoveeGatewayH5901FieldSensor(
+            coord, 3, self._descriptor("h5901_3_signal", "signal"))
+        self.assertEqual(
+            h5901._attr_unique_id, "aabbccddeeff_h5901_3_signal")
+        self.assertEqual(
+            h5901.extra_state_attributes["measurement_type"],
+            "gateway_reported")
+        # Non-signal gateway fields get no such annotation.
+        battery = sensor_mod.GoveeGatewayLeakSensor(
+            coord, 2, self._descriptor("leak_2_battery", ("battery",)))
+        self.assertIsNone(battery.extra_state_attributes)
+
+
 if __name__ == "__main__":
     unittest.main()

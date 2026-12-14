@@ -77,12 +77,20 @@ class ExplicitRegisterTests(unittest.TestCase):
         self.assertIsNone(refused.parsed)
 
     def test_unresolved_models_unchanged(self) -> None:
-        for model in ("H6182", "H6181", "H615B"):
+        for model in ("H6182", "H6181"):
             with self.subTest(model=model):
                 self.assertIsNone(const.MODEL_PROFILES[model].brightness_wire_range)
         self.assertEqual(samples("H6182"), [1, 50, 100])
         self.assertEqual(samples("H6181"), [1, 50, 100])
-        self.assertEqual(samples("H615B"), [2, 127, 255])
+        # H615B static profile is now the partial-branch
+        # 20..254 fallback (sentinel pact branches to 6..254 in
+        # device_profile; see test_open_list_20261214.py). It
+        # stays unresolved: the claimed pact-(2,1) percent leg
+        # is unverified and not implemented.
+        self.assertEqual(
+            const.MODEL_PROFILES["H615B"].brightness_wire_range, (20, 254)
+        )
+        self.assertEqual(samples("H615B"), [20, 136, 254])
 
 
 class CatalogueRegisterTests(unittest.TestCase):
@@ -105,8 +113,9 @@ class CatalogueRegisterTests(unittest.TestCase):
                 self.assertEqual(
                     profile.support_quality, const.SupportQuality.CATALOGUE_DERIVED
                 )
-        # 9 (6..254) + 27 (20..254) + 2 (40..254) unconditional rows.
-        self.assertEqual(seen, 38)
+        # 9 (6..254) + 27 (20..254) + 2 (40..254) unconditional
+        # rows, plus H615A/C/D partial-branch 20..254 fallbacks.
+        self.assertEqual(seen, 41)
 
     def test_catalogue_percent_passthrough(self) -> None:
         for model in ("H6086", "H6089", "H7022", "H7024"):

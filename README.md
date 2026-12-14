@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.7.2. Devices that
+**Local first, cloud second.** Version 0.7.3. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -36,7 +36,7 @@ continuously, not just at setup, and devices newly added to
 your Govee account are picked up on a periodic refresh. Cloud
 is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 
-> **Regular release, experimental per device.** Version 0.7.2 is
+> **Regular release, experimental per device.** Version 0.7.3 is
 > published for general use on explicitly qualified
 > devices only: the models and transports listed in
 > [docs/SUPPORT.md](docs/SUPPORT.md) and
@@ -69,6 +69,28 @@ Still experimental per device: only the H613E is hardware-verified
 by this project, nothing in this release is hardware-proven, and
 29 rows remain unresolved in the verification table rather than
 guessed.
+
+Version 0.7.3: H6053/H6054 pact
+brightness branch (pact (1,1) 20–254, else/unknown percent);
+brightness-interceptor pact branching for the 20 profiled
+interceptor-eligible models (H613A–F incl. H613E, H615A–E and
+siblings: percent / 6–254 / 20–254 by goodsType and advertised
+pact — H613E at pact (10,1) is percent, the 6–254 register is
+the legacy/sentinel branch only; unknown pact keeps the static
+fallback as a named guess, no physical test of the new
+branches); goodsType-13/11 conditional branches where identity
+is decidable; Signal Strength sensor clock fix (advertisement
+timestamps are monotonic, not wall time) and timer callback
+fix; verification-table evidence tiers recounted (40 fixed /
+22 runtime-branch / 23 unresolved / 142 offline /
+109 APK-evidence-present / 75 catalogue/constant-only /
+245 no-handler/dispatch-evidence, 656 rows); gateway leaf raw
+Signal annotated `measurement_type=gateway_reported` (leaves
+get no advertisement-RSSI sensor); and LAN colour-temperature
+turn-on / 1%-brightness fixes. H613E state readback and effects
+remain missing. Still experimental per device; nothing here is
+hardware-proven. See
+[docs/APK-VERIFICATION-2026-12-13.md](docs/APK-VERIFICATION-2026-12-13.md).
 
 Version 0.7.1: H613E brightness now uses
 the APK 6–254 register conversion instead of a percentage byte; the

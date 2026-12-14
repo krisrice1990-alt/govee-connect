@@ -42,7 +42,7 @@ device and Home Assistant must be on the same local network segment.
   (percent), colour and `colorTemInKelvin` (above 0 means
   white-balance mode; 0 means RGB mode).
 - `turn`: power on/off (`value` 1 or 0).
-- `brightness`: percent 0-100.
+- `brightness`: percent 1-100 (0 is turn off, never sent as brightness).
 - `colorwc`: RGB colour, or colour temperature in Kelvin sent
   directly (the device does its own white-balance rendering).
 - `ptReal`: scene/segment/music payloads as a list of base64-encoded

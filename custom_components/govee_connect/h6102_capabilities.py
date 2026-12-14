@@ -23,6 +23,10 @@ class H6102CapabilityResolution:
 _UNSET = object()
 _SCENES_V0_CODES = frozenset({0, 1, 4, 5, 7, 8, 9, 10, 15, 16, 21, 22})
 _BASE_PROFILE = MODEL_PROFILES["H6102"]
+# Single source for the pact-(1,x) brightness register: the
+# declared wire range (readback decode) and the outbound
+# transform (encode) must never diverge.
+_H6102_WIRE_RANGE = (20, 254)
 _BOOTSTRAP_PROFILE = replace(
     _BASE_PROFILE,
     command_operations=frozenset({"power", "brightness"}),
@@ -153,16 +157,16 @@ def resolve_h6102_capabilities(
                 music_requires_upload_ack=False,
                 packet_write_delay=0.1,
                 boolean_controls=frozenset(),
-                brightness_wire_range=(20, 254),
-                outbound_transform=h6102_outbound_transform_for((20, 254), legacy_colour=not extended_colour),
+                brightness_wire_range=_H6102_WIRE_RANGE,
+                outbound_transform=h6102_outbound_transform_for(_H6102_WIRE_RANGE, legacy_colour=not extended_colour),
                 physical_ic_count=resolved_ic_count,
             )
             return H6102CapabilityResolution(profile, variant, firmware_source, None)
         profile = replace(
             profile,
             command_ack_grammar="H6125",
-            brightness_wire_range=(20, 254),
-            outbound_transform=h6102_outbound_transform_for((20, 254)),
+            brightness_wire_range=_H6102_WIRE_RANGE,
+            outbound_transform=h6102_outbound_transform_for(_H6102_WIRE_RANGE),
             packet_write_delay=0.1,
         )
     return H6102CapabilityResolution(

@@ -3,7 +3,7 @@
 The generated H600A whole-bulb grammar has the same 20-byte 0D static
 envelope as H613E.  H613E's APK, however, supplies a curve-derived RGB
 companion for Kelvin rather than H600A's discrete table, and its
-brightness byte is a raw register, not a percentage.  This module
+brightness byte is pact-dependent (see below).  This module
 changes only those fields and re-signs the frame; it deliberately does
 not claim a status or effects grammar for H613E.
 
@@ -22,6 +22,17 @@ APK trace (Govee Home 7.6.21, build 1119, decompiled reference):
 byte with no later rescaling, and readback uses an unsigned byte.
 Percentage zero is power-off semantics in Home Assistant and is never
 fed into this 1-based conversion.
+
+Correction 2026-12-14 (uncle v0.7.2 review bundle, verified in the
+supplied Java): the new-detail brightness interceptor
+(Support4StringLightV2, registered in RgbLightApplication) precedes
+the legacy/SKU tables.  For goodsType-39 H613A/B/C/D/E/F it selects
+percent {1,100} at pact (10,1)/(10,2), 6..254 at the sentinel pact
+(65535,255), and 20..254 at ordinary pacts.  6..254 is therefore
+the legacy/sentinel branch only, not universal.  device_profile()
+branches on the advertised pact; unknown pact keeps the legacy
+6..254 transform as a named guess.  No physical test of the new
+branches yet.
 """
 
 from __future__ import annotations
@@ -77,14 +88,12 @@ def kelvin_companion_rgb(kelvin: int) -> tuple[int, int, int]:
     return tuple(max(0, min(255, value)) for value in (red, green, blue))  # type: ignore[return-value]
 
 
-def transform_h613e_static_packet(packet: bytes) -> bytes:
-    """Apply H613E's brightness register and Kelvin companion rules.
+def _transform_h613e(packet: bytes, wire_range: tuple[int, int] | None) -> bytes:
+    """H613E envelope with a pact-selected brightness wire range.
 
-    Input is the semantic packet the shared builders produce: a
-    ``33 04 <percent>`` brightness frame or a ``33 05 0d`` static
-    frame.  Brightness percent 1..100 becomes the 6..254 register;
-    percent 0 (power-off semantics) and every other frame pass
-    through unchanged.
+    ``wire_range=None`` is the APK percent range {1, 100}: the
+    brightness byte already carries percent.  Kelvin companion
+    handling is identical on every branch.
     """
     if len(packet) != 20:
         return packet
@@ -93,7 +102,9 @@ def transform_h613e_static_packet(packet: bytes) -> bytes:
         if not 1 <= percent <= 100:
             return packet
         transformed = bytearray(packet)
-        transformed[2] = h613e_brightness_register(percent)
+        if wire_range is not None:
+            low, high = wire_range
+            transformed[2] = (low * 100 + (percent - 1) * (high - low + 3)) // 100
         transformed[19] = xor_checksum(transformed[:19])
         return bytes(transformed)
     if packet[:3] != b"\x33\x05\x0d" or packet[3:6] != b"\xff\xff\xff":
@@ -105,3 +116,18 @@ def transform_h613e_static_packet(packet: bytes) -> bytes:
     transformed[8:11] = bytes(kelvin_companion_rgb(kelvin))
     transformed[19] = xor_checksum(transformed[:19])
     return bytes(transformed)
+
+
+def transform_h613e_static_packet(packet: bytes) -> bytes:
+    """Legacy/sentinel branch: 6..254 register (see module docstring)."""
+    return _transform_h613e(packet, H613E_BRIGHTNESS_REGISTER_RANGE)
+
+
+def transform_h613e_percent_packet(packet: bytes) -> bytes:
+    """Interceptor percent branch (goods39 pact 10/1 or 10/2)."""
+    return _transform_h613e(packet, None)
+
+
+def transform_h613e_register_20_254_packet(packet: bytes) -> bytes:
+    """Interceptor ordinary-pact branch: 20..254 register."""
+    return _transform_h613e(packet, (20, 254))

@@ -2,7 +2,7 @@
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -50,7 +50,7 @@ from .sensor_protocol import (
     probe_count,
 )
 from .effect_contracts import CapabilityState
-from .signal_strength import SignalStrengthTracker
+from .signal_strength import SignalStrengthTracker, monotonic_age
 from .entity import GoveeBLEEntity
 from .video_applicability import h6199_camera_controls_state
 
@@ -351,24 +351,24 @@ class GoveeSignalStrengthSensor(CoordinatorEntity, SensorEntity):
         # the write throttle cannot be bypassed by light updates.
         return
 
+    @callback
     def _ingest_service_info(self, service_info) -> None:
         import time
 
         if service_info is None:
             return
-        now_wall = time.time()
-        seen_wall = getattr(service_info, "time", None)
-        if isinstance(seen_wall, (int, float)) and seen_wall > 0:
-            age = max(0.0, now_wall - float(seen_wall))
-            received_wall = float(seen_wall)
-        else:
-            age = 0.0
-            received_wall = now_wall
+        # HA BluetoothServiceInfoBleak.time is MONOTONIC, not
+        # Unix wall time (see signal_strength.monotonic_age).
+        now_monotonic = time.monotonic()
+        age = monotonic_age(
+            getattr(service_info, "time", None), now_monotonic)
+        if age is None:
+            return
         if self._tracker.ingest(
             getattr(service_info, "rssi", None),
             getattr(service_info, "source", None),
-            now_monotonic=time.monotonic() - age,
-            now_wall=received_wall,
+            now_monotonic=now_monotonic - age,
+            now_wall=time.time() - age,
         ):
             self.async_write_ha_state()
 
@@ -391,6 +391,7 @@ class GoveeSignalStrengthSensor(CoordinatorEntity, SensorEntity):
             )
         )
 
+        @callback
         def _on_advertisement(service_info, _change) -> None:
             self._ingest_service_info(service_info)
 
@@ -405,6 +406,7 @@ class GoveeSignalStrengthSensor(CoordinatorEntity, SensorEntity):
             )
         )
 
+        @callback
         def _on_tick(_now) -> None:
             if self._tracker.check_expiry(time.monotonic()):
                 self.async_write_ha_state()
@@ -894,6 +896,21 @@ class GoveePlugElectricSensor(GoveeApplianceEntity, SensorEntity):
         return (self.coordinator.data or {}).get(self._key)
 
 
+def _is_gateway_signal_descriptor(descriptor) -> bool:
+    """Gateway-reported raw Signal byte (unit unproven, not dBm).
+
+    Leaf sub-devices have no BLE address in the enumeration
+    record, so they get no advertisement-RSSI sensor; traced
+    leaves publish this gateway-reported diagnostic instead.
+    Annotation only: no entity/unique ID change, no device
+    class or unit promotion.
+    """
+    value_key = getattr(descriptor, "value_key", None)
+    return value_key == "signal" or (
+        isinstance(value_key, tuple) and value_key[-1:] == ("signal",)
+    )
+
+
 _SENSOR_DEVICE_CLASSES = {
     "temperature": SensorDeviceClass.TEMPERATURE,
     "humidity": SensorDeviceClass.HUMIDITY,
@@ -979,6 +996,12 @@ class GoveeGatewayFamilySensor(GoveePassiveSensorEntity, SensorEntity):
             self.descriptor.value_key,
         )
 
+    @property
+    def extra_state_attributes(self):
+        if _is_gateway_signal_descriptor(self.descriptor):
+            return {"measurement_type": "gateway_reported"}
+        return None
+
 
 class GoveeGatewayLeakSensor(GoveePassiveSensorEntity, SensorEntity):
     """One gateway leak sub-device sensor field (battery/signal/raw)."""
@@ -1022,6 +1045,12 @@ class GoveeGatewayLeakSensor(GoveePassiveSensorEntity, SensorEntity):
             self.coordinator.leak_reading(self._sno),
             self.descriptor.value_key,
         )
+
+    @property
+    def extra_state_attributes(self):
+        if _is_gateway_signal_descriptor(self.descriptor):
+            return {"measurement_type": "gateway_reported"}
+        return None
 
 
 class GoveeGatewayH5901Sensor(GoveePassiveSensorEntity, SensorEntity):
@@ -1132,12 +1161,15 @@ class GoveeGatewayH5901FieldSensor(GoveePassiveSensorEntity, SensorEntity):
         status = self.coordinator.h5901_status(self._sno)
         if status is None:
             return None
-        return {
+        attributes = {
             "sno": status.sno,
             "device_type": status.device_type,
             "raw_valid_hex": status.raw_valid_hex,
             "experimental": True,
         }
+        if _is_gateway_signal_descriptor(self.descriptor):
+            attributes["measurement_type"] = "gateway_reported"
+        return attributes
 
 
 class GoveeGatewayH5151Sensor(GoveePassiveSensorEntity, SensorEntity):

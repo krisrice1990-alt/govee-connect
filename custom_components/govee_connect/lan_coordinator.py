@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 
 from .const import BATCH4_LAN_ROUTED_SKUS, DOMAIN
+from .cloud_api import brightness_ha_to_pct
 from .routing import (
     CommandOutcome,
     DeviceIdentity,
@@ -604,7 +605,9 @@ class GoveeLANCoordinator(GoveeCoordinator):
 
     async def async_set_brightness(self, brightness: int) -> None:
         device = self._require_device()
-        percent = round(brightness * 100 / 255)
+        # WLAN guide brightness is 1..100; HA brightness 1 is
+        # on/dimmest and must never send 0% (same rule as cloud).
+        percent = brightness_ha_to_pct(brightness)
         await self._paced(lambda: device.set_brightness(percent))
         self._expect(True, brightness=percent)
         self.brightness_raw = percent

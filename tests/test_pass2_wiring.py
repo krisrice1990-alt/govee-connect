@@ -195,6 +195,10 @@ coord_mod = importlib.import_module("gc2.appliance_coordinator")
 ent_mod = importlib.import_module("gc2.appliance_control_entities")
 ports = importlib.import_module("gc2.community_ports_protocol")
 resolver_mod = importlib.import_module("gc2.ble_device_resolver")
+# lan_light imports the kelvin curve from light_commands;
+# stub that boundary here (real curve fixtures are in
+# tests/test_open_list_20261214.py).
+_mod("gc2.light_commands", kelvin_to_rgb=lambda kelvin: (255, 240, 220))
 lan_light = importlib.import_module("gc2.lan_light")
 Coordinator = coord_mod.GoveeApplianceCoordinator
 

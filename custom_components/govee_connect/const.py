@@ -6,12 +6,18 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
-from .h613e_protocol import transform_h613e_static_packet
+from .h613e_protocol import (
+    transform_h613e_percent_packet,
+    transform_h613e_register_20_254_packet,
+    transform_h613e_static_packet,
+)
 from .h6199_calibration import WHITE_BALANCE_POSITIONS
 from .legacy_family_protocol import (
+    transform_brightness_percent_passthrough,
     transform_brightness_register_20_254,
     transform_brightness_register_6_254,
-    transform_extended_rgb_raw_brightness,
+    transform_extended_rgb_percent_brightness,
+    transform_extended_rgb_register_20_254_brightness,
     transform_legacy_generic_rgb_percent_brightness,
     transform_legacy_generic_rgb_raw_brightness,
     transform_legacy_generic_rgb_register_20_254,
@@ -636,8 +642,6 @@ class ModelProfile:
     video_white_balance_calibration: tuple[tuple[int, ...], ...] = ()
     video_brightness_zones: tuple[str, ...] = ()
     supports_relative_brightness: bool = False
-    # HA brightness 0 means off on devices whose brightness register has no zero.
-    brightness_zero_turns_off: bool = False
     supports_blank_screen: bool = False
     supports_black_border: bool = False
     # Selects the music codebook and selector writer when they differ from command_grammar.
@@ -1257,12 +1261,18 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         whole_device_mask=1,
         connection_idle_timeout=3.0,
     ),
+    # BrightnessConfig goodsType-23 lambda (APK 7.6.21 smali):
+    # pact (1,1) -> 20..254 register, else percent; unknown pact
+    # keeps this static percent fallback (named guess: the APK
+    # else-branch, incl. its (0,0)/(-1,-1) unknown identities).
+    # Legacy TV-light always-20..254 path conflict unresolved.
     "H6053": ModelProfile(
         "H6053 RGBIC LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H617A",
         command_operations=frozenset({"power", "brightness", "static"}),
-        outbound_transform=transform_extended_rgb_raw_brightness,
+        outbound_transform=transform_extended_rgb_percent_brightness,
+        profile_pact_dependent=True,
         supports_rgb=True,
         whole_device_mask=0x7FFF,
         connection_idle_timeout=3.0,
@@ -2247,7 +2257,6 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
     "H6102": ModelProfile(
         "H6102 LED Strip",
         support_quality=SupportQuality.SUPPORTED,
-        brightness_zero_turns_off=True,
         command_grammar="H617A",
         status_grammar="H6102",
         profile_identity_fields=frozenset({"fw_version", "hw_version"}),
@@ -2424,6 +2433,13 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         supports_music_color=True,
         connection_idle_timeout=3.0,
     ),
+    # brightness_wire_range deliberately undeclared: the H6179
+    # builder encodes 20..254 and its status parser already
+    # decodes to percent, so declaring the range would (a) fail
+    # profile validation (range without outbound_transform) and
+    # (b) with a dummy transform, double-decode readback in
+    # coordinator_notifications. Declare only with a parser
+    # exemption + real transform together.
     "H6179": ModelProfile(
         "H6179 RGB TV Backlight",
         support_quality=SupportQuality.EXPERIMENTAL,
@@ -2705,12 +2721,19 @@ MODEL_PROFILES["H3001"] = ModelProfile(
     connection_idle_timeout=3.0,
 )
 
+# Partial pact branch (see device_profile): sentinel pact ->
+# 6..254, else/unknown -> this static 20..254 fallback. The
+# claimed pact-(2,1) percent leg is unverified (interceptor
+# implementation absent from extracted APK evidence) and is
+# deliberately not implemented.
 MODEL_PROFILES["H615B"] = ModelProfile(
     "H615B Govee Light",
     support_quality=SupportQuality.SUPPORTED,
     command_grammar="H617A",
     command_operations=frozenset({"power", "brightness", "static"}),
-    outbound_transform=transform_legacy_generic_rgb_raw_brightness,
+    outbound_transform=transform_legacy_generic_rgb_register_20_254,
+    brightness_wire_range=(20, 254),
+    profile_pact_dependent=True,
     supports_rgb=True,
     whole_device_mask=0x7FFF,
     write_characteristic_uuid="00010203-0405-0607-0809-0a0b0c0d2b10",
@@ -2795,6 +2818,76 @@ MODEL_PROFILES.update(
         for model in _LEGACY_GENERIC_RGB_MODELS
     }
 )
+# Pact-brightness catalogue rows (APK 7.6.21, open-list lane A):
+# static profile = unknown-pact fallback, device_profile()
+# branches on the advertised pact, and profile_pact_dependent
+# makes the coordinator re-resolve on advertisement.
+# H6054: BrightnessConfig goodsType-25 lambda, pact (1,1) ->
+# 20..254 register, else percent; unknown -> percent fallback
+# (named guess, APK else-branch). Legacy TV-light conflict
+# unresolved. Catalogue quality unchanged.
+for _h6054_model in ("H6054",):
+    MODEL_PROFILES[_h6054_model] = replace(
+        MODEL_PROFILES[_h6054_model],
+        outbound_transform=transform_legacy_generic_rgb_percent_brightness,
+        brightness_wire_range=None,
+        profile_pact_dependent=True,
+    )
+del _h6054_model
+# Brightness-interceptor pact rows (APK 7.6.21, uncle v0.7.2
+# review bundle 2026-12-14, verified in supplied Java):
+# RgbLightApplication registers Support4StringLightV2 as the
+# brightness interceptor; BrightnessConfig delegates to it FIRST
+# for goodsType in {1,2,39,40,68,78,108,143}.  Its range rule:
+# percent {1,100} for goods {1,40,108} at pact (2,1), goods
+# {2,39,68,78} at pact (10,1)/(10,2), goods 143 at pact (1,1);
+# else 6..254 for sentinel pact (65535,255) on H613A-F/H615A-E
+# and for legacy-list SKUs H6141/H6142/H6154/H6195/H6196 (plus
+# H6109-family rows outside this set); else 20..254.  Static
+# profile = unknown-pact fallback (named guess, unchanged wire);
+# device_profile() branches on the advertised pact and
+# profile_pact_dependent makes the coordinator re-resolve on
+# advertisement.  H613G/H6192 are interceptor-eligible in the
+# APK census but have no local profile -- not invented here.
+_INTERCEPTOR_GOODS_TYPE = {
+    "H6121": 1, "H613A": 39, "H613B": 39, "H613C": 39,
+    "H613D": 39, "H613E": 39, "H613F": 39, "H6141": 1,
+    "H6142": 1, "H6154": 1, "H615A": 40, "H615B": 40,
+    "H615C": 40, "H615D": 40, "H615E": 108, "H616B": 68,
+    "H6170": 2, "H6178": 78, "H6195": 1, "H6196": 2,
+}
+for _interceptor_model in _INTERCEPTOR_GOODS_TYPE:
+    if _interceptor_model in MODEL_PROFILES:
+        MODEL_PROFILES[_interceptor_model] = replace(
+            MODEL_PROFILES[_interceptor_model],
+            profile_pact_dependent=True,
+        )
+del _interceptor_model
+# H615A/C/D catalogue static fallback stays the ordinary-pact
+# 20..254 branch (unknown pact named guess), as shipped.
+for _h615_model in ("H615A", "H615C", "H615D"):
+    MODEL_PROFILES[_h615_model] = replace(
+        MODEL_PROFILES[_h615_model],
+        outbound_transform=transform_legacy_generic_rgb_register_20_254,
+        brightness_wire_range=(20, 254),
+    )
+del _h615_model
+# GoodsType-13 (H6145/H6146/H6147/H6171: Telink OR pactType=1
+# -> 20..254, else percent) and goodsType-11 H6184 (Telink ->
+# 20..254, else percent): pact half is advertisement-available;
+# Telink half needs a hardware-version read these catalogue
+# profiles do not have, so unknown-Telink stays the static
+# fallback (named guess) until identity is actually read.
+for _conditional_model in ("H6145", "H6146", "H6147", "H6171", "H6184"):
+    MODEL_PROFILES[_conditional_model] = replace(
+        MODEL_PROFILES[_conditional_model],
+        profile_pact_dependent=True,
+        profile_identity_fields=(
+            MODEL_PROFILES[_conditional_model].profile_identity_fields
+            | {"hw_version"}
+        ),
+    )
+del _conditional_model
 # ---------------------------------------------------------------------------
 # Queue-A device-resident music profiles (2026-12-13).
 # H6057/H6078/H7033/H7037/H610B left the catalogue row: each has
@@ -3834,7 +3927,6 @@ MODEL_PROFILES["H6117"] = ModelProfile(
     # refused. No read_domains / boolean_controls.
     profile_identity_fields=frozenset({"fw_version", "hw_version"}),
     profile_pact_dependent=True,
-    brightness_zero_turns_off=True,
     supports_rgb=True,
     supports_color_temperature=True,
     supports_segment_color_temperature=True,
@@ -4627,7 +4719,6 @@ MODEL_PROFILES["H607C"] = ModelProfile(
     setup_required_read_domains=frozenset({ReadDomain.POWER, ReadDomain.BRIGHTNESS}),
     colour_mode_query_selector=1,
     profile_pact_dependent=True,
-    brightness_zero_turns_off=True,
     supports_rgb=True,
     supports_color_temperature=True,
     min_color_temp_kelvin=2200,
@@ -4777,7 +4868,6 @@ _R16D0_PROFILE = ModelProfile(
     kelvin_direct_rgb=(255, 255, 255),
     kelvin_companion_uses_table=True,
     color_temp_step_kelvin=100,
-    brightness_zero_turns_off=True,
     whole_device_mask=0x007F,
     segment_count=7,
     segment_group_size=4,
@@ -5140,6 +5230,31 @@ def _restricted_exact_profile(profile: ModelProfile, row) -> ModelProfile:
         ),
     )
 
+def _is_telink_hardware(hardware: str | None) -> bool | None:
+    """APK OtaType.parseHardVersion Telink test, exactly.
+
+    parseHardVersion: empty or length != 7 -> null; split on "."
+    must give 3 parts (no digit check); major "1" -> Telink;
+    major "2" -> BK_01 only when second part is "01", else null;
+    major "3" -> an FRK type for second part 01/02/03/04/06/07/08
+    and FRK_DEF otherwise (never null); any other major -> null.
+    True = Telink, False = a proven non-Telink OtaType, None =
+    parseHardVersion null (undecidable, never proven either way).
+    """
+    if not isinstance(hardware, str) or len(hardware) != 7:
+        return None
+    parts = hardware.split(".")
+    if len(parts) != 3:
+        return None
+    if parts[0] == "1":
+        return True
+    if parts[0] == "2":
+        return False if parts[1] == "01" else None
+    if parts[0] == "3":
+        return False
+    return None
+
+
 def device_profile(
     model: str,
     pact_type: int | None,
@@ -5149,6 +5264,108 @@ def device_profile(
     hardware: str | None = None,
 ) -> ModelProfile:
     """Resolve exact-product capabilities from evidenced revision context."""
+    if model in {"H6053", "H6054"}:
+        # BrightnessConfig goodsType lambda (H6053 goods 23,
+        # H6054 goods 25; APK 7.6.21 smali, direction checked):
+        # pact (1,1) -> v0 20..254 register, every other pact ->
+        # v1 percent. Unknown pact (either side None) keeps the
+        # static percent fallback -- a named guess matching the
+        # APK else-branch for its (0,0)/(-1,-1) unknown
+        # identities. Percent branch declares wire_range None
+        # (None means percent). Legacy TV-light always-20..254
+        # path conflict remains unresolved; not hardware-verified.
+        profile = get_profile(model)
+        if (pact_type, pact_code) == (1, 1):
+            return replace(
+                profile,
+                outbound_transform=(
+                    transform_extended_rgb_register_20_254_brightness
+                    if model == "H6053"
+                    else transform_legacy_generic_rgb_register_20_254
+                ),
+                brightness_wire_range=(20, 254),
+            )
+        return profile
+    if model in _INTERCEPTOR_GOODS_TYPE:
+        # Interceptor-first range (see flag block above).  Unknown
+        # pact (either side None / non-int) keeps the static
+        # profile -- a named guess, not verified.  Percent branch
+        # declares wire_range None (None means percent); decode
+        # uses the same selected range via brightness_wire_range.
+        profile = get_profile(model)
+        if type(pact_type) is not int or type(pact_code) is not int:
+            return profile
+        goods = _INTERCEPTOR_GOODS_TYPE[model]
+        pact = (pact_type, pact_code)
+        if (
+            (goods in {1, 40, 108} and pact == (2, 1))
+            or (goods in {2, 39, 68, 78} and pact in {(10, 1), (10, 2)})
+            or (goods == 143 and pact == (1, 1))
+        ):
+            wire_range = None
+        elif pact == (65535, 255) and model in {
+            "H613A", "H613B", "H613C", "H613D", "H613E", "H613F",
+            "H615A", "H615B", "H615C", "H615D", "H615E",
+        }:
+            wire_range = (6, 254)
+        elif model in {"H6141", "H6142", "H6154", "H6195", "H6196"}:
+            wire_range = (6, 254)
+        else:
+            wire_range = (20, 254)
+        if model == "H613E":
+            transform = {
+                None: transform_h613e_percent_packet,
+                (6, 254): transform_h613e_static_packet,
+                (20, 254): transform_h613e_register_20_254_packet,
+            }[wire_range]
+        elif model in {"H613A", "H613B", "H613D"}:
+            transform = {
+                None: transform_brightness_percent_passthrough,
+                (6, 254): transform_brightness_register_6_254,
+                (20, 254): transform_brightness_register_20_254,
+            }[wire_range]
+        else:
+            transform = {
+                None: transform_legacy_generic_rgb_percent_brightness,
+                (6, 254): transform_legacy_generic_rgb_register_6_254,
+                (20, 254): transform_legacy_generic_rgb_register_20_254,
+            }[wire_range]
+        return replace(
+            profile,
+            outbound_transform=transform,
+            brightness_wire_range=wire_range,
+        )
+    if model in {"H6145", "H6146", "H6147", "H6171", "H6184"}:
+        # GoodsType 13: (Telink OR pactType=1) -> 20..254, else
+        # percent.  GoodsType 11 H6184: Telink -> 20..254, else
+        # percent.  Telink needs a valid hardware version (APK
+        # OtaType.parseHardVersion: 7 chars, 3 parts, major "1");
+        # these catalogue profiles read no hardware identity, so
+        # undecidable identity keeps the static fallback -- a
+        # named guess.  Decidable branches are implemented.
+        profile = get_profile(model)
+        telink = _is_telink_hardware(hardware)
+        if model == "H6184":
+            decided = telink
+        elif pact_type == 1:
+            decided = True
+        elif telink is not None and type(pact_type) is int:
+            decided = telink
+        else:
+            decided = None
+        if decided is None:
+            return profile
+        if decided:
+            return replace(
+                profile,
+                outbound_transform=transform_legacy_generic_rgb_register_20_254,
+                brightness_wire_range=(20, 254),
+            )
+        return replace(
+            profile,
+            outbound_transform=transform_legacy_generic_rgb_percent_brightness,
+            brightness_wire_range=None,
+        )
     if model in {"H6182", "H6127"} and hardware:
         # APK 7.6.21 BrightnessConfig SKU map (smali-verified
         # 2026-12-14, audit-corrected): H6182 Telink (versionHard
@@ -5158,7 +5375,7 @@ def device_profile(
         # the read hardware version. Unknown hardware keeps the
         # shipped percent behaviour below -- a named guess, since
         # percent is only APK-proven for non-Telink H6182 units.
-        telink = hardware.split(".")[0] == "1"
+        telink = _is_telink_hardware(hardware) is True
         profile = get_profile(model)
         if model == "H6182" and telink:
             return replace(

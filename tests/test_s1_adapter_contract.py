@@ -751,7 +751,6 @@ class FakeBleCoordinator:
             min_color_temp_kelvin=2000,
             max_color_temp_kelvin=6500,
             video_modes=(),
-            brightness_zero_turns_off=False,
             effect_categories=None,
             effect_families=None,
             command_operations=(),
