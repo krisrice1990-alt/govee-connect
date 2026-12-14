@@ -1,5 +1,5 @@
 {
-  "staging_version": "0.7.3",
+  "staging_version": "0.7.4",
   "apk_catalogue_reported_only": {
     "apk_7_6_21_skus": 655,
     "apk_7_7_10_skus": 662,
@@ -193,8 +193,8 @@
     "derivation": "sensor_family_protocol.SOURCE_ONLY_BOUNDARIES (SKU+feature rows, incl. feature-only gaps on otherwise-live SKUs)"
   },
   "tests": {
-    "test_files": 89,
-    "test_methods": 1444,
+    "test_files": 90,
+    "test_methods": 1453,
     "derivation": "staging tests/test_*.py, `(async )?def test` count at generation time (drifts as tests are added); offline, not hardware proof"
   },
   "arithmetic_check": "223 evidenced-wired + 369 catalogue-basic + 15 no-live-local = 607 known SKUs; + 1 alias token = 608 tokens"

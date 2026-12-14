@@ -3272,7 +3272,7 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB
+- BLE/local code present: profile-declared light commands: brightness, power, scene, static; RGB; scenes (profile qualified)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
@@ -3284,7 +3284,7 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB
+- BLE/local code present: profile-declared light commands: brightness, power, scene, static; RGB; scenes (profile qualified)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
@@ -3308,7 +3308,7 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB
+- BLE/local code present: profile-declared light commands: brightness, power, scene, static; RGB; scenes (profile qualified)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
@@ -3320,7 +3320,7 @@ settings are not excluded merely because the app configures them.
 
 - APK: 7.6.21:categories.json,localSkuComponentConfigs.json,sku_ic.json | 7.7.10:categories.json,localSkuComponentConfigs.json,sku_ic.json
 - Implementation bucket: EXPLICIT_BLE_LIGHT
-- BLE/local code present: profile-declared light commands: brightness, power, static; RGB; Kelvin 2000-9000
+- BLE/local code present: profile-declared light commands: brightness, power, scene, static; RGB; Kelvin 2000-9000; scenes (profile qualified)
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage

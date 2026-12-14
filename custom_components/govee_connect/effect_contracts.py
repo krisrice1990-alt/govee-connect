@@ -436,6 +436,34 @@ _RELEASE_CAPABILITY_BASE: Final = (
 
 
 RELEASE_CAPABILITY_CONTRACT: Final = (
+    # H613A/B/D/E selector scenes only (9 scene_type-0 codes; param
+    # scenes gated off, A3 upload unproven for these SKUs).
+    # Selection-only, not physically validated, no readback claim.
+    *(
+        _capability(
+            model,
+            _W.NATIVE_SCENES,
+            "Scenes",
+            "scene_builtin",
+            _R.HOME_ASSISTANT_CONTROL,
+            _S.NATIVE_EFFECT_SELECTION,
+            _V.SELECTION_ONLY,
+            _P.NOT_VALIDATED,
+            _E.STRUCTURAL,
+        )
+        for model in ("H613A", "H613B", "H613D")
+    ),
+    _capability(
+        "H613E",
+        _W.NATIVE_SCENES,
+        "Scenes",
+        "scene_builtin",
+        _R.HOME_ASSISTANT_CONTROL,
+        _S.NATIVE_EFFECT_SELECTION,
+        _V.SELECTION_ONLY,
+        _P.NOT_VALIDATED,
+        _E.STRUCTURAL,
+    ),
     *(capability for capability in _RELEASE_CAPABILITY_BASE if capability.model == "H6046"),
     *(
         _capability(
@@ -889,7 +917,7 @@ def profile_supports_workflow(profile: ModelProfile, workflow: CapabilityWorkflo
 def require_effect_route(
     model: str,
     workflow: CapabilityWorkflow,
-    grammars: tuple[str, ...] = ("H6046", "H617A", "H6199", "H6099", "H6179", "H60A6"),
+    grammars: tuple[str, ...] = ("H6046", "H617A", "H6199", "H6099", "H6179", "H60A6", "H613839"),
     *,
     profile: ModelProfile | None = None,
 ) -> str:

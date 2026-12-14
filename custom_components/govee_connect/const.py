@@ -1290,11 +1290,21 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
     # APK 7.6.21 h613839 family: SkuH613A extends SkuH6138 and
     # Sku.getBrightnessRange() is {6, 254} (BrightnessConfig v2
     # agrees); the wire byte is a raw register, not percent.
+    # Effects (2026-12-14): same h613839 selector evidence as
+    # H613E (SkuH613A extends SkuH6138, goodsType 39); Govee's
+    # public H613A library on disk is byte-identical to H613E's
+    # (82 scenes). 9 scene_type-0 selector scenes enabled; 73
+    # param scenes gated off (A3 upload unproven). Optimistic
+    # state only, no readback claim, untested on hardware.
     "H613A": ModelProfile(
         "H613A LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H600A",
-        command_operations=frozenset({"power", "brightness", "static"}),
+        effect_grammar="H613839",
+        command_operations=frozenset({"power", "brightness", "static", "scene"}),
+        supports_scenes=True,
+        scene_catalogue_sku="H613A",
+        scene_codes=frozenset({0, 1, 4, 5, 7, 8, 9, 10, 16}),
         outbound_transform=transform_brightness_register_6_254,
         brightness_wire_range=(6, 254),
         supports_rgb=True,
@@ -1304,11 +1314,21 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
     # APK 7.6.21 h613839 family: SkuH613B extends SkuH6138 and
     # Sku.getBrightnessRange() is {6, 254} (BrightnessConfig v2
     # agrees); the wire byte is a raw register, not percent.
+    # Effects (2026-12-14): same h613839 selector evidence as
+    # H613E (SkuH613B extends SkuH6138, goodsType 39); Govee's
+    # public H613B library on disk is byte-identical to H613E's
+    # (82 scenes). 9 scene_type-0 selector scenes enabled; 73
+    # param scenes gated off (A3 upload unproven). Optimistic
+    # state only, no readback claim, untested on hardware.
     "H613B": ModelProfile(
         "H613B LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H600A",
-        command_operations=frozenset({"power", "brightness", "static"}),
+        effect_grammar="H613839",
+        command_operations=frozenset({"power", "brightness", "static", "scene"}),
+        supports_scenes=True,
+        scene_catalogue_sku="H613B",
+        scene_codes=frozenset({0, 1, 4, 5, 7, 8, 9, 10, 16}),
         outbound_transform=transform_brightness_register_6_254,
         brightness_wire_range=(6, 254),
         supports_rgb=True,
@@ -1318,11 +1338,21 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
     # APK 7.6.21 h613839 family: SkuH613D extends SkuH6138 and
     # Sku.getBrightnessRange() is {6, 254} (BrightnessConfig v2
     # agrees); the wire byte is a raw register, not percent.
+    # Effects (2026-12-14): same h613839 selector evidence as
+    # H613E (SkuH613D extends SkuH6138, goodsType 39); Govee's
+    # public H613D library on disk is byte-identical to H613E's
+    # (82 scenes). 9 scene_type-0 selector scenes enabled; 73
+    # param scenes gated off (A3 upload unproven). Optimistic
+    # state only, no readback claim, untested on hardware.
     "H613D": ModelProfile(
         "H613D LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H600A",
-        command_operations=frozenset({"power", "brightness", "static"}),
+        effect_grammar="H613839",
+        command_operations=frozenset({"power", "brightness", "static", "scene"}),
+        supports_scenes=True,
+        scene_catalogue_sku="H613D",
+        scene_codes=frozenset({0, 1, 4, 5, 7, 8, 9, 10, 16}),
         outbound_transform=transform_brightness_register_6_254,
         brightness_wire_range=(6, 254),
         supports_rgb=True,
@@ -1456,15 +1486,31 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
     # H613E is a bounded legacy-0D profile. Its APK-derived RGB and Kelvin
     # payloads exactly match H600A's whole-bulb static envelope, but its
     # AA 05 00 reply is a write acknowledgement rather than a state update.
-    # Do not borrow H600A's status/effect grammar or scene catalogue.
-    # Brightness is the APK 6..254 register (h613e_protocol), not the
-    # H600A percentage byte, and native Kelvin is an arbitrary integer
-    # with a curve companion, not H600A's 100 K table grid.
+    # Do not borrow H600A's status grammar. Brightness is pact-dependent
+    # (h613e_protocol), not the H600A percentage byte, and native Kelvin
+    # is an arbitrary integer with a curve companion, not H600A's 100 K
+    # table grid.
+    # Effects (2026-12-14, R6): APK h613839 SubModeScenes serializes
+    # submode 04 + little-endian two-byte scene selector
+    # (ble/SubModeScenes.java getWriteBytes, BleUtil.getSignedBytesFor2
+    # hFirst=false); ScenesV0 legacy set {4,5,7,8,9,16,10}
+    # (adjust/ScenesV0.java) and Support.getScenes version 1 =
+    # RgbScenesV1/ScenesM server catalogue. The shipped catalogue is
+    # Govee's public H613E library (82 scenes, fetched 2026-11-01):
+    # 9 scene_type-0 selector scenes are enabled; the 73 scene_type-1
+    # param scenes stay gated off -- their A3 companion upload is not
+    # proven for this SKU/revision on evidence on disk. No effect
+    # readback is claimed (state readback still missing); effect state
+    # is optimistic only. Untested on the strip until Kris's live test.
     "H613E": ModelProfile(
         "H613E LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H600A",
-        command_operations=frozenset({"power", "brightness", "static"}),
+        effect_grammar="H613839",
+        command_operations=frozenset({"power", "brightness", "static", "scene"}),
+        supports_scenes=True,
+        scene_catalogue_sku="H613E",
+        scene_codes=frozenset({0, 1, 4, 5, 7, 8, 9, 10, 16}),
         outbound_transform=transform_h613e_static_packet,
         brightness_wire_range=(6, 254),
         legacy_0d_arbitrary_kelvin=True,

@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.7.3. Devices that
+**Local first, cloud second.** Version 0.7.4. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -36,7 +36,7 @@ continuously, not just at setup, and devices newly added to
 your Govee account are picked up on a periodic refresh. Cloud
 is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 
-> **Regular release, experimental per device.** Version 0.7.3 is
+> **Regular release, experimental per device.** Version 0.7.4 is
 > published for general use on explicitly qualified
 > devices only: the models and transports listed in
 > [docs/SUPPORT.md](docs/SUPPORT.md) and
@@ -91,6 +91,19 @@ turn-on / 1%-brightness fixes. H613E state readback and effects
 remain missing. Still experimental per device; nothing here is
 hardware-proven. See
 [docs/APK-VERIFICATION-2026-12-13.md](docs/APK-VERIFICATION-2026-12-13.md).
+
+Version 0.7.4: selector-scene effects for H613A, H613B, H613D
+and H613E — the 9 scene_type-0 scenes from each model's own
+Govee public library (Sunrise, Sunset, Movie, Dating, Romantic,
+Twinkle, Candlelight, Breathe, Energetic; the four libraries on
+disk are byte-identical) via the APK h613839 scene selector
+frame. The other 73 library scenes need a parameter upload that
+is not proven for these SKUs, so they stay off rather than
+guessed; music modes and state readback also remain missing.
+Effect state is optimistic only (no readback yet) and untested
+on a real strip. H613C/H613F have no library on disk and get no
+effects. Still experimental per device; nothing here is
+hardware-proven.
 
 Version 0.7.1: H613E brightness now uses
 the APK 6–254 register conversion instead of a percentage byte; the
