@@ -168,7 +168,7 @@ _mod(
     "homeassistant.components.sensor",
     SensorEntity=type("SensorEntity", (), {}),
     SensorDeviceClass=enum.StrEnum(
-        "SensorDeviceClass", {"ENUM": "enum", "TEMPERATURE": "temperature"}
+        "SensorDeviceClass", {"ENUM": "enum", "TEMPERATURE": "temperature", "SIGNAL_STRENGTH": "signal_strength"}
     ),
 )
 _mod(

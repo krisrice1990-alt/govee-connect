@@ -286,15 +286,17 @@ class GenericProfileResolutionTests(unittest.TestCase):
         # keyword may appear in it.
         self.assertEqual(set(GENERIC_KWARGS), {
             "support_quality", "command_grammar", "command_operations",
-            "outbound_transform", "supports_rgb", "whole_device_mask",
-            "connection_idle_timeout",
+            "outbound_transform", "brightness_wire_range", "supports_rgb",
+            "whole_device_mask", "connection_idle_timeout",
         })
         self.assertEqual(GENERIC_KWARGS["support_quality"], "CATALOGUE_DERIVED")
         self.assertEqual(GENERIC_KWARGS["command_grammar"], "H617A")
         self.assertEqual(GENERIC_KWARGS["command_operations"],
                          frozenset({"power", "brightness", "static"}))
-        self.assertEqual(GENERIC_KWARGS["outbound_transform"],
-                         "transform_legacy_generic_rgb_raw_brightness")
+        # Per-SKU APK brightness unit selection (register/percent/raw);
+        # still no CT/music/effect/status/scene semantics in the row.
+        self.assertIn("_catalogue_brightness_transform",
+                      GENERIC_KWARGS["outbound_transform"])
         self.assertIs(GENERIC_KWARGS["supports_rgb"], True)
         self.assertEqual(GENERIC_KWARGS["whole_device_mask"], 0x7FFF)
         self.assertEqual(GENERIC_KWARGS["connection_idle_timeout"], 3.0)

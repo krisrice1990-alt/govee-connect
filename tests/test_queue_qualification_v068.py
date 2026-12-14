@@ -53,9 +53,9 @@ def _frame(prefix_hex: str) -> bytes:
 
 
 # Hand-derived: 33 04 c8 + 16 zeros + XOR(33,04,c8)=ff
-BRIGHT_200 = "3304c8" + "00" * 16 + "ff"
+BRIGHT_255 = "3304ff" + "00" * 16 + "c8"  # above declared 6..254 register
 # aa 04 c8 + 16 zeros + XOR(aa,04,c8)=66
-ST_BRIGHT_200 = "aa04c8" + "00" * 16 + "66"
+ST_BRIGHT_255 = "aa04ff" + "00" * 16 + "51"
 # 0x02 colour-effect (existing fixture shape)
 EFFECT_RED = "330502ff000001000000000000000000000000ca"
 # Configured strings: 33 0f <count> + 16 zeros + XOR
@@ -103,14 +103,15 @@ class H6181QualificationTests(unittest.TestCase):
             adapter.build_brightness(50, "H6138", profile=profile).hex(),
             "330432" + "00" * 16 + "05",
         )
-        # Raw register >100 refused at packet gate and parse layers.
+        # Raw register above the declared APK 6..254 range refused
+        # at packet gate and parse layers; 200 is a valid register.
         with self.assertRaises(ValueError):
-            adapter.require_profile_packet(_frame(BRIGHT_200), profile)
+            adapter.require_profile_packet(_frame(BRIGHT_255), profile)
         self.assertIsNone(
-            adapter.parse_command(_frame(BRIGHT_200), "H6138", profile=profile)
+            adapter.parse_command(_frame(BRIGHT_255), "H6138", profile=profile)
         )
         self.assertIsNone(
-            adapter.parse_status(_frame(ST_BRIGHT_200), "H6138", profile=profile)
+            adapter.parse_status(_frame(ST_BRIGHT_255), "H6138", profile=profile)
         )
 
     def test_colour_effect_branch_gated_static_still_works(self):

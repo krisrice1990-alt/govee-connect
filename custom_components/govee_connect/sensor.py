@@ -1,9 +1,10 @@
-"""Camera register diagnostic, independent of light availability."""
+"""Sensor entities, including the Bluetooth signal-strength diagnostic."""
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import GoveeBLEConfigEntry
 from .appliance_coordinator import GoveeApplianceCoordinator
@@ -49,6 +50,7 @@ from .sensor_protocol import (
     probe_count,
 )
 from .effect_contracts import CapabilityState
+from .signal_strength import SignalStrengthTracker
 from .entity import GoveeBLEEntity
 from .video_applicability import h6199_camera_controls_state
 
@@ -67,7 +69,9 @@ async def async_setup_entry(
     from .h5199_coordinator import H5199Coordinator
     if isinstance(coordinator, H5199Coordinator):
         from .h5199_entities import sensor_entities
-        async_add_entities(sensor_entities(coordinator))
+        async_add_entities(
+            [*sensor_entities(coordinator), GoveeSignalStrengthSensor(coordinator)]
+        )
         return
     if isinstance(coordinator, GoveeGatewayCoordinator):
         # Gateway sub-device entities are created as their readings
@@ -144,9 +148,11 @@ async def async_setup_entry(
             if new:
                 async_add_entities(new)
 
+        async_add_entities([GoveeSignalStrengthSensor(coordinator)])
         add_gateway_entities()
         entry.async_on_unload(coordinator.async_add_listener(add_gateway_entities))
     elif isinstance(coordinator, GoveePassiveSensorCoordinator):
+        async_add_entities([GoveeSignalStrengthSensor(coordinator, connectable=False)])
         if coordinator.model in FAMILY_SENSOR_MODELS:
             # H5107/H5109/H5310/H5127: entities are created as data
             # actually arrives (advertisement slots, ingested exact
@@ -249,8 +255,14 @@ async def async_setup_entry(
                     coordinator, "plug_power_factor_pct",
                     "Power Factor", "%"),
             ])
+        entities.append(GoveeSignalStrengthSensor(coordinator))
         async_add_entities(entities)
         return
+    if not isinstance(coordinator, GoveeBLECoordinator):
+        return
+    # Every Bluetooth light gets the signal-strength diagnostic;
+    # H6199 additionally gets its camera register when qualified.
+    async_add_entities([GoveeSignalStrengthSensor(coordinator)])
     if coordinator.model != "H6199":
         return
     added = False
@@ -263,6 +275,143 @@ async def async_setup_entry(
 
     add_qualified()
     entry.async_on_unload(coordinator.async_add_listener(add_qualified))
+
+
+class GoveeSignalStrengthSensor(CoordinatorEntity, SensorEntity):
+    """Diagnostic Bluetooth advertisement RSSI for one BLE device.
+
+    Fed only by Home Assistant Bluetooth advertisement callbacks
+    (local adapter / ESPHome proxies); no GATT connection or control
+    packet is opened for a reading, and no cloud source is used.
+    Advertisement RSSI is the receiving scanner's measurement, not
+    the RSSI of any GATT connection.  Selection, throttling and
+    stale expiry live in signal_strength.SignalStrengthTracker.
+    LAN/Wi-Fi and cloud devices get no such entity: their protocols
+    in this integration supply no real signal-strength field, and
+    none is inferred from latency or Bluetooth.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "Signal Strength"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.SIGNAL_STRENGTH
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "dBm"
+
+    def __init__(self, coordinator, *, connectable: bool = True) -> None:
+        super().__init__(coordinator)
+        self._connectable = connectable
+        self._tracker = SignalStrengthTracker()
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}_signal_strength"
+        )
+        self._attr_device_info = coordinator.device_info
+
+    # Signal availability is the tracker's freshness, not the light's:
+    # a stale advertisement expires this sensor to unavailable even
+    # while other entities retain their last known state.
+    @property
+    def available(self) -> bool:
+        import time
+
+        return self._tracker.selected(time.monotonic()) is not None
+
+    @property
+    def native_value(self) -> int | None:
+        import time
+
+        reading = self._tracker.selected(time.monotonic())
+        return reading.rssi_dbm if reading is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        import time
+        from datetime import datetime, timezone
+
+        now = time.monotonic()
+        reading = self._tracker.selected(now)
+        if reading is None:
+            return {"measurement_type": "bluetooth_advertisement"}
+        return {
+            "measurement_type": "bluetooth_advertisement",
+            "receiver": reading.source,
+            "last_seen": datetime.fromtimestamp(
+                reading.received_wall, tz=timezone.utc
+            ).isoformat(),
+            "age_seconds": round(now - reading.received_monotonic, 1),
+            "receivers": {
+                item.source: item.rssi_dbm
+                for item in self._tracker.fresh_readings(now)
+            },
+        }
+
+    def _handle_coordinator_update(self) -> None:
+        # Coordinator refreshes do not carry RSSI; advertisement
+        # callbacks and the expiry tick own this entity's writes, so
+        # the write throttle cannot be bypassed by light updates.
+        return
+
+    def _ingest_service_info(self, service_info) -> None:
+        import time
+
+        if service_info is None:
+            return
+        now_wall = time.time()
+        seen_wall = getattr(service_info, "time", None)
+        if isinstance(seen_wall, (int, float)) and seen_wall > 0:
+            age = max(0.0, now_wall - float(seen_wall))
+            received_wall = float(seen_wall)
+        else:
+            age = 0.0
+            received_wall = now_wall
+        if self._tracker.ingest(
+            getattr(service_info, "rssi", None),
+            getattr(service_info, "source", None),
+            now_monotonic=time.monotonic() - age,
+            now_wall=received_wall,
+        ):
+            self.async_write_ha_state()
+
+    async def async_added_to_hass(self) -> None:
+        added = getattr(super(), "async_added_to_hass", None)
+        if added is not None:
+            await added()
+        import time
+        from datetime import timedelta
+
+        from homeassistant.components import bluetooth
+        from homeassistant.helpers.event import async_track_time_interval
+
+        address = self.coordinator.address
+        # Seed from HA's last sighting only if it is still fresh; the
+        # tracker expires it on the same stale rule as live callbacks.
+        self._ingest_service_info(
+            bluetooth.async_last_service_info(
+                self.hass, address, connectable=self._connectable
+            )
+        )
+
+        def _on_advertisement(service_info, _change) -> None:
+            self._ingest_service_info(service_info)
+
+        self.async_on_remove(
+            bluetooth.async_register_callback(
+                self.hass,
+                _on_advertisement,
+                bluetooth.BluetoothCallbackMatcher(
+                    address=address, connectable=self._connectable
+                ),
+                bluetooth.BluetoothScanningMode.PASSIVE,
+            )
+        )
+
+        def _on_tick(_now) -> None:
+            if self._tracker.check_expiry(time.monotonic()):
+                self.async_write_ha_state()
+
+        self.async_on_remove(
+            async_track_time_interval(self.hass, _on_tick, timedelta(seconds=30))
+        )
 
 
 class GoveeBLECameraStatus(GoveeBLEEntity, SensorEntity):

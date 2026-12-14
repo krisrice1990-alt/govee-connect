@@ -48,11 +48,64 @@ def transform_legacy_generic_rgb_raw_brightness(packet: bytes) -> bytes:
     an unsigned 0..255 byte. Power frames already share the same envelope.
     """
     if len(packet) == 20 and packet[:3] == b"\x33\x05\x15":
+        return _legacy_generic(packet, None)
+    return _scale_brightness_to_255(packet)
+
+
+def _brightness_register(packet: bytes, low: int, high: int) -> bytes:
+    """Encode semantic percent 1..100 as an APK raw brightness register.
+
+    Govee Home 7.6.21 NumUtil.calculateProgress(max, min, percent) is
+    ``(int)(min + (percent - 1) * ((max - min + 3) / 100.0f))``.
+    The integer form below is exact for the evidenced ranges
+    (6..254, 20..254, 40..254).  Percent 0 and non-brightness frames
+    pass through: 0 keeps power-off semantics, it is not a register.
+    """
+    if (
+        len(packet) != 20
+        or packet[:2] != b"\x33\x04"
+        or not 1 <= packet[2] <= 100
+        or any(packet[3:19])
+    ):
+        return packet
+    frame = bytearray(packet)
+    frame[2] = (low * 100 + (packet[2] - 1) * (high - low + 3)) // 100
+    return _resign(frame)
+
+
+def transform_brightness_register_6_254(packet: bytes) -> bytes:
+    """APK 6..254 brightness register (e.g. h613839/h6159 families)."""
+    return _brightness_register(packet, 6, 254)
+
+
+def _legacy_generic(packet: bytes, register: tuple[int, int] | None) -> bytes:
+    """Legacy-generic static rewrite plus its evidenced brightness unit."""
+    if len(packet) == 20 and packet[:3] == b"\x33\x05\x15":
         frame = bytearray(packet)
         red, green, blue = frame[4:7]
         frame[2:19] = bytes((0x02, red, green, blue)) + bytes(13)
         return _resign(frame)
-    return _scale_brightness_to_255(packet)
+    if register is None:
+        # APK percent-passthrough range {1, 100}: brightness byte is
+        # already the percent; only the static envelope is rewritten.
+        return packet
+    return _brightness_register(packet, *register)
+
+
+def transform_legacy_generic_rgb_register_6_254(packet: bytes) -> bytes:
+    return _legacy_generic(packet, (6, 254))
+
+
+def transform_legacy_generic_rgb_register_20_254(packet: bytes) -> bytes:
+    return _legacy_generic(packet, (20, 254))
+
+
+def transform_legacy_generic_rgb_register_40_254(packet: bytes) -> bytes:
+    return _legacy_generic(packet, (40, 254))
+
+
+def transform_legacy_generic_rgb_percent_brightness(packet: bytes) -> bytes:
+    return _legacy_generic(packet, None)
 
 
 def transform_h3001_encrypted_static(packet: bytes) -> bytes:

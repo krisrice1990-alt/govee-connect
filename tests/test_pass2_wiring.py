@@ -115,7 +115,7 @@ _mod("homeassistant.components.switch",
 _mod("homeassistant.components.sensor",
      SensorEntity=type("SensorEntity", (), {}),
      SensorDeviceClass=enum.StrEnum(
-         "SensorDeviceClass", {"ENUM": "enum", "TEMPERATURE": "temperature"}))
+         "SensorDeviceClass", {"ENUM": "enum", "TEMPERATURE": "temperature", "SIGNAL_STRENGTH": "signal_strength"}))
 _mod("homeassistant.components.binary_sensor",
      BinarySensorEntity=type("BinarySensorEntity", (), {}),
      BinarySensorDeviceClass=enum.StrEnum(

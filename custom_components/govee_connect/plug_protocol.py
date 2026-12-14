@@ -47,6 +47,7 @@ import binascii
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 SERVICE_UUID = "00010203-0405-0607-0809-0a0b0c0d1910"
 CHARACTERISTIC_UUID = "00010203-0405-0607-0809-0a0b0c0d2b11"
@@ -412,6 +413,44 @@ class MatterRoutingDecision:
     suppress_basic_switch: bool
     matter_preferred: bool
     guidance: str
+
+
+def matter_same_device_in_registry(
+    registry: Any,
+    wanted_mac: str,
+    *,
+    mac_connection_kind: str,
+    get_entry: Any,
+) -> bool:
+    """True when a Matter config entry owns a device with this MAC.
+
+    Uses the supported device-registry connection lookup; falls back
+    to supported registry iteration on registries without it.  The
+    deprecated ``registry.devices.values()`` mapping access (removal
+    in HA 2027.9) is not used.
+    """
+    wanted = wanted_mac.strip().lower()
+    lookup = getattr(registry, "async_get_device_by_connection", None)
+    if callable(lookup):
+        device = lookup((mac_connection_kind, wanted))
+        devices = [device] if device is not None else []
+    else:
+        devices = [
+            device
+            for device in registry.devices
+            if wanted
+            in {
+                str(value).strip().lower()
+                for kind, value in device.connections
+                if kind == mac_connection_kind
+            }
+        ]
+    for device in devices:
+        for entry_id in device.config_entries:
+            entry = get_entry(entry_id)
+            if entry is not None and entry.domain == "matter":
+                return True
+    return False
 
 
 def matter_routing_decision(

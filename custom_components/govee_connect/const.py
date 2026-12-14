@@ -9,8 +9,13 @@ from typing import Any
 from .h613e_protocol import transform_h613e_static_packet
 from .h6199_calibration import WHITE_BALANCE_POSITIONS
 from .legacy_family_protocol import (
+    transform_brightness_register_6_254,
     transform_extended_rgb_raw_brightness,
+    transform_legacy_generic_rgb_percent_brightness,
     transform_legacy_generic_rgb_raw_brightness,
+    transform_legacy_generic_rgb_register_20_254,
+    transform_legacy_generic_rgb_register_40_254,
+    transform_legacy_generic_rgb_register_6_254,
     transform_h3001_encrypted_static,
     transform_legacy_0d_percent_brightness,
     transform_legacy_0d_raw_brightness,
@@ -601,6 +606,11 @@ class ModelProfile:
     kelvin_direct_rgb: tuple[int, int, int] = (0, 0, 0)
     kelvin_companion_uses_table: bool = False
     color_temp_step_kelvin: int = 1
+    # Legacy-0D native-white field carries an arbitrary integer Kelvin
+    # (1 K step) with a curve-derived companion RGB, instead of the
+    # whole-bulb grammar's 100 K table grid.  H613E only; the profile
+    # must carry the outbound transform that applies the companion.
+    legacy_0d_arbitrary_kelvin: bool = False
     supports_custom_effects: bool = False
     supports_scenes: bool = False
     supports_video_mode: bool = False
@@ -713,6 +723,13 @@ class ModelProfile:
             raise ValueError("restarting settings must be declared boolean controls")
         if type(self.color_temp_step_kelvin) is not int or self.color_temp_step_kelvin < 1:
             raise ValueError("Kelvin step must be a positive integer")
+        if self.legacy_0d_arbitrary_kelvin and (
+            self.color_temp_step_kelvin != 1 or self.outbound_transform is None
+        ):
+            raise ValueError(
+                "arbitrary-Kelvin legacy-0D profiles need a 1 K step and "
+                "the outbound transform that applies the companion RGB"
+            )
         if len(self.kelvin_direct_rgb) != 3 or any(
             type(channel) is not int or not 0 <= channel <= 255 for channel in self.kelvin_direct_rgb
         ):
@@ -1255,32 +1272,44 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         whole_device_mask=1,
         connection_idle_timeout=3.0,
     ),
+    # APK 7.6.21 h613839 family: SkuH613A extends SkuH6138 and
+    # Sku.getBrightnessRange() is {6, 254} (BrightnessConfig v2
+    # agrees); the wire byte is a raw register, not percent.
     "H613A": ModelProfile(
         "H613A LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H600A",
         command_operations=frozenset({"power", "brightness", "static"}),
-        outbound_transform=transform_legacy_0d_percent_brightness,
+        outbound_transform=transform_brightness_register_6_254,
+        brightness_wire_range=(6, 254),
         supports_rgb=True,
         whole_device_mask=1,
         connection_idle_timeout=3.0,
     ),
+    # APK 7.6.21 h613839 family: SkuH613B extends SkuH6138 and
+    # Sku.getBrightnessRange() is {6, 254} (BrightnessConfig v2
+    # agrees); the wire byte is a raw register, not percent.
     "H613B": ModelProfile(
         "H613B LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H600A",
         command_operations=frozenset({"power", "brightness", "static"}),
-        outbound_transform=transform_legacy_0d_percent_brightness,
+        outbound_transform=transform_brightness_register_6_254,
+        brightness_wire_range=(6, 254),
         supports_rgb=True,
         whole_device_mask=1,
         connection_idle_timeout=3.0,
     ),
+    # APK 7.6.21 h613839 family: SkuH613D extends SkuH6138 and
+    # Sku.getBrightnessRange() is {6, 254} (BrightnessConfig v2
+    # agrees); the wire byte is a raw register, not percent.
     "H613D": ModelProfile(
         "H613D LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H600A",
         command_operations=frozenset({"power", "brightness", "static"}),
-        outbound_transform=transform_legacy_0d_percent_brightness,
+        outbound_transform=transform_brightness_register_6_254,
+        brightness_wire_range=(6, 254),
         supports_rgb=True,
         whole_device_mask=1,
         connection_idle_timeout=3.0,
@@ -1413,12 +1442,17 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
     # payloads exactly match H600A's whole-bulb static envelope, but its
     # AA 05 00 reply is a write acknowledgement rather than a state update.
     # Do not borrow H600A's status/effect grammar or scene catalogue.
+    # Brightness is the APK 6..254 register (h613e_protocol), not the
+    # H600A percentage byte, and native Kelvin is an arbitrary integer
+    # with a curve companion, not H600A's 100 K table grid.
     "H613E": ModelProfile(
         "H613E LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H600A",
         command_operations=frozenset({"power", "brightness", "static"}),
         outbound_transform=transform_h613e_static_packet,
+        brightness_wire_range=(6, 254),
+        legacy_0d_arbitrary_kelvin=True,
         write_with_response=True,
         connection_settle_seconds=0.7,
         subscribe_all_control_notifications=True,
@@ -2677,6 +2711,54 @@ MODEL_PROFILES["H615B"] = ModelProfile(
     connection_idle_timeout=3.0,
 )
 
+# APK 7.6.21 brightness units for catalogue rows where the evidence is
+# unconditional and uncontradicted: BrightnessConfig per-SKU version
+# assignments (v2=6..254, v0=20..254, v3=40..254, v1=percent) and/or
+# the legacy family getBrightnessRange / fixed calculateProgress
+# callers.  Conditional (Telink/versionHard/pact) and directly
+# conflicting assignments are deliberately NOT in these sets; they
+# stay on the catalogue raw byte and are listed as unresolved in
+# docs/APK-VERIFICATION-2026-12-13.md.  Catalogue-derived support
+# quality is unchanged: a corrected brightness unit is not per-model
+# wire proof for the rest of the profile.
+_APK_CATALOGUE_BRIGHTNESS_6_254 = frozenset({
+    "H6110", "H613C", "H613F", "H6141", "H6142", "H614A",
+    "H6154", "H6195", "H6196",
+})
+_APK_CATALOGUE_BRIGHTNESS_20_254 = frozenset({
+    "H6085", "H6104", "H6105", "H6107", "H6109", "H6113", "H6114",
+    "H6118", "H6129", "H6145", "H6146", "H6147", "H6160", "H6165",
+    "H6166", "H6171", "H6185", "H6188", "H6194", "H7308", "H7310",
+    "H7311", "H7312", "H7313", "H7315", "H7317", "H7318",
+})
+_APK_CATALOGUE_BRIGHTNESS_40_254 = frozenset({"H7001", "H7023"})
+_APK_CATALOGUE_BRIGHTNESS_PERCENT = frozenset({
+    "H6086", "H6089", "H7022", "H7024",
+})
+
+
+def _catalogue_brightness_transform(model: str):
+    if model in _APK_CATALOGUE_BRIGHTNESS_6_254:
+        return transform_legacy_generic_rgb_register_6_254
+    if model in _APK_CATALOGUE_BRIGHTNESS_20_254:
+        return transform_legacy_generic_rgb_register_20_254
+    if model in _APK_CATALOGUE_BRIGHTNESS_40_254:
+        return transform_legacy_generic_rgb_register_40_254
+    if model in _APK_CATALOGUE_BRIGHTNESS_PERCENT:
+        return transform_legacy_generic_rgb_percent_brightness
+    return transform_legacy_generic_rgb_raw_brightness
+
+
+def _catalogue_brightness_wire_range(model: str):
+    if model in _APK_CATALOGUE_BRIGHTNESS_6_254:
+        return (6, 254)
+    if model in _APK_CATALOGUE_BRIGHTNESS_20_254:
+        return (20, 254)
+    if model in _APK_CATALOGUE_BRIGHTNESS_40_254:
+        return (40, 254)
+    return None
+
+
 MODEL_PROFILES.update(
     {
         model: ModelProfile(
@@ -2692,7 +2774,8 @@ MODEL_PROFILES.update(
             support_quality=SupportQuality.CATALOGUE_DERIVED,
             command_grammar="H617A",
             command_operations=frozenset({"power", "brightness", "static"}),
-            outbound_transform=transform_legacy_generic_rgb_raw_brightness,
+            outbound_transform=_catalogue_brightness_transform(model),
+            brightness_wire_range=_catalogue_brightness_wire_range(model),
             supports_rgb=True,
             whole_device_mask=0x7FFF,
             connection_idle_timeout=3.0,
@@ -4150,11 +4233,15 @@ MODEL_PROFILES["H6093"] = ModelProfile(
 #   has no repo codec, so custom/DIY effect uploads and the music
 #   palette upload hippo requires before the selector stay refused;
 #   music is selector-only (0x13) and scenes are selector activations.
-# - brightness_wire_range: hippo sets none on any H6181-family profile,
-#   so the HA percent passes straight through as the raw register byte
-#   (h6181_command_write.ksy doc); H6182's Telink 20..254 register is
-#   not encoded because no wired profile evidences that range, and a
-#   readback register above 100 is rejected, not misread.
+# - brightness_wire_range: hippo sets none, but APK 7.6.21 qualifies
+#   H6138/H6139 (h613839 Sku.getBrightnessRange {6, 254}) and H6159
+#   (h6159 Sku range split; BrightnessConfig v2 agrees for all
+#   three), so those three encode the 6..254 register and decode
+#   readback through it.  H6182 stays unqualified: legacy fixed
+#   20..254 conflicts with BrightnessConfig Telink-conditional
+#   20..254/percent and no Telink identity is wired, so its percent
+#   passes through and a readback register above 100 is rejected,
+#   not misread (docs/APK-VERIFICATION-2026-12-13.md).
 # - music_upload_before_selector / music_requires_upload_ack /
 #   music_params_require_activation: False here because the companion
 #   upload they gate does not exist in this repo.
@@ -4172,6 +4259,8 @@ MODEL_PROFILES["H6138"] = ModelProfile(
     command_grammar="H6181",
     command_ack_grammar="H6181",
     status_grammar="H6139",
+    outbound_transform=transform_brightness_register_6_254,
+    brightness_wire_range=(6, 254),
     command_operations=frozenset({"power", "brightness", "static", "scene", "diy", "music"}),
     read_domains=frozenset(
         {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE, ReadDomain.FIRMWARE, ReadDomain.HARDWARE}
@@ -4217,6 +4306,8 @@ MODEL_PROFILES["H6139"] = ModelProfile(
     command_grammar="H6181",
     command_ack_grammar="H6181",
     status_grammar="H6139",
+    outbound_transform=transform_brightness_register_6_254,
+    brightness_wire_range=(6, 254),
     command_operations=frozenset({"power", "brightness", "static", "scene", "diy", "music"}),
     read_domains=frozenset(
         {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE, ReadDomain.FIRMWARE, ReadDomain.HARDWARE}
@@ -4262,6 +4353,8 @@ MODEL_PROFILES["H6159"] = ModelProfile(
     command_grammar="H6181",
     command_ack_grammar="H6181",
     status_grammar="H6159",
+    outbound_transform=transform_brightness_register_6_254,
+    brightness_wire_range=(6, 254),
     command_operations=frozenset({"power", "brightness", "static", "scene", "diy", "music"}),
     read_domains=frozenset(
         {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE, ReadDomain.FIRMWARE, ReadDomain.HARDWARE}

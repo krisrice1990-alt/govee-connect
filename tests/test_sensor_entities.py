@@ -76,7 +76,7 @@ def _install_stubs():
     """Install HA + heavy-sibling stubs; return sys.modules keys added."""
     sensor_dc = enum.Enum(
         "SensorDeviceClass",
-        "TEMPERATURE HUMIDITY BATTERY CO2 PM25 ENUM",
+        "TEMPERATURE HUMIDITY BATTERY CO2 PM25 ENUM SIGNAL_STRENGTH",
     )
     binary_dc = enum.Enum(
         "BinarySensorDeviceClass",
@@ -270,8 +270,13 @@ class FamilyEntityTestCase(unittest.TestCase):
 class H5107EntityTests(FamilyEntityTestCase):
     def test_entities_created_from_advertisement_two_slots(self):
         self.setUp("H5107")
-        # Nothing speculative before any advertisement.
-        self.assertEqual((self.sensors, self.binaries), ([], []))
+        # Nothing speculative before any advertisement, apart from
+        # the always-present signal-strength diagnostic.
+        self.assertEqual(
+            [e._attr_unique_id for e in self.sensors],
+            ["aabbccddeeff_signal_strength"],
+        )
+        self.assertEqual(self.binaries, [])
         self.advertise(h5107_advertisement(
             h5107_slot(1), h5107_slot(2, 80, PACKED_NEG5_30)
         ))
@@ -348,7 +353,11 @@ class H5107EntityTests(FamilyEntityTestCase):
 class PoolEntityTests(FamilyEntityTestCase):
     def test_h5109_frame_and_warning_entities(self):
         self.setUp("H5109")
-        self.assertEqual((self.sensors, self.binaries), ([], []))
+        self.assertEqual(
+            [e._attr_unique_id for e in self.sensors],
+            ["aabbccddeeff_signal_strength"],
+        )
+        self.assertEqual(self.binaries, [])
         # Advertisement alone proves no pool reading: the manufacturer
         # payload mapping is unproven in the inventory, so none is claimed.
         self.advertise(types.SimpleNamespace(
@@ -357,7 +366,11 @@ class PoolEntityTests(FamilyEntityTestCase):
             service_uuids=(),
         ))
         self.assertIsNone(self.coordinator.data)
-        self.assertEqual((self.sensors, self.binaries), ([], []))
+        self.assertEqual(
+            [e._attr_unique_id for e in self.sensors],
+            ["aabbccddeeff_signal_strength"],
+        )
+        self.assertEqual(self.binaries, [])
 
         self.assertTrue(self.coordinator.ingest_pool_frame(h5109_frame()))
         self.assertEqual(self.sensor_value("pool_1_temperature"), 25.5)
@@ -488,6 +501,102 @@ class StaleExpiryTests(unittest.TestCase):
         self.assertIsNone(
             family.family_state_value(state, ("pool", 1, "temperature_c"))
         )
+
+
+class SignalStrengthEntityTests(FamilyEntityTestCase):
+    """Diagnostic RSSI entity on a passive BLE entry (same device)."""
+
+    def _signal_entity(self):
+        matches = [
+            e for e in self.sensors
+            if e._attr_unique_id.endswith("_signal_strength")
+        ]
+        self.assertEqual(len(matches), 1)
+        return matches[0]
+
+    def test_created_once_with_stable_id_and_classification(self):
+        entity = self._signal_entity()
+        self.assertEqual(
+            entity._attr_unique_id, "aabbccddeeff_signal_strength")
+        self.assertEqual(
+            entity._attr_device_class.name, "SIGNAL_STRENGTH")
+        self.assertEqual(entity._attr_native_unit_of_measurement, "dBm")
+        self.assertEqual(entity._attr_entity_category.name, "DIAGNOSTIC")
+        self.assertEqual(entity._attr_device_info, self.coordinator.device_info)
+        # No advertisement yet: unavailable, never a fabricated zero.
+        self.assertFalse(entity.available)
+        self.assertIsNone(entity.native_value)
+
+    def test_advertisement_ingest_and_attributes(self):
+        import time as _time
+
+        entity = self._signal_entity()
+        writes = []
+        entity.async_write_ha_state = lambda: writes.append(entity.native_value)
+        entity._ingest_service_info(types.SimpleNamespace(
+            rssi=-57, source="fishy", time=_time.time()))
+        self.assertTrue(entity.available)
+        self.assertEqual(entity.native_value, -57)
+        attrs = entity.extra_state_attributes
+        self.assertEqual(attrs["receiver"], "fishy")
+        self.assertEqual(attrs["measurement_type"], "bluetooth_advertisement")
+        self.assertEqual(writes, [-57])
+        # Missing RSSI does not overwrite or zero the reading.
+        entity._ingest_service_info(types.SimpleNamespace(
+            rssi=None, source="hci0", time=_time.time()))
+        self.assertEqual(entity.native_value, -57)
+
+    def test_async_added_registers_and_unloads_cleanly(self):
+        entity = self._signal_entity()
+        entity.hass = object()
+        removed = []
+        entity.async_on_remove = removed.append
+        callbacks = {}
+
+        def fake_register(hass, callback, matcher, mode):
+            callbacks["advertisement"] = (callback, matcher, mode)
+            return lambda: removed.append("advertisement-unsub")
+
+        bluetooth_stub = _module(
+            "homeassistant.components.bluetooth",
+            async_register_callback=fake_register,
+            async_last_service_info=lambda *a, **k: None,
+            BluetoothCallbackMatcher=lambda **k: k,
+            BluetoothScanningMode=enum.Enum(
+                "BluetoothScanningMode", "PASSIVE ACTIVE"),
+        )
+        event_stub = _module(
+            "homeassistant.helpers.event",
+            async_track_time_interval=lambda hass, cb, interval: (
+                callbacks.__setitem__("tick", cb),
+                lambda: removed.append("tick-unsub"),
+            )[1],
+        )
+        saved = {name: sys.modules.get(name) for name in
+                 ("homeassistant.components.bluetooth",
+                  "homeassistant.helpers.event")}
+        sys.modules["homeassistant.components.bluetooth"] = bluetooth_stub
+        sys.modules["homeassistant.helpers.event"] = event_stub
+        try:
+            asyncio.run(entity.async_added_to_hass())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        # Passive entry: non-connectable matcher for its address.
+        _callback, matcher, _mode = callbacks["advertisement"]
+        self.assertEqual(matcher["address"], "AA:BB:CC:DD:EE:FF")
+        self.assertFalse(matcher["connectable"])
+        self.assertIn("tick", callbacks)
+        # Both unsubscribes were registered for unload; calling them
+        # (what HA does on unload) cleans up without duplicates.
+        self.assertEqual(len(removed), 2)
+        for unsub in list(removed):
+            unsub()
+        self.assertEqual(
+            sorted(removed[2:]), ["advertisement-unsub", "tick-unsub"])
 
 
 if __name__ == "__main__":

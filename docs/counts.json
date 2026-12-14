@@ -193,8 +193,8 @@
     "derivation": "sensor_family_protocol.SOURCE_ONLY_BOUNDARIES (SKU+feature rows, incl. feature-only gaps on otherwise-live SKUs)"
   },
   "tests": {
-    "test_files": 83,
-    "test_methods": 1376,
+    "test_files": 86,
+    "test_methods": 1408,
     "derivation": "staging tests/test_*.py, `(async )?def test` count at generation time (drifts as tests are added); offline, not hardware proof"
   },
   "arithmetic_check": "223 evidenced-wired + 369 catalogue-basic + 15 no-live-local = 607 known SKUs; + 1 alias token = 608 tokens"

@@ -158,6 +158,20 @@ def _parse_speculative(frame: bytes, grammar: str, kind: str,
     return ProtocolParseResult(parsed, "speculative_grammar_protocol", None)
 
 
+def _h6181_brightness_register_ok(register: int, profile: ModelProfile) -> bool:
+    """Semantic percent (0..100) or the profile's declared APK register.
+
+    Command packets are validated pre-transform in semantic percent;
+    device echoes/readback carry the wire register.  Both are
+    authorised for a profile with a declared brightness_wire_range;
+    without one only the percent-like range is.
+    """
+    if 0 <= register <= 100:
+        return True
+    wire_range = profile.brightness_wire_range
+    return wire_range is not None and wire_range[0] <= register <= wire_range[1]
+
+
 def parse_status_result(
     frame: bytes, model: str = "H617A", *, profile: ModelProfile | None = None
 ) -> ProtocolParseResult:
@@ -168,14 +182,18 @@ def parse_status_result(
         return _parse_speculative(frame, profile.status_grammar, "status", profile)
     if profile.status_grammar in H6181_STATUS_VARIANTS:
         result = _parse_h6181_status(frame, profile.status_grammar)
-        # Raw brightness register range is unqualified for this
-        # speculative family: a register above the percent-like
-        # 0..100 assumption is refused, never read as a percent.
+        # Brightness readback is a raw register.  Profiles with a
+        # declared APK wire range (H6138/H6139/H6159: 6..254) accept
+        # that range (plus 0); unqualified profiles (H6182) keep the
+        # percent-like 0..100 gate and refuse anything above it,
+        # never reading a register as a percent.
         if (
             result.parsed is not None
             and result.parsed.domain == "brightness"
             and result.parsed.brightness_register is not None
-            and not 0 <= result.parsed.brightness_register <= 100
+            and not _h6181_brightness_register_ok(
+                result.parsed.brightness_register, profile
+            )
         ):
             return ProtocolParseResult(
                 None, result.parser, ProtocolParseRejection.SEMANTIC_REJECTED
@@ -255,7 +273,9 @@ def parse_command_result(
             result.parsed.mode == "colour_effect"
             or (
                 result.parsed.opcode == "brightness"
-                and not 0 <= (result.parsed.brightness_register or 0) <= 100
+                and not _h6181_brightness_register_ok(
+                    result.parsed.brightness_register or 0, effective_profile
+                )
             )
         ):
             # 0x02 colour-effect has no established revision boundary
@@ -444,8 +464,8 @@ def _require_h6181_packet(frame: bytes, profile: ModelProfile) -> None:
             f"{profile.name} does not support the unqualified 0x02 "
             "colour-effect branch (no revision boundary vs 0x0D static)"
         )
-    if command.opcode == "brightness" and not (
-        0 <= (command.brightness_register or 0) <= 100
+    if command.opcode == "brightness" and not _h6181_brightness_register_ok(
+        command.brightness_register or 0, profile
     ):
         raise ValueError(
             f"{profile.name} brightness register range is unqualified; "
@@ -1692,18 +1712,15 @@ def build_brightness(percent: int, model: str = "H617A", *, profile: ModelProfil
         return speculative_grammar_protocol.build_brightness(
             profile.command_grammar, percent)
     if profile.command_grammar == "H6181":
-        # The byte is the revision's raw register, NOT a percent scale:
-        # hippo sets no brightness_wire_range on any H6181-family
-        # profile, so the HA percent is the register byte under a
-        # percent-like assumption (h6181_command_write.ksy doc).  The
-        # register range itself is unqualified (H6182's Telink
-        # 20..254 register is not encoded because no wired profile
-        # evidences that range), so out-of-range percents are
-        # refused here rather than silently clamped/passed through.
+        # Semantic packet carries percent; the profile outbound
+        # transform encodes the APK raw register where one is
+        # qualified (H6138/H6139/H6159: 6..254).  H6182's range is
+        # unqualified (legacy 20..254 vs Telink-conditional), so its
+        # percent passes through.  Out-of-range percents are refused
+        # here rather than silently clamped/passed through.
         if type(percent) is not int or not 0 <= percent <= 100:
             raise ValueError(
-                "H6181-family brightness percent must be 0..100; the "
-                "raw register range is unqualified"
+                "H6181-family brightness percent must be 0..100"
             )
         return h6181_protocol.build_brightness_register(percent)
     root_type, _, brightness_type = _command_types(model, profile)
@@ -1814,8 +1831,18 @@ def _build_whole_bulb_static_colour(
         raise ValueError(
             f"{profile.command_grammar} Kelvin outside "
             f"{profile.min_color_temp_kelvin}..{profile.max_color_temp_kelvin}")
-    if kelvin and kelvin not in _TABLE_KELVIN_RGB:
+    if kelvin and kelvin not in _TABLE_KELVIN_RGB and not profile.legacy_0d_arbitrary_kelvin:
         raise ValueError(f"{profile.command_grammar} Kelvin must use the 100 K grid")
+    if kelvin and profile.legacy_0d_arbitrary_kelvin:
+        # H613E native-white: arbitrary integer Kelvin field with the
+        # curve-derived companion (h613e_protocol APK trace), not the
+        # discrete table.  The outbound transform re-applies the same
+        # companion, so pre- and post-transform packets agree.
+        from .h613e_protocol import kelvin_companion_rgb
+
+        companion = kelvin_companion_rgb(kelvin)
+    else:
+        companion = _TABLE_KELVIN_RGB.get(kelvin, bytes(3))
     root_type = _COMMAND_ROOTS[profile.command_grammar or ""][1]
     root = root_type()
     root.header = b"\x33"
@@ -1825,7 +1852,7 @@ def _build_whole_bulb_static_colour(
     detail = _child(root_type.StaticColourBody, mode)
     detail.rgb = _rgb(detail, *direct)
     detail.kelvin = kelvin
-    detail.companion_rgb = _rgb(detail, *_TABLE_KELVIN_RGB.get(kelvin, bytes(3)))
+    detail.companion_rgb = _rgb(detail, *companion)
     detail.padding = bytes(8)
     mode.detail = detail
     root.body = mode
@@ -1967,7 +1994,10 @@ def build_colour_temperature(
         mask,
         direct=profile.kelvin_direct_rgb,
         kelvin=value,
-        preview=table_kelvin_rgb(value) if profile.kelvin_direct_rgb == (255, 255, 255) else preview,
+        # Preview is the caller's companion RGB (table on the
+        # 100 K grid, curve off-grid); forcing the table here
+        # zeroed the companion for non-grid Kelvin.
+        preview=preview,
         root_type=_COMMAND_ROOTS[resolved][1],
     )
 

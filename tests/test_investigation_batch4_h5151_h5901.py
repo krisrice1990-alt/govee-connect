@@ -90,7 +90,7 @@ def _install_stubs():
         "homeassistant.components.sensor": _module(
             "homeassistant.components.sensor",
             SensorDeviceClass=enum.Enum(
-                "SensorDeviceClass", "TEMPERATURE HUMIDITY BATTERY CO2 PM25 ENUM"
+                "SensorDeviceClass", "TEMPERATURE HUMIDITY BATTERY CO2 PM25 ENUM SIGNAL_STRENGTH"
             ),
             SensorEntity=type("SensorEntity", (), {}),
             SensorStateClass=enum.Enum(

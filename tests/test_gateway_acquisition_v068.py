@@ -105,7 +105,7 @@ class _PassiveEntity(_CoordinatorEntity):
 def _install_stubs():
     sensor_dc = enum.Enum(
         "SensorDeviceClass",
-        "TEMPERATURE HUMIDITY BATTERY CO2 PM25 ENUM",
+        "TEMPERATURE HUMIDITY BATTERY CO2 PM25 ENUM SIGNAL_STRENGTH",
     )
     binary_dc = enum.Enum(
         "BinarySensorDeviceClass",

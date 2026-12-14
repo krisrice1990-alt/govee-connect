@@ -71,7 +71,7 @@ from .const import (
 from .effect_setup import get_effect_backend
 from .firmware_version import FirmwareVersion
 from .gateway_protocol import GATEWAY_MODELS
-from .plug_protocol import matter_routing_decision
+from .plug_protocol import matter_routing_decision, matter_same_device_in_registry
 from .h6102_protocol import H6102_PACTS
 from .schema_compat import vol
 from .sensor_family_protocol import sensor_gap_model_from_ble_name
@@ -381,6 +381,7 @@ def _advertised_model(name: str | None, service_uuids: Any = ()) -> str | None:
     )
 
 
+
 class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 8
 
@@ -404,19 +405,12 @@ class GoveeConfigFlow(ConfigFlow, domain=DOMAIN):
 
         wanted = address.strip().lower()
         registry = dr.async_get(self.hass)
-        for device in registry.devices.values():
-            macs = {
-                str(value).strip().lower()
-                for kind, value in device.connections
-                if kind == dr.CONNECTION_NETWORK_MAC
-            }
-            if wanted not in macs:
-                continue
-            for entry_id in device.config_entries:
-                entry = self.hass.config_entries.async_get_entry(entry_id)
-                if entry is not None and entry.domain == "matter":
-                    return True
-        return False
+        return matter_same_device_in_registry(
+            registry,
+            wanted,
+            mac_connection_kind=dr.CONNECTION_NETWORK_MAC,
+            get_entry=self.hass.config_entries.async_get_entry,
+        )
 
     def _fan_counterpart_configured(self, model: str, address: str) -> bool:
         """True when the exact base/advertised counterpart of a known

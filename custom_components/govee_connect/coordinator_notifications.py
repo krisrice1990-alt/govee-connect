@@ -714,10 +714,10 @@ class _NotificationMixin(_CoordinatorBase):
                     int(generated.values["brightness_pct"])
                     if isinstance(generated, ParsedH6179Status)
                     # H6181 reports the raw register as the brightness
-                    # byte; with no wire range the byte is read as the
-                    # percent (hippo sends percent straight through).
-                    # A Telink 20..254 register above 100 is rejected
-                    # by the range check below, not misread.
+                    # byte; a declared wire range (H6138/H6139/H6159:
+                    # 6..254) decodes it below, with no wire range
+                    # (H6182) the byte is read as percent and a
+                    # register above 100 is rejected, not misread.
                     else int(generated.brightness_register)
                     if isinstance(generated, H6181Status)
                     else int(generated.percent)

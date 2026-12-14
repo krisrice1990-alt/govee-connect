@@ -132,6 +132,7 @@ class _NumberMode(enum.StrEnum):
 class _NumberDeviceClass(enum.StrEnum):
     HUMIDITY = "humidity"
     TEMPERATURE = "temperature"
+    SIGNAL_STRENGTH = "signal_strength"
 
 
 _mod("homeassistant.components.number",

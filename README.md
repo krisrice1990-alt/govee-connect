@@ -56,6 +56,22 @@ is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 > report your exact model, how it connects (Bluetooth or LAN),
 > and what worked or failed, with debug logs if you can.
 
+Unreleased (after 0.7.0, not yet published): H613E brightness now uses
+the APK 6–254 register conversion instead of a percentage byte; the
+same APK brightness-register correction (6–254, 20–254, 40–254 or
+percent, per model — never a universal scaler) is applied to the
+further models whose APK assignment is unconditional, and
+non-100-K Kelvin requests are accepted with the curve companion
+instead of failing; off-grid Kelvin on table-companion models no
+longer gets a zero companion RGB. Every Bluetooth device gains a
+diagnostic Signal Strength sensor (advertisement RSSI in dBm from
+the local adapter or Bluetooth proxy that heard it, strongest fresh
+receiver, stale readings expire to unavailable; no GATT connection
+is opened for it). LAN/Wi-Fi and cloud devices get no signal sensor:
+their protocols here supply no real signal-strength field, and none
+is inferred. Per-model verification state is in
+[docs/APK-VERIFICATION-2026-12-13.md](docs/APK-VERIFICATION-2026-12-13.md).
+
 Version 0.7.0: first regular release. Massive local-coverage build-out
 against the supplied Govee app 7.6.21/7.7.10 scope (665 identifiers):
 223 evidenced-wired live models, gateway leaf acquisition, meat-probe

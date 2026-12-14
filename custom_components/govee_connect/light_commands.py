@@ -143,13 +143,22 @@ def kelvin_to_rgb(kelvin: int) -> tuple[int, int, int]:
 
 
 def kelvin_companion_rgb(kelvin: int, profile: ModelProfile) -> tuple[int, int, int]:
-    return (
-        table_kelvin_rgb(kelvin)
-        if profile.kelvin_companion_uses_table
+    if profile.legacy_0d_arbitrary_kelvin:
+        # H613E curve companion at any integer Kelvin, matching the
+        # wire bytes its builder/transform produce (not the table).
+        from .h613e_protocol import kelvin_companion_rgb as _curve_companion
+
+        return _curve_companion(kelvin)
+    # The discrete table only covers the 100 K grid; an off-grid
+    # Kelvin on a 1 K-step profile must not silently get a (0, 0, 0)
+    # companion, so it falls back to the curve companion.
+    if (
+        profile.kelvin_companion_uses_table
         or profile.command_grammar in WHOLE_BULB_GRAMMARS
         or profile.kelvin_direct_rgb == (255, 255, 255)
-        else kelvin_to_rgb(kelvin)
-    )
+    ) and 1000 <= kelvin <= 10000 and kelvin % 100 == 0:
+        return table_kelvin_rgb(kelvin)
+    return kelvin_to_rgb(kelvin)
 
 
 def normalize_kelvin(kelvin: int, profile: ModelProfile) -> int:

@@ -119,7 +119,7 @@ _mod("homeassistant.components.binary_sensor",
          "BinarySensorDeviceClass", "RUNNING CONNECTIVITY PROBLEM"))
 _mod("homeassistant.components.sensor",
      SensorEntity=type("SensorEntity", (), {}),
-     SensorDeviceClass=enum.Enum("SensorDeviceClass", "ENUM TEMPERATURE"))
+     SensorDeviceClass=enum.Enum("SensorDeviceClass", "ENUM TEMPERATURE SIGNAL_STRENGTH"))
 _mod("homeassistant.const",
      EntityCategory=enum.Enum("EntityCategory", "CONFIG DIAGNOSTIC"))
 

@@ -131,7 +131,7 @@ Q_COLOUR = "aa050100000000000000000000000000000000ae"
 Q_FW = "aa060000000000000000000000000000000000ac"
 Q_HW = "aa070300000000000000000000000000000000ae"
 ST_POWER = "aa010100000000000000000000000000000000aa"
-ST_BRIGHT = "aa0432000000000000000000000000000000009c"
+ST_BRIGHT = "aa0480000000000000000000000000000000002e"  # register 128 = 50% on 6..254
 ST_RGB = "aa050dff0000000000000000000000000000005d"
 ST_CT = "aa050dffffff0fa0ffd5a1000000000000000079"
 ST_LEG02 = "aa0502ff00000100000000000000000000000053"
@@ -275,7 +275,12 @@ class ProfileTests(unittest.TestCase):
                 profile = const.MODEL_PROFILES[model]
                 self.assertIsNone(profile.effect_grammar)
                 self.assertIsNone(profile.diy_upload_transport)
-                self.assertIsNone(profile.brightness_wire_range)
+                # APK 7.6.21 qualifies 6..254 for H6138/H6139/H6159;
+                # H6182 stays unqualified (Telink-vs-legacy conflict).
+                self.assertEqual(
+                    profile.brightness_wire_range,
+                    None if model == "H6182" else (6, 254),
+                )
                 self.assertFalse(profile.supports_custom_effects)
                 self.assertFalse(profile.music_upload_before_selector)
                 self.assertFalse(profile.music_requires_upload_ack)
@@ -511,7 +516,7 @@ class AdapterParseTests(unittest.TestCase):
         self.assertTrue(power.is_on)
         bright = self._parse_status(ST_BRIGHT)
         self.assertEqual(bright.domain, "brightness")
-        self.assertEqual(bright.brightness_register, 50)
+        self.assertEqual(bright.brightness_register, 128)
         rgb = self._parse_status(ST_RGB)
         self.assertEqual(rgb.domain, "colour_mode")
         self.assertEqual(rgb.colour_mode, 0x0D)
@@ -1084,9 +1089,10 @@ class NotificationDriveTests(unittest.TestCase):
         fake._notify_callback(None, bytes(bad))
         self.assertIsNone(fake.is_on)
         self.assertEqual(fake.packets[-1]["outcome"], "rejected")
-        # A brightness register above 100 is rejected, not misread.
+        # A brightness register above the declared 6..254 range is
+        # rejected, not misread.
         over = bytearray(_frame(ST_BRIGHT))
-        over[2] = 200
+        over[2] = 255
         over[-1] = 0
         checksum = 0
         for byte in over[:-1]:
