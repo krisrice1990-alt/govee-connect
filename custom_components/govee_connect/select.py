@@ -293,7 +293,10 @@ class GoveeDeviceMusicEffectSelect(GoveeBLEEntity, SelectEntity):
         _enforce_not_cloud_only(self, "device-resident music effect")
         try:
             await self.coordinator.async_set_device_music_effect(option)
-        except (BleakError, ValueError, TimeoutError) as err:
+        except (BleakError, RuntimeError, ValueError, TimeoutError) as err:
+            # RuntimeError: the sequence writer's rejected-upload
+            # (negative A3/65 ACK) signal -- a device command
+            # failure, not an unhandled error (82657bd review).
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="device_command_failed") from err

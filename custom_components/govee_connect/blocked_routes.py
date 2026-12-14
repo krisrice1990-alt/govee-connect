@@ -61,7 +61,9 @@ __all__ = [
     "SOURCES_CHECKED_BATCHC_B8061B6",
     "SOURCES_CHECKED_INVESTIGATION_BATCH2",
     "SOURCES_CHECKED_QUEUEB_91650C5",
+    "SOURCES_CHECKED_QUEUE_82657BD",
     "QUEUEB_SCOPE",
+    "QUEUE_82657BD_SCOPE",
 ]
 
 SOURCES_CHECKED_BATCH2: tuple[str, ...] = (
@@ -195,12 +197,42 @@ SOURCES_CHECKED_QUEUEB_91650C5: tuple[str, ...] = SOURCES_CHECKED_BATCH5 + (
     "per-SKU single-artifact blockers in omitted_investigation",
 )
 
+SOURCES_CHECKED_QUEUE_82657BD: tuple[str, ...] = SOURCES_CHECKED_QUEUEB_91650C5 + (
+    "queue 82657bd: Readiness Review Remaining APK-scoped "
+    "limitations + evidence ZIP (Category.java BK constant "
+    "confirmed; review scripts/logs); 91650c5 + f175b9e evidence "
+    "ZIPs extracted in full (apk-supplement DIY/music, apk-traces "
+    "controllers/comm 7.6.21 incl. SubModeAbsMusic/"
+    "ModeControllerNoEvent/MusicModeComposeController and every "
+    "native-setting controller); investigation evidence ZIP "
+    "extracted in full (2938 files: classes2-13, recovered-7.5.30, "
+    "older-targeted/existing, source-census) and searched per "
+    "candidate -- H1162 only rgblight set membership + hint "
+    "manager, H3010-13 no Java hit (goods411 h7020 row only), "
+    "R6842 no hit and KmpH6840Protocol class absent (goods381 "
+    "dispatch only), H7106/H7112/H7149 Timer/Thermometer support "
+    "predicates + H7106TempConfigObject reference only, "
+    "H1250/H1880 codecs present but no transport wrapper, "
+    "R2A80/R2A81 goods327 scenes op set {0,1,2,3} with ScenesM "
+    "catalogue absent and new-music negatively evidenced, "
+    "native settings: no DelayClose/AutoTime/Volume/Logo/"
+    "MainSwitch/WorryFree caller, sleep/wake parse-only in named "
+    "Info4Detail families, ControllerOnOffMemory callers named "
+    "but class absent; no newer APK pulled (7.6.21/7.7.10 scope)",
+)
+
 #: Queue-B scope SKUs (91650c5 remaining evidenced local work).
 QUEUEB_SCOPE: tuple[str, ...] = (
     "H5040", "H5041", "R5044", "H5054", "H5023", "H5024", "H5026",
     "H5081", "H5210", "H5192", "H5194", "H5129", "H5109", "H5310",
     "H1250", "H1880", "H601F", "R6842", "H3010", "H3011", "H3012",
     "H3013", "H7106", "H7112", "H7149", "H613G", "H6192",
+)
+
+#: 82657bd queue scope (readiness-review remaining limitations).
+QUEUE_82657BD_SCOPE: tuple[str, ...] = QUEUEB_SCOPE + (
+    "H6057", "H6078", "H7033", "H7037", "H610B", "H705A",
+    "H1162", "R16D0", "R2A80", "R2A81", "H613G", "H6192",
 )
 
 PURE_GRAMMAR_SIX: tuple[str, ...] = (

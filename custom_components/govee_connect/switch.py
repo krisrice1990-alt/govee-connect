@@ -305,6 +305,16 @@ _BOOLEAN_CONTROLS = frozenset(
         "left_bar_enabled",
         "right_bar_enabled",
         "low_blue_light",
+        # R1 (82657bd readiness review): H6057 native light_switch
+        # (LightSwitchH6057Controller cmd 48, fresh AA30 readback in
+        # the coordinator) is a profile boolean control, so the
+        # routed local adapter must claim its exact
+        # switch_light_switch / instance light_switch / value 0|1
+        # grammar; without it unified routing refused a working
+        # local control.  Deliberately NOT added to the cloud
+        # adapter's whitelist: no cloud capability instance for it
+        # is evidenced, and local-only must never send cloud.
+        "light_switch",
     }
 )
 

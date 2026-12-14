@@ -1,8 +1,16 @@
 # Govee Connect support matrix
 
-Version 0.6.8 beta. **One model is hardware-verified by this
+Version 0.6.8 beta — **controlled beta, not a stable release.**
+Testing is for explicitly qualified devices only: the models and
+transports listed here and in
+[COVERAGE-MATRIX.md](COVERAGE-MATRIX.md), at the proof tier stated
+per row. This is not universal, not finished, and not all Govee
+products or all functions; experimental and catalogue-derived
+basic profiles stay labelled as such, and the remaining gaps
+below stay visible. **One model is hardware-verified by this
 project: H613E (RGB + 5000 K). Nothing else in this matrix is
-claimed hardware-proven.** "Listed" means the model or category appears in
+claimed hardware-proven, and physical acceptance is not claimed
+for any other model.** "Listed" means the model or category appears in
 upstream catalogues, the Govee app, or protocol research. A row only
 becomes "hardware-proven" after it works on a real device in a real
 Home Assistant, with the model, transport and date recorded.
@@ -139,11 +147,11 @@ advertisement alias of H5178); 223 evidenced-wired live models;
 369 catalogue-derived basic light profiles; 15 evidenced models
 with no live local path; 1 hardware-verified model (H613E).
 "Evidenced-wired" is a wiring count, not a works count: it includes
-experimental profiles (55 of the 93 explicit light profiles),
+experimental profiles (60 of the 98 explicit light profiles),
 among them the 4 speculative H6181-family rows and the 4
 speculative grammar-port rows below.
 
-- 374 generic BLE light profiles (467 total) are **catalogue-derived
+- 369 generic BLE light profiles (467 total) are **catalogue-derived
   basic** profiles, not "supported": power/brightness/static colour
   only, no per-model protocol proof.
 - H5161, H618C and H617F are source-derived (sibling evidence), not

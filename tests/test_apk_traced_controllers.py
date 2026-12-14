@@ -373,7 +373,8 @@ class N2DiyProtocolTests(unittest.TestCase):
     def test_n3_ota_type_hard_version_parsing(self):
         cases = {
             "1.00.00": "Telink", "1.99.99": "Telink",
-            "2.01.00": "BK_01", "2.02.00": None,
+            "2.01.00": "BK_01", "2.01.01": "BK_01",
+            "2.02.00": None,
             "3.01.00": "FRK_01", "3.02.00": "FRK_02",
             "3.03.00": "FRK_03", "3.04.00": "FRK_AI",
             "3.06.00": "FRK_06", "3.07.00": "FRK_O7",
@@ -387,6 +388,9 @@ class N2DiyProtocolTests(unittest.TestCase):
         self.assertTrue(is_telink_ota("1.02.03"))
         self.assertFalse(is_telink_ota("3.01.00"))
         self.assertTrue(is_bk_ota_v1("2.01.00"))
+        # BK major "2" confirmed: 7.6.21 Category.java:26
+        # type_data_roadmap = "2" (82657bd readiness review).
+        self.assertTrue(is_bk_ota_v1("2.01.01"))
         self.assertFalse(is_bk_ota_v1("2.02.00"))
         for minor in ("01", "02", "03", "06", "07", "08", "05"):
             self.assertTrue(is_frk_ota_v1(f"3.{minor}.00"), minor)

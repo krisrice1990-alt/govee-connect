@@ -87,6 +87,18 @@ _CALLER = (
     "capture of the app toggling it on a named SKU"
 )
 
+# 82657bd queue re-check (investigation + 91650c5/f175b9e packets
+# searched in full): sleep/wake parsers are consumed by named
+# families' Info4Detail (H1771, H705A/H706789, H3401,
+# straightfloorlamp) -- readback presence only, no write caller;
+# on/off-memory has ControllerOnOffMemory callers for H61D3,
+# H705A/H706789, H608A, H1771 and straightfloorlamp goods
+# 312/377, but that kt controller class itself (command byte /
+# plain-vs-typed form selection) is not supplied, and the traced
+# OnOffMemoryController defaults cmd 65 with a cmd-66 variant.
+# Neither is wired: a parser/caller name without the exact
+# write form per SKU would guess coverage.
+
 BLOCKED_NATIVE_SETTINGS: tuple[BlockedNativeSetting, ...] = tuple(
     BlockedNativeSetting(setting, controller, _CALLER)
     for setting, controller in (
@@ -100,9 +112,9 @@ BLOCKED_NATIVE_SETTINGS: tuple[BlockedNativeSetting, ...] = tuple(
         ("logo", "LogoController (cmd 0xA6)"),
         ("main_switch", "MainSwitchController (cmd 1)"),
         ("sync_time", "SyncTimeController (cmd 9, leading fields caller-defined)"),
-        ("sleep", "SleepController (cmd 17, raw fields)"),
-        ("wake_up", "WakeUpController (cmd 18, raw fields)"),
-        ("on_off_memory", "OnOffMemoryController (cmd 65; cmd 66 H70BX variant, plain-vs-typed form per SKU unstated)"),
+        ("sleep", "SleepController (cmd 17, enable/startBri/closeTime/curTime; parse consumed by H1771/H705A/H3401/straightfloorlamp Info4Detail, write caller absent)"),
+        ("wake_up", "WakeUpController (cmd 18, enable/endBri/hour/min/repeat/wakeTime; parse consumed as sleep, write caller absent)"),
+        ("on_off_memory", "OnOffMemoryController (cmd 65, cmd 66 variant; ControllerOnOffMemory callers for H61D3/H705A/H608A/H1771/goods312+377 but that class and its per-SKU form selection are not supplied)"),
         ("prompt_tone", "command 55 + event only; controller class not supplied"),
         ("guide_light", "command 56 + event only; controller class not supplied"),
     )

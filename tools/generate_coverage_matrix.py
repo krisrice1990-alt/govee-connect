@@ -760,7 +760,8 @@ def render(counts, sections) -> str:
         "  H5089 wake-sleep/H6138) do not by themselves create a live path.",
         "- Evidenced-wired includes flagged weaker rows: 3 source-derived (H5161/H617F/",
         "  H618C), experimental light profiles (incl. the 4 speculative H6181-family",
-        "  rows H6138/H6139/H6159/H6182, counted as wiring only), 54 appliance",
+        "  rows H6138/H6139/H6159/H6182, counted as wiring only), "
+        f"{c['appliances']['beyond_power_family_inherited']} appliance",
         "  family-inherited models, and H5129 unverified diagnostic climate.",
         "  It is a wiring count, not a works count.",
         "- LAN (external govee-local-api registry), cloud (capability-based) and Matter",
@@ -772,21 +773,28 @@ def render(counts, sections) -> str:
         "  docs/LOCAL-SUPPORT-INVENTORY.md, docs/SUPPORT.md; COVERAGE-AUDIT-2026-12-13.md;",
         "  cannot-do handoff 2026-12-13 (incl. v0.6.6 update).",
         "",
-        "## Reconciliation notes (0.6.7)",
+        "## Reconciliation notes",
         "",
-        "- No-live-local is 27 by code arithmetic (153 + 396 + 27 = 576 SKUs).",
+        f"- No-live-local is {c['no_live_local_path']['value']} by code "
+        f"arithmetic ({c['evidenced_wired_live']['value']} + "
+        f"{c['catalogue_derived_basic_lights']['value']} + "
+        f"{c['no_live_local_path']['value']} = "
+        f"{c['known_skus']['value']} SKUs).",
         "  APK asset census (docs/APK-SCOPE-INVENTORY.csv, reviewer-supplied",
         "  2026-12-13) verifies 655/662/664 and H1880 membership in both",
         "  versions (restored to the required list); B5023 is absent from",
         "  the census and excluded from required counts (guard retained);",
         "  H5210 is in 7.7.10 assets (supplementary) and stays in scope.",
         "- H5089 night-light switch/value + total switch + child lock are wired",
-        "  (targeted APK smali trace, cmd 0x1B); night-light colour/RGB and",
-        "  wake/sleep schedules remain unwired (pure grammar only).",
+        "  (targeted APK smali trace, cmd 0x1B); steady night-light colour",
+        "  and wake/sleep enable toggles are wired experimental",
+        "  (read-merge-write, hardware-unproven; see SUPPORT.md).",
         "- H60B0 onboard music preset select is wired (built-in microphone,",
         "  not phone-audio music mode); whole-light colour temperature is",
         "  not claimed (bottom-zone number only).",
-        "- Light profiles total 440 (44 explicit + 396 catalogue-basic).",
+        f"- Light profiles total {c['light_profiles_total']['value']} "
+        f"({c['explicit_light_profiles']['value']} explicit + "
+        f"{c['catalogue_derived_basic_lights']['value']} catalogue-basic).",
         "",
     ]
     for title, rows in sections:

@@ -36,11 +36,25 @@ continuously, not just at setup, and devices newly added to
 your Govee account are picked up on a periodic refresh. Cloud
 is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 
-> **Beta — incomplete.** This is a work in progress published for
-> testing. Catalog entries and parser tests do not prove a model
-> works on real hardware. If you try it, please report your exact
-> model, how it connects (Bluetooth or LAN), and what worked or
-> failed, with debug logs if you can.
+> **Controlled beta — not a stable release.** Version 0.6.8 is
+> published for controlled beta testing on explicitly qualified
+> devices only: the models and transports listed in
+> [docs/SUPPORT.md](docs/SUPPORT.md) and
+> [docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md), at the proof
+> tier stated there. It is not universal, not finished, and not
+> all Govee products or all functions. Experimental and
+> catalogue-derived basic profiles are labelled as such and are
+> not "supported" in the hardware-proven sense. Current counts:
+> 223 evidenced-wired live models, 369 catalogue-derived basic
+> light profiles and 15 models with no live local path, out of
+> 607 known SKUs (608 model tokens); those are wiring counts,
+> not works counts. One model is hardware-verified by this
+> project (H613E, RGB + 5000 K); physical acceptance is not
+> claimed for anything else. Catalog entries and parser tests
+> do not prove a model works on real hardware, and remaining
+> gaps stay listed in the support matrix. If you try it, please
+> report your exact model, how it connects (Bluetooth or LAN),
+> and what worked or failed, with debug logs if you can.
 
 Version 0.6.8: reviewer probe fixes. H5058 offline leak battery
 field preserved (was zeroed), H7161 voice volume/code 0 sent as 0
@@ -48,7 +62,9 @@ field preserved (was zeroed), H7161 voice volume/code 0 sent as 0
 controller without the private transports API. APK asset census
 shipped as docs/APK-SCOPE-INVENTORY.csv and recounted by the
 coverage generator (655/662/664 verified; H1880 in census both
-versions, B5023 absent and outside required counts).
+versions, B5023 absent and outside required counts). Current
+coverage counts are in the controlled-beta note above and
+[docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md).
 
 Version 0.6.7: reconciliation release. Support docs corrected against
 the code (H5089/H60B0 wording in SUPPORT/inventory/ledger now matches
@@ -61,7 +77,9 @@ as controllable), and adversarial routing-boundary tests. Coverage:
 reported from asset evidence, SKU totals are not support totals);
 577 known model tokens (576 SKUs); 153 evidenced-wired live models;
 396 catalogue-derived basic light profiles; 27 evidenced models with
-no live local path; 1 hardware-verified model (H613E).
+no live local path; 1 hardware-verified model (H613E). (Those are
+the counts at 0.6.7; current counts are in the controlled-beta
+note above.)
 
 Version 0.6.6: APK-traced gap batch. H619Z explicit profile, H6022 LAN
 matrix scenes + music presets with entity services, H601F cloud zones,
@@ -87,7 +105,7 @@ and experimental H1232/H1252 ceiling segment/zone frames
 (H1252 main/ring switches and masked Kelvin; state optimistic,
 no readback claimed). Everything else is source-derived or catalogue-derived and
 hardware-unproven by this project. (Coverage counts for the
-current release are in the 0.6.7 paragraph above and
+current release are in the controlled-beta note above and
 [docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md).)
 
 ## What is in this release
@@ -155,9 +173,9 @@ see [docs/SUPPORT.md](docs/SUPPORT.md).
   [docs/HARDWARE-TEST.md](docs/HARDWARE-TEST.md) and report the
   exact model, transport, and what worked or failed
 
-## Install with HACS
+## Install with the Marketplace
 
-1. In Home Assistant, open **HACS**.
+1. In Home Assistant, open the **Marketplace**.
 2. Open the **⋮** menu and choose **Custom repositories**.
 3. Add `https://github.com/krisrice1990-alt/govee-connect` with
    type **Integration**.

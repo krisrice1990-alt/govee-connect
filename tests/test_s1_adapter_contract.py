@@ -1469,5 +1469,93 @@ class ProductionDispatchTests(S1Fixture):
         self.assertIs(decision.route, Route.BLUETOOTH)
 
 
+class H6057LightSwitchRoutedTests(S1Fixture):
+    """R1 (82657bd readiness review): H6057 light_switch routed.
+
+    The profile boolean control was missing from switch.py's
+    routed whitelist, so unified routing refused a working local
+    control (zero writes, "Bluetooth does not support this
+    operation") whenever routing applied.  The entity's public
+    turn_on/off must now reach the local coordinator through the
+    actual router in merged automatic and local-only configs,
+    never send cloud, and invalid instance/value shapes must
+    stay zero-write refusals.
+    """
+
+    def _light_switch_entity(self):
+        self.ble_coord.model = "H6057"
+        self.ble_coord.profile.boolean_controls = frozenset(
+            {"light_switch"})
+        self.ble_coord.profile.supports_low_blue_light = False
+        self.ble_coord.boolean_control_state = {}
+        calls = self.ble_coord.calls
+
+        async def _set_boolean(control, enabled):
+            calls.append(("BLE:boolean", control, enabled))
+
+        self.ble_coord.async_set_boolean_control = _set_boolean
+        entity = switch_mod.GoveeBLEControlSwitch(
+            SimpleNamespace(runtime_data=self.ble_coord),
+            "light_switch",
+        )
+        entity.hass = self.hass
+        return entity
+
+    def test_light_switch_merged_automatic_routes_local(self):
+        self.setup_merged_cloud()
+        entity = self._light_switch_entity()
+        run(entity.async_turn_on())
+        run(entity.async_turn_off())
+        self.assertEqual(
+            self.ble_coord.calls,
+            [("BLE:boolean", "light_switch", True),
+             ("BLE:boolean", "light_switch", False)],
+        )
+        self.assertEqual(self.session.control_calls, [])
+        self.assertEqual(self.hub.calls, [])
+        self.assertEqual(self.ble_writes, [])
+
+    def test_light_switch_local_only_never_cloud(self):
+        self.setup_merged_cloud(preference="local_only")
+        entity = self._light_switch_entity()
+        run(entity.async_turn_on())
+        self.assertEqual(
+            self.ble_coord.calls,
+            [("BLE:boolean", "light_switch", True)],
+        )
+        self.assertEqual(self.session.control_calls, [])
+
+    def test_light_switch_exact_grammar_only(self):
+        supported = switch_mod._switch_command_supported
+        good = _command(
+            "switch_light_switch", instance="light_switch", value=1,
+            confirmed_state={"light_switch": 1},
+        )
+        self.assertTrue(supported(good))
+        for bad in (
+            _command("switch_light_switch", instance="gradual",
+                     value=1),
+            _command("switch_light_switch",
+                     instance="light_switch", value=2),
+            _command("switch_light_switch",
+                     instance="light_switch", value=True),
+            _command("switch_light_switch",
+                     instance="light_switch", value=1, power=True),
+            _command("switch_unknown_native",
+                     instance="unknown_native", value=1),
+            _command(
+                "switch_light_switch", R.CommandKind.TOGGLE,
+                instance="light_switch", value=1),
+        ):
+            with self.subTest(operation=bad.operation.name,
+                              instance=bad.instance,
+                              value=bad.value):
+                self.assertFalse(supported(bad))
+        # Cloud adapter deliberately does not claim it: no cloud
+        # capability instance is evidenced for light_switch.
+        self.assertNotIn(
+            "light_switch", cloud_coord_mod._BOOLEAN_CONTROLS)
+
+
 if __name__ == "__main__":
     unittest.main()

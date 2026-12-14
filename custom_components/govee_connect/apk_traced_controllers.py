@@ -959,13 +959,11 @@ def is_new_rgb2tl_4_ble_iot(sku: str | None, pact_type: int | None,
 # OtaType (classes9) hard-version parsing.  parseHardVersion
 # requires a 7-char "a.bb.cc" string; major "3" is FRK (minor
 # selects the variant, anything unlisted is FRK_DEF).  The Telink
-# and BK majors are Category.type_data_post / type_data_roadmap,
-# whose defining class was not in the supplement: major "1" =
-# Telink is corroborated by this tree's earlier OtaType trace
-# (video_applicability), and major "2" = BK is the remaining
-# single-digit major between Telink 1 and FRK 3, in enum order.
-# That one value is an inference, flagged here and in the report,
-# not a supplied constant.
+# and BK majors are Category.type_data_post / type_data_roadmap.
+# Both are now supplied constants, not inferences: 7.6.21
+# com/govee/base2home/community/circle/bean/Category.java:25-26
+# (82657bd readiness evidence) defines type_data_post = "1" and
+# type_data_roadmap = "2", so "2.01.01" is BK_01.
 OTA_TELINK_MAJOR = "1"
 OTA_BK_MAJOR = "2"
 OTA_FRK_MAJOR = "3"
@@ -1527,6 +1525,19 @@ QUEUE_REGISTRY: tuple[QueueItem, ...] = (
               "verified-readback switch; f175b9e queue pass)",
               "none for gradual; segment-brightness semantics "
               "beyond validated groups remain unproven"),
+    QueueItem("R2A80/R2A81 scenes/music/status", "blocked",
+              "82657bd queue re-check of pact_h6099 Support.java "
+              "(investigation packet, old-7.5.30 classes8): goods327 "
+              "scenes op set is {0,1,2,3} and isMultiScenesV1 builds "
+              "via ScenesM catalogue + ScenesOp.parseSceneV1, but the "
+              "goods327 scene catalogue itself is not supplied; "
+              "isSupportNewMusicMode is goods273/253 only, so new "
+              "device music is negatively evidenced for goods327, "
+              "not merely unproven; no wider status grammar traced",
+              "ScenesM scene catalogue rows for goods327/R2A80/R2A81 "
+              "(single artifact for scenes; music needs a caller "
+              "contradicting isSupportNewMusicMode, status needs "
+              "the goods327 status grammar)"),
     QueueItem("R6842 Kelvin", "blocked",
               "0d_nocct parse, no CT serializer; generic "
               "MultipleColorTemStripController (A3 cmd 64) takes a "
@@ -1565,12 +1576,18 @@ QUEUE_REGISTRY: tuple[QueueItem, ...] = (
               "MultiMusicController payload + A3 cmd65 envelope, "
               "MultipleController4Music V2 two-comm-byte envelope "
               "([65, musicCode]) and all 19 supplied concrete "
-              "AbsNewMusicEffect serializers traced here; phone "
-              "audio excluded; no SKU coverage claimed",
-              "per-SKU effect-class selection + selector caller "
-              "(EventSetMultiMusicEffect handler / catalogue "
-              "mapping); dispatch classes in NEW_MUSIC_DISPATCH "
-              "still need their own toBytes classes"),
+              "AbsNewMusicEffect serializers traced here; 17 "
+              "effects / 5 SKUs runtime-wired ACK-required "
+              "(device_music_protocol); selector/sensitivity "
+              "serializer now exact too (SubModeAbsMusic subtype "
+              "22 + ModeControllerNoEvent cmd5, frames-only in "
+              "device_music_protocol.build_music_selector_frame); "
+              "phone audio excluded",
+              "caller trace binding SubModeAbsMusic (or another "
+              "ISubMode) to a named wired SKU + sensitivity range; "
+              "dispatch classes in NEW_MUSIC_DISPATCH still need "
+              "their own toBytes classes; no music readback "
+              "grammar for the wired SKUs"),
     QueueItem("richer DIY upload envelopes", "partial",
               "legacy A1 + A3 envelopes for V0Old/V0/V1(cmd3)/V3/"
               "V3_1/V6, parameterised V2/V3_2/V4 template and V7 "
@@ -1583,15 +1600,21 @@ QUEUE_REGISTRY: tuple[QueueItem, ...] = (
               "DiyGraffiti/DiyGraffitiV3 payload serializers); "
               "DiyConfig goods/model selection incl. the six "
               "AbsGroupFactor keys and OtaType/NewRgb2TLUtil "
-              "predicates is ported and fail-closed (N3)"),
+              "predicates is ported and fail-closed (N3) and the "
+              "BK major is supplied (Category.type_data_roadmap="
+              "\"2\", 82657bd evidence), so selection itself is "
+              "no longer the blocker -- the missing piece is the "
+              "runtime caller identity (goods/pact/hard-version "
+              "per profile) plus producer trace"),
     # Group 8 -- unmatched / generic.
     QueueItem("49 unmatched omitted", "blocked",
               f"{len(OMITTED_UNMATCHED_49)} SKUs with no exact "
               "generated row; none appears in supplied traces",
               "exact goods/pact/class/session evidence per SKU"),
-    QueueItem("374 catalogue-derived generic profiles", "blocked",
+    QueueItem("369 catalogue-derived generic profiles", "blocked",
               "declared path is not full coverage; generic commands "
-              "are not exact-SKU APK proof",
+              "are not exact-SKU APK proof (374 before the five "
+              "device-music profiles left the catalogue row)",
               "per-SKU pact qualification + traced caller before "
               "claiming richer coverage"),
 )
