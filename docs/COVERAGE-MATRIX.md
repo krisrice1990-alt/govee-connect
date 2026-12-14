@@ -19,7 +19,7 @@ are excluded; device-executed features (e.g. H60B0 onboard mic/music) are in sco
 | Catalogue-derived basic lights (live, not supported) | 369 | const.py _LEGACY_GENERIC_RGB_MODELS = portable 54 + Homebridge-default 315; power/brightness/static only, catalogue equivalence, not per-model wire proof |
 | No live local path | 15 | sensor_family_protocol.SENSOR_GAP_MODELS 16 (leak 4, gateways 4 incl. H5151 discovery-only, meat probes 2, contact/motion 4, H5210, H5901) + H5081/H1250/H601F/H1880 - gateway-live H5151/H5058/H5059/H5830 - B5023 (absent from supplied APK asset census, boundary guard retained) |
 | Hardware-verified | 1 | H613E only (RGB + 5000 K) |
-| Offline tests | 1408 methods / 86 files | not hardware proof |
+| Offline tests | 1413 methods / 87 files | not hardware proof |
 
 Arithmetic: 223 evidenced-wired + 369 catalogue-basic + 15 no-live-local = 607 known SKUs; + 1 alias token = 608 tokens.
 

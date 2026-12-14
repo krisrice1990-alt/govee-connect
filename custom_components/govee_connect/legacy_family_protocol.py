@@ -78,6 +78,11 @@ def transform_brightness_register_6_254(packet: bytes) -> bytes:
     return _brightness_register(packet, 6, 254)
 
 
+def transform_brightness_register_20_254(packet: bytes) -> bytes:
+    """APK 20..254 brightness register (BrightnessConfig v0)."""
+    return _brightness_register(packet, 20, 254)
+
+
 def _legacy_generic(packet: bytes, register: tuple[int, int] | None) -> bytes:
     """Legacy-generic static rewrite plus its evidenced brightness unit."""
     if len(packet) == 20 and packet[:3] == b"\x33\x05\x15":

@@ -123,7 +123,9 @@ def _h6125_wire_colour(static: Any, *, root_type: Any = H6125WireWrite) -> bytes
 
 
 @cache
-def h6102_outbound_transform_for(*, legacy_colour: bool = False) -> Callable[[bytes], bytes]:
+def h6102_outbound_transform_for(
+    wire_range: tuple[int, int] = (20, 254), *, legacy_colour: bool = False
+) -> Callable[[bytes], bytes]:
     """Re-encode H6102 Pact 1 brightness, 0x11 music, and optional 0x0b segment RGB."""
 
     from .generated_protocol_adapter import parse_command_result
@@ -133,7 +135,7 @@ def h6102_outbound_transform_for(*, legacy_colour: bool = False) -> Callable[[by
         if parsed is None:
             return packet
         if parsed.opcode.name == "brightness":
-            return _register_brightness(H6102WireWrite, int(parsed.body.percent), (20, 254))
+            return _register_brightness(H6102WireWrite, int(parsed.body.percent), wire_range)
         if parsed.opcode.name == "multi" and parsed.body.sub.name == "music":
             return _h6125_wire_music(parsed.body.sub_body, root_type=H6102WireWrite)
         if legacy_colour and parsed.opcode.name == "multi" and parsed.body.sub.name == "static":

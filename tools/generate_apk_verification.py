@@ -52,22 +52,27 @@ FIXED_BRIGHTNESS = {
     "H6154", "H6195", "H6196",
     # Catalogue rows, 20..254.
     "H6085", "H6104", "H6105", "H6107", "H6109", "H6113", "H6114",
-    "H6118", "H6129", "H6145", "H6146", "H6147", "H6160", "H6165",
-    "H6166", "H6171", "H6185", "H6188", "H6194", "H7308", "H7310",
+    "H6118", "H6129", "H6160", "H6165",
+    "H6166", "H6185", "H6188", "H6194", "H7308", "H7310",
     "H7311", "H7312", "H7313", "H7315", "H7317", "H7318",
     # Catalogue rows, 40..254 and percent-passthrough.
     "H7001", "H7023", "H6086", "H6089", "H7022", "H7024",
 }
 FIXED_KELVIN = {"H613E"}
+# Deep re-check 2026-12-14: H601C arbitrary Kelvin, zero companion
+# off-grid (APK Bytes.A); H6145/H6146/H6147/H6171 goodsType-13
+# conditional and H6184 goodsType-11 Telink-conditional reclassified
+# from fixed/evidence-unavailable to unresolved.
+FIXED_KELVIN_ZERO_COMPANION = {"H601C"}
 FIXED_COMPANION = {"H6046", "H6097", "H7020", "H7025"}
-UNRESOLVED_KELVIN_GRID = {"H601C", "H6093"}
+UNRESOLVED_KELVIN_GRID = {"H6093"}
 # Conditional (Telink/versionHard/pact) or directly conflicting APK
 # brightness assignments; wire byte left unchanged on purpose.
 UNRESOLVED_REGISTER = {
     "H6001", "H6046", "H6049", "H6053", "H6054", "H6102", "H6116",
     "H6117", "H6119", "H6125", "H6126", "H6127", "H614B", "H614E",
     "H615A", "H615B", "H615C", "H615D", "H6161", "H6163", "H6181",
-    "H6182", "H7017",
+    "H6182", "H7017", "H6145", "H6146", "H6147", "H6171", "H6184",
 }
 
 
@@ -94,6 +99,8 @@ def _brightness_row(model: str, profile, catalogue: set[str]) -> dict:
         source = (
             "7.6.21-1119 Sku.java:76-78; Comm.java:14-17; NumUtil.java:18-23"
             if model == "H613E"
+            else "7.6.21-1119 BrightnessConfig$Config.smali clinit: H6110 put twice, v11 const-string L328 x0->z0->y2 v0 then register-reuse put L606-608 h2->Y0->f3 v2 (last wins, 6-254); NumUtil.java:18-24"
+            if model == "H6110"
             else "7.6.21-1119 BrightnessConfig.java (per-SKU map); NumUtil.java:18-24; legacy family Sku/Common callers"
         )
         if profile.brightness_wire_range:
@@ -171,6 +178,9 @@ def _kelvin_row(model: str, profile) -> dict | None:
     if model in FIXED_KELVIN:
         status, finding = "fixed-and-fixture-tested", "F-H613E-KELVIN"
         blocker, test = "", "tests/test_h613e_apk_fixes.py"
+    elif model in FIXED_KELVIN_ZERO_COMPANION:
+        status, finding = "fixed-and-fixture-tested", "F-KELVIN-ZERO-COMPANION"
+        blocker, test = "", "tests/test_deep_recheck_20261214.py"
     elif model in FIXED_COMPANION:
         status, finding = "fixed-and-fixture-tested", "F-COMPANION-ZERO"
         blocker, test = "", "tests/test_h613e_apk_fixes.py"
@@ -188,7 +198,7 @@ def _kelvin_row(model: str, profile) -> dict | None:
         "operation": "color_temperature",
         "assigned_grammar": profile.command_grammar or "",
         "transform": profile.outbound_transform.__name__ if profile.outbound_transform else "none",
-        "APK_version": "7.6.21" if model in FIXED_KELVIN else "",
+        "APK_version": "7.6.21" if model in FIXED_KELVIN | FIXED_KELVIN_ZERO_COMPANION else "",
         "APK_handler": "legacy-0D native Kelvin + curve companion" if model in FIXED_KELVIN else "",
         "source_reference": "h613e_protocol.py" if model in FIXED_KELVIN else "const.py profile assignment",
         "input_units": "kelvin",

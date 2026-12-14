@@ -1,6 +1,6 @@
 # Govee Connect support matrix
 
-Version 0.7.1 — **regular release, experimental per device.**
+Version 0.7.2 — **regular release, experimental per device.**
 Use is for explicitly qualified devices only: the models and
 transports listed here and in
 [COVERAGE-MATRIX.md](COVERAGE-MATRIX.md), at the proof tier stated
@@ -140,7 +140,7 @@ the fallback element loads. Neither is hardware-proven.
 `iot_class` stays `local_polling`: local is the primary transport and
 cloud is optional/second, labelled per device above.
 
-## Support labels (0.7.1)
+## Support labels (0.7.2)
 
 Coverage counts: 608 known model tokens (607 SKUs; B5178 is an
 advertisement alias of H5178); 223 evidenced-wired live models;
@@ -163,8 +163,10 @@ speculative grammar-port rows below.
   register range, the 83-scene catalogues and selector-only music
   are unqualified; only the 9 selector scenes per catalogue are
   exposed (the 74 parameter scenes need the unwired A3 companion
-  upload), the 0x02 colour-effect branch is gated off, and
-  brightness registers above 100 are refused. The H6181 SKU itself
+  upload) and the 0x02 colour-effect branch is gated off.
+  Brightness: H6138/H6139/H6159 encode/decode the APK 6–254
+  register (v0.7.1); H6182 branches on read hardware version
+  (Telink 20–254 register, else percent; unknown hardware keeps percent as a named guess, deep re-check 2026-12-14). The H6181 SKU itself
   keeps its separate Mezzle-verified H600A profile. H7029 is likewise
   experimental: its 8/16/23/24 configured counts come from the
   speculative shared H7020 grammar and are authorised only for

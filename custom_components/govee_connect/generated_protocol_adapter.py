@@ -1831,7 +1831,9 @@ def _build_whole_bulb_static_colour(
         raise ValueError(
             f"{profile.command_grammar} Kelvin outside "
             f"{profile.min_color_temp_kelvin}..{profile.max_color_temp_kelvin}")
-    if kelvin and kelvin not in _TABLE_KELVIN_RGB and not profile.legacy_0d_arbitrary_kelvin:
+    if kelvin and kelvin not in _TABLE_KELVIN_RGB and not (
+        profile.legacy_0d_arbitrary_kelvin or profile.arbitrary_kelvin_zero_companion
+    ):
         raise ValueError(f"{profile.command_grammar} Kelvin must use the 100 K grid")
     if kelvin and profile.legacy_0d_arbitrary_kelvin:
         # H613E native-white: arbitrary integer Kelvin field with the
@@ -1842,6 +1844,8 @@ def _build_whole_bulb_static_colour(
 
         companion = kelvin_companion_rgb(kelvin)
     else:
+        # Table companion on-grid; zero companion off-grid (H601C APK
+        # Bytes.A behaviour, arbitrary_kelvin_zero_companion).
         companion = _TABLE_KELVIN_RGB.get(kelvin, bytes(3))
     root_type = _COMMAND_ROOTS[profile.command_grammar or ""][1]
     root = root_type()

@@ -9,6 +9,7 @@ from typing import Any
 from .h613e_protocol import transform_h613e_static_packet
 from .h6199_calibration import WHITE_BALANCE_POSITIONS
 from .legacy_family_protocol import (
+    transform_brightness_register_20_254,
     transform_brightness_register_6_254,
     transform_extended_rgb_raw_brightness,
     transform_legacy_generic_rgb_percent_brightness,
@@ -611,6 +612,10 @@ class ModelProfile:
     # whole-bulb grammar's 100 K table grid.  H613E only; the profile
     # must carry the outbound transform that applies the companion.
     legacy_0d_arbitrary_kelvin: bool = False
+    # Arbitrary integer Kelvin with a ZERO companion RGB off the 100 K
+    # table (APK Bytes.A: companion only on table hit). H601C only;
+    # distinct from legacy_0d_arbitrary_kelvin's curve companion.
+    arbitrary_kelvin_zero_companion: bool = False
     supports_custom_effects: bool = False
     supports_scenes: bool = False
     supports_video_mode: bool = False
@@ -1634,6 +1639,7 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         supports_multi_layered_effects=True,
         whole_device_mask=1,
         connection_idle_timeout=1.5,
+        arbitrary_kelvin_zero_companion=True,
         scene_catalogue_sku="H601C",
     ),
     "H6097": ModelProfile(
@@ -2721,6 +2727,12 @@ MODEL_PROFILES["H615B"] = ModelProfile(
 # docs/APK-VERIFICATION-2026-12-13.md.  Catalogue-derived support
 # quality is unchanged: a corrected brightness unit is not per-model
 # wire proof for the rest of the profile.
+# DEEP RE-CHECK 2026-12-14: H6145/H6146/H6147/H6171 have no per-SKU
+# BrightnessConfig entry; categories.json goodsType 13 is conditional
+# ((Telink or pactType==1) -> 20..254, else percent). Their 20..254
+# transform is kept (raw would be wrong under both branches) but they
+# are reclassified unresolved in the verification CSV, not fixed.
+# H6118/H6194 (goodsType 6, unconditional 20..254) stay fixed.
 _APK_CATALOGUE_BRIGHTNESS_6_254 = frozenset({
     "H6110", "H613C", "H613F", "H6141", "H6142", "H614A",
     "H6154", "H6195", "H6196",
@@ -4205,6 +4217,9 @@ MODEL_PROFILES["H6093"] = ModelProfile(
     # 2000-9000 claim for this SKU is recorded unproven, not widened.
     min_color_temp_kelvin=2700,
     max_color_temp_kelvin=6500,
+    # Builder rejects off-grid Kelvin; do not advertise a 1 K step
+    # until the H6093 CT builder is evidenced (deep re-check 2026-12-14).
+    color_temp_step_kelvin=100,
     whole_device_mask=1,
     supports_scenes=True,
     scene_catalogue_sku="H6093",
@@ -4237,11 +4252,11 @@ MODEL_PROFILES["H6093"] = ModelProfile(
 #   H6138/H6139 (h613839 Sku.getBrightnessRange {6, 254}) and H6159
 #   (h6159 Sku range split; BrightnessConfig v2 agrees for all
 #   three), so those three encode the 6..254 register and decode
-#   readback through it.  H6182 stays unqualified: legacy fixed
-#   20..254 conflicts with BrightnessConfig Telink-conditional
-#   20..254/percent and no Telink identity is wired, so its percent
-#   passes through and a readback register above 100 is rejected,
-#   not misread (docs/APK-VERIFICATION-2026-12-13.md).
+#   readback through it.  H6182's static profile stays unqualified
+#   (percent passes through, readback register above 100 rejected,
+#   not misread); device_profile() branches it on read hardware:
+#   Telink -> 20..254 register, else percent (deep re-check
+#   2026-12-14, audit-corrected direction).
 # - music_upload_before_selector / music_requires_upload_ack /
 #   music_params_require_activation: False here because the companion
 #   upload they gate does not exist in this repo.
@@ -5134,6 +5149,30 @@ def device_profile(
     hardware: str | None = None,
 ) -> ModelProfile:
     """Resolve exact-product capabilities from evidenced revision context."""
+    if model in {"H6182", "H6127"} and hardware:
+        # APK 7.6.21 BrightnessConfig SKU map (smali-verified
+        # 2026-12-14, audit-corrected): H6182 Telink (versionHard
+        # major "1") -> 20..254 register (v0), else percent (v1);
+        # H6127 Telink -> 6..254 register, else percent. Identity
+        # reads are already wired for both profiles, so branch on
+        # the read hardware version. Unknown hardware keeps the
+        # shipped percent behaviour below -- a named guess, since
+        # percent is only APK-proven for non-Telink H6182 units.
+        telink = hardware.split(".")[0] == "1"
+        profile = get_profile(model)
+        if model == "H6182" and telink:
+            return replace(
+                profile,
+                outbound_transform=transform_brightness_register_20_254,
+                brightness_wire_range=(20, 254),
+            )
+        if model == "H6127" and telink:
+            return replace(
+                profile,
+                outbound_transform=transform_brightness_register_6_254,
+                brightness_wire_range=(6, 254),
+            )
+        return profile
     if model == "R16D0":
         return _r16d0_profile(pact_type, pact_code)
     if model in {"H6046", "H6097", "H7020"}:

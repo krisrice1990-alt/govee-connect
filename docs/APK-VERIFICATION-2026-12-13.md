@@ -1,14 +1,29 @@
-# APK verification pass — 2026-12-13 (unreleased, local only)
+# APK verification pass — 2026-12-13 (shipped in v0.7.1; deep
+re-check 2026-12-14 shipped in v0.7.2)
 
 Base: `bbb4ef89babb981ce9af29aabb5efbea38a318ef` (v0.7.0, manifest
-0.7.0). Baseline suite: 1376 tests OK. Counts regenerated with
+0.7.0). Baseline suite: 1376 tests OK. Shipped as v0.7.1
+(`7969ee57`, 1408 tests). Deep re-check 2026-12-14 re-derived the
+BrightnessConfig maps from smali and recovered the categories.json
+goodsType table: H6145/H6146/H6147/H6171 (goodsType 13 conditional)
+and H6184 (goodsType 11 Telink-conditional) reclassified unresolved,
+H601C Kelvin fixed (arbitrary integer, zero companion off-grid),
+H6182/H6127 Telink runtime branches added (suite 1413 tests). CSV now: 51 fixed /
+29 unresolved / 142 offline / 434 evidence unavailable (656 rows). Counts regenerated with
 `tools/generate_coverage_matrix.py` and identical to the shipped
 `docs/counts.json`: 223 evidenced-wired + 369 catalogue-basic + 15
 no-live-local = 607 known SKUs (+1 alias token = 608); APK scope
 664 asset-union SKUs + H713D = 665 identifiers. Nothing here is a
 hardware claim: H613E (RGB + 5000 K) remains the only
 hardware-verified model, per-device experimental labels remain, and
-there are no public valve controls.
+there are no public valve controls. Named caveat from the deep
+re-check: the APK's one brightness interceptor (stringlightv2,
+pact-conditional) contradicts the shipped H613A/B/D/E 6–254 range
+for some pact values; shipped code follows the legacy + SKU-map
+evidence and H613E is not reopened, but the conflict is unresolved.
+The all-device pass covers Bluetooth brightness/Kelvin only;
+LAN/cloud and status/ACK verification remain deferred, and gateway
+leaf sub-devices get no signal-strength sensor.
 
 Per-model table: `docs/APK-VERIFICATION-2026-12-13.csv`
 (regenerate with `tools/generate_apk_verification.py`). It covers

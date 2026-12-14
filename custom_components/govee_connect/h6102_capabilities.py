@@ -154,7 +154,7 @@ def resolve_h6102_capabilities(
                 packet_write_delay=0.1,
                 boolean_controls=frozenset(),
                 brightness_wire_range=(20, 254),
-                outbound_transform=h6102_outbound_transform_for(legacy_colour=not extended_colour),
+                outbound_transform=h6102_outbound_transform_for((20, 254), legacy_colour=not extended_colour),
                 physical_ic_count=resolved_ic_count,
             )
             return H6102CapabilityResolution(profile, variant, firmware_source, None)
@@ -162,7 +162,7 @@ def resolve_h6102_capabilities(
             profile,
             command_ack_grammar="H6125",
             brightness_wire_range=(20, 254),
-            outbound_transform=h6102_outbound_transform_for(),
+            outbound_transform=h6102_outbound_transform_for((20, 254)),
             packet_write_delay=0.1,
         )
     return H6102CapabilityResolution(
