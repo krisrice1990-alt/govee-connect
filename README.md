@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.7.0. Devices that
+**Local first, cloud second.** Version 0.7.1. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -36,7 +36,7 @@ continuously, not just at setup, and devices newly added to
 your Govee account are picked up on a periodic refresh. Cloud
 is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 
-> **Regular release, experimental per device.** Version 0.7.0 is
+> **Regular release, experimental per device.** Version 0.7.1 is
 > published for general use on explicitly qualified
 > devices only: the models and transports listed in
 > [docs/SUPPORT.md](docs/SUPPORT.md) and
@@ -56,7 +56,7 @@ is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 > report your exact model, how it connects (Bluetooth or LAN),
 > and what worked or failed, with debug logs if you can.
 
-Unreleased (after 0.7.0, not yet published): H613E brightness now uses
+Version 0.7.1: H613E brightness now uses
 the APK 6–254 register conversion instead of a percentage byte; the
 same APK brightness-register correction (6–254, 20–254, 40–254 or
 percent, per model — never a universal scaler) is applied to the
@@ -71,6 +71,10 @@ is opened for it). LAN/Wi-Fi and cloud devices get no signal sensor:
 their protocols here supply no real signal-strength field, and none
 is inferred. Per-model verification state is in
 [docs/APK-VERIFICATION-2026-12-13.md](docs/APK-VERIFICATION-2026-12-13.md).
+Still experimental per device: only the H613E is hardware-verified
+by this project, the new signal-strength sensors are not yet
+hardware-proven, and 25 models remain unresolved in that
+verification table rather than guessed.
 
 Version 0.7.0: first regular release. Massive local-coverage build-out
 against the supplied Govee app 7.6.21/7.7.10 scope (665 identifiers):
