@@ -420,7 +420,7 @@ class StringsAndVersionTests(unittest.TestCase):
         manifest = json.loads((PKG / "manifest.json").read_text())
         readme = (ROOT / "README.md").read_text()
         self.assertRegex(manifest["version"], r"^\d+\.\d+\.\d+$")
-        self.assertIn(f"Version {manifest['version']} beta", readme)
+        self.assertIn(f"Version {manifest['version']}", readme)
 
 
 if __name__ == "__main__":

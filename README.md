@@ -2,7 +2,7 @@
 
 One Home Assistant integration for Govee devices.
 
-**Local first, cloud second.** Version 0.6.8 beta. Devices that
+**Local first, cloud second.** Version 0.7.0. Devices that
 can work locally use local control — Bluetooth or LAN — with no
 Govee account. Devices with no local path can use the cloud
 lane: an optional Govee Developer API key (never your account
@@ -36,8 +36,8 @@ continuously, not just at setup, and devices newly added to
 your Govee account are picked up on a periodic refresh. Cloud
 is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 
-> **Controlled beta — not a stable release.** Version 0.6.8 is
-> published for controlled beta testing on explicitly qualified
+> **Regular release, experimental per device.** Version 0.7.0 is
+> published for general use on explicitly qualified
 > devices only: the models and transports listed in
 > [docs/SUPPORT.md](docs/SUPPORT.md) and
 > [docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md), at the proof
@@ -52,9 +52,19 @@ is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 > project (H613E, RGB + 5000 K); physical acceptance is not
 > claimed for anything else. Catalog entries and parser tests
 > do not prove a model works on real hardware, and remaining
-> gaps stay listed in the support matrix. If you try it, please
+> gaps stay listed in the support matrix. If you use it, please
 > report your exact model, how it connects (Bluetooth or LAN),
 > and what worked or failed, with debug logs if you can.
+
+Version 0.7.0: first regular release. Massive local-coverage build-out
+against the supplied Govee app 7.6.21/7.7.10 scope (665 identifiers):
+223 evidenced-wired live models, gateway leaf acquisition, meat-probe
+and thermometer BLE, device-resident music, richer-light DIY/scene
+uploads, exact-pact fail-closed profiles, and extensive safety
+hardening (including the H5901 valve guard; no public valve controls).
+Per-device experimental labels and known gaps remain — see the note
+above and docs/SUPPORT.md. Please report problems with your exact
+model and connection type; user reports drive fixes.
 
 Version 0.6.8: reviewer probe fixes. H5058 offline leak battery
 field preserved (was zeroed), H7161 voice volume/code 0 sent as 0
@@ -63,7 +73,7 @@ controller without the private transports API. APK asset census
 shipped as docs/APK-SCOPE-INVENTORY.csv and recounted by the
 coverage generator (655/662/664 verified; H1880 in census both
 versions, B5023 absent and outside required counts). Current
-coverage counts are in the controlled-beta note above and
+coverage counts are in the note above and
 [docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md).
 
 Version 0.6.7: reconciliation release. Support docs corrected against
@@ -78,8 +88,7 @@ reported from asset evidence, SKU totals are not support totals);
 577 known model tokens (576 SKUs); 153 evidenced-wired live models;
 396 catalogue-derived basic light profiles; 27 evidenced models with
 no live local path; 1 hardware-verified model (H613E). (Those are
-the counts at 0.6.7; current counts are in the controlled-beta
-note above.)
+the counts at 0.6.7; current counts are in the note above.)
 
 Version 0.6.6: APK-traced gap batch. H619Z explicit profile, H6022 LAN
 matrix scenes + music presets with entity services, H601F cloud zones,
@@ -105,7 +114,7 @@ and experimental H1232/H1252 ceiling segment/zone frames
 (H1252 main/ring switches and masked Kelvin; state optimistic,
 no readback claimed). Everything else is source-derived or catalogue-derived and
 hardware-unproven by this project. (Coverage counts for the
-current release are in the controlled-beta note above and
+current release are in the note above and
 [docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md).)
 
 ## What is in this release

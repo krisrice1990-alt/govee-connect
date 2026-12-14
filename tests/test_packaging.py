@@ -203,7 +203,7 @@ class ReleaseConsistencyTests(unittest.TestCase):
     def test_manifest_version_matches_readme(self):
         version = _manifest()["version"]
         self.assertRegex(version, r"^\d+\.\d+\.\d+$")
-        self.assertIn(f"Version {version} beta", (ROOT / "README.md").read_text())
+        self.assertIn(f"Version {version}", (ROOT / "README.md").read_text())
 
     # These four files are tracked release assets. Missing files are
     # packaging failures, including when the entire set is absent.

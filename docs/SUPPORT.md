@@ -1,7 +1,7 @@
 # Govee Connect support matrix
 
-Version 0.6.8 beta — **controlled beta, not a stable release.**
-Testing is for explicitly qualified devices only: the models and
+Version 0.7.0 — **regular release, experimental per device.**
+Use is for explicitly qualified devices only: the models and
 transports listed here and in
 [COVERAGE-MATRIX.md](COVERAGE-MATRIX.md), at the proof tier stated
 per row. This is not universal, not finished, and not all Govee
@@ -140,7 +140,7 @@ the fallback element loads. Neither is hardware-proven.
 `iot_class` stays `local_polling`: local is the primary transport and
 cloud is optional/second, labelled per device above.
 
-## Support labels (0.6.8)
+## Support labels (0.7.0)
 
 Coverage counts: 608 known model tokens (607 SKUs; B5178 is an
 advertisement alias of H5178); 223 evidenced-wired live models;
