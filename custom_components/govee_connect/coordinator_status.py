@@ -18,10 +18,12 @@ from .generated_protocol_adapter import (
     parse_status_result,
     video_parameters_from_detail,
 )
+from .h613839_status import GRAMMAR as H613839_GRAMMAR
+from .h613839_status import H613839Status, classify_frame as classify_h613839_frame
 from .h6181_protocol import H6181ColourMode, H6181Status
 from .music_protocol import music_slug_for
 from .speculative_grammar_protocol import SpeculativeStatus
-from .protocol_core import ProtocolParseResult
+from .protocol_core import ProtocolParseRejection, ProtocolParseResult
 from .protocol_h6179 import ParsedH6179Status, parse_h6179_status_result
 from .scenes import scene_key_for_code
 
@@ -61,9 +63,36 @@ class ParsedStatusEnvelope:
 
 
 def decode_status_frame_result(
-    frame: bytes, model: str = "H617A", *, profile: ModelProfile | None = None
+    frame: bytes,
+    model: str = "H617A",
+    *,
+    profile: ModelProfile | None = None,
+    pending_domain: str | None = None,
 ) -> ProtocolParseResult:
     effective_profile = profile or get_profile(model)
+    if effective_profile.status_grammar == H613839_GRAMMAR:
+        # Pending-query context is the notification handler's job;
+        # a bare decode treats zero value bytes as ACK-shaped, so
+        # AA0500/AA0100/AA0400 never decode as fabricated state here.
+        kind, status, reason = classify_h613839_frame(frame, pending_domain=pending_domain)
+        if kind != "status" or status is None:
+            return ProtocolParseResult(
+                None,
+                "h613839_status",
+                ProtocolParseRejection(reason)
+                if reason in {item.value for item in ProtocolParseRejection}
+                else ProtocolParseRejection.SCHEMA_REJECTED,
+            )
+        return ProtocolParseResult(
+            ParsedStatusEnvelope(
+                domain=_STATUS_DOMAIN_NAMES[status.domain],
+                raw_domain=frame[1],
+                payload=bytes(frame[2:-1]),
+                generated=status,
+            ),
+            "h613839_status",
+            None,
+        )
     result = (
         parse_h6179_status_result(frame)
         if effective_profile.status_grammar == "H6179"
@@ -155,6 +184,37 @@ class ParsedColorModeResponse:
 
 def parse_color_mode(generated: Any, model: str, *, profile: ModelProfile | None = None) -> ParsedColorModeResponse:
     profile = profile or get_profile(model)
+    if isinstance(generated, H613839Status):
+        if generated.domain != "colour_mode":
+            return ParsedColorModeResponse()
+        submode = generated.submode
+        if submode == 0x04:  # SubModeScenes: signed LE selector
+            scene_code = int(generated.scene_code or 0)
+            if scene_code < 0:
+                raise ValueError("scene selector is negative")
+            return ParsedColorModeResponse(
+                mode=ParsedMode.SCENE,
+                effect=scene_key_for_code(model, scene_code, profile=profile),
+                scene_code=scene_code,
+            )
+        if submode in (0x03, 0x0E):  # music / music params: kind only
+            return ParsedColorModeResponse(mode=ParsedMode.MUSIC, raw_mode=submode)
+        if submode == 0x0A:  # new DIY: code layout unexcerpted
+            return ParsedColorModeResponse(mode=ParsedMode.DIY, raw_mode=submode)
+        if submode == 0x0D:  # static: [0D, RGB, kelvin BE, companion]
+            kelvin = int(generated.kelvin or 0)
+            if kelvin:
+                if not profile.min_color_temp_kelvin <= kelvin <= profile.max_color_temp_kelvin:
+                    raise ValueError("static Kelvin outside profile range")
+                return ParsedColorModeResponse(
+                    mode=ParsedMode.COLOUR, color_temp_kelvin=kelvin, raw_mode=submode
+                )
+            return ParsedColorModeResponse(
+                mode=ParsedMode.COLOUR, rgb_color=generated.rgb, raw_mode=submode
+            )
+        # Mode.parseSubMode fallthrough is SubModeColor, but its body
+        # layout is unexcerpted: colour mode, no invented values.
+        return ParsedColorModeResponse(mode=ParsedMode.COLOUR, raw_mode=submode)
     if isinstance(generated, H6181Status):
         # Pure-Python H6181 colour-mode reply (worker-a, 2026-12-13).
         # Layouts are h6181_protocol.parse_status_reply's; the raw mode

@@ -1372,8 +1372,12 @@ class GatewayWiringTests(unittest.TestCase):
 # V068-F1 lifecycle-fixture regression (static; real-HA run blocked)
 # ---------------------------------------------------------------------------
 
-LIFECYCLE_ORIGINAL_SHA256 = (
-    "8554a2b5d083864500d69089819c1e320c809d0948b6da5c808e27561142dc29"
+# Batch D (v0.7.4 review closure 4): the transport=None correction
+# landed upstream in the lifecycle script itself, so this pin now
+# hashes the corrected script.  Pre-correction SHA256 was
+# 8554a2b5d083864500d69089819c1e320c809d0948b6da5c808e27561142dc29.
+LIFECYCLE_CORRECTED_SHA256 = (
+    "bbdbf0f901204bbc9597b6d7faaa94b2f61fbe1bbc4f0f227154da7422808d57"
 )
 LIFECYCLE_NEEDLE = (
     'fingerprint="AABBCCDDEEFF", sku="H6008", ip="192.0.2.10",'
@@ -1381,37 +1385,27 @@ LIFECYCLE_NEEDLE = (
 
 
 class LifecycleFixtureTests(unittest.TestCase):
-    def test_original_lifecycle_script_unchanged(self):
+    def test_lifecycle_script_carries_transport_correction(self):
         path = ROOT / "tools" / "real_ha_lifecycle.py"
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        self.assertEqual(digest, LIFECYCLE_ORIGINAL_SHA256)
+        self.assertEqual(digest, LIFECYCLE_CORRECTED_SHA256)
         source = path.read_text()
-        # The fixture constructor still omits transport in the
-        # original: do not claim the original script passed.
+        # Both synthetic LAN fixtures carry the public transport
+        # field upstream now (Batch D); the original omission
+        # crashed at controller._send_message (v0.7.4 review).
         self.assertEqual(source.count(LIFECYCLE_NEEDLE), 1)
-        self.assertNotIn("transport=None", source)
+        self.assertEqual(source.count("transport=None,"), 2)
 
-    def test_fixture_driver_adds_exactly_transport_none(self):
+    def test_fixture_driver_is_pass_through_after_correction(self):
         driver = ROOT / "tools" / "real_ha_lifecycle_transport_fixture.py"
         self.assertTrue(driver.exists())
         text = driver.read_text()
-        self.assertIn("transport=None", text)
+        # Driver only patches a pre-correction copy; against the
+        # corrected script it must not add a duplicate keyword.
+        self.assertIn('if "transport=None" not in source:', text)
         self.assertIn("assert source.count(needle) == 1", text)
-        # The driver changes exactly one fixture field: applying its
-        # replacement to the original source yields one transport=None
-        # and nothing else differs.
         original = (ROOT / "tools" / "real_ha_lifecycle.py").read_text()
-        patched = original.replace(
-            LIFECYCLE_NEEDLE, LIFECYCLE_NEEDLE + " transport=None,")
-        self.assertEqual(patched.count("transport=None"), 1)
-        self.assertIn(
-            'fingerprint="AABBCCDDEEFF", sku="H6008", ip="192.0.2.10", '
-            "transport=None,",
-            patched,
-        )
-        # Production source is untouched by the fixture change: the
-        # patched text still imports the same coordinator/send path.
-        self.assertIn("coordinator._bind(fake_device)", patched)
+        self.assertIn("coordinator._bind(fake_device)", original)
 
 
 if __name__ == "__main__":

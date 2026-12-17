@@ -32,6 +32,13 @@ from .ble_connection import (
     stale_gatt_recovery_pending,
 )
 from .ble_device_resolver import BLEDeviceResolver
+from .connection_diagnostics import (
+    REASON_IDLE_TIMEOUT,
+    REASON_INTENTIONAL,
+    REASON_SESSION_ENDED,
+    REASON_UNEXPECTED,
+    GATTConnectionState,
+)
 from .const import (
     CONNECTION_MODE_HOLD,
     CONNECTION_MODE_RELEASE,
@@ -89,6 +96,9 @@ from .h6102_capabilities import (
     H6102FirmwareSource,
     resolve_h6102_capabilities,
 )
+from .h613839_status import GRAMMAR as H613839_GRAMMAR
+from .h613839_status import build_query as build_h613839_query
+from .h613839_status import require_query as require_h613839_query
 from .light_commands import (
     parse_static_write,
 )
@@ -266,12 +276,21 @@ class GoveeBLECoordinator(
         self.fresh_service_discovery_forced = False
         self.last_connected_at: str | None = None
         self.last_disconnected_at: str | None = None
+        # Actual-GATT-session diagnostics (F5): separate from RSSI
+        # and reachability; idle release is off, not unavailable.
+        self._connection_state = GATTConnectionState()
+        self._disconnect_reason_hint: str | None = None
         self.last_failure_type: str | None = None
         self._keep_alive_task: asyncio.Task[None] | None = None
         self._keep_alive_ticks = 0
         self._identity_retries = 0
-        self.is_on = False
-        self.brightness_pct = 100
+        # H613839 readback: power/brightness start unknown, never a
+        # fabricated off/100%; the first AA reply (or a command)
+        # fills them. Other families keep their shipped defaults.
+        _h613839 = profile.status_grammar == H613839_GRAMMAR
+        self.is_on = None if _h613839 else False
+        self.brightness_pct = None if _h613839 else 100
+        self._h613_pending_queries: dict[str, tuple[float, int, object]] = {}
         self.rgb_color: tuple[int, int, int] = (255, 255, 255)
         self.color_temp_kelvin: int | None = None
         self._pending_kelvin: int | None = None
@@ -543,6 +562,30 @@ class GoveeBLECoordinator(
         return None
 
     @property
+    def gatt_connected(self) -> bool | None:
+        """Actual owned GATT session: True/False, or None if unknown.
+
+        False includes intentional idle release and is not device
+        unavailability (see ``available`` for reachability).
+        """
+        return self._connection_state.connected(self._client)
+
+    def connection_diagnostics(self) -> dict[str, Any]:
+        """Snapshot for the diagnostic GATT-connected binary sensor."""
+        return self._connection_state.snapshot(
+            self._client, connection_mode=self.connection_mode
+        )
+
+    def async_add_connection_listener(
+        self, listener: Callable[[], None]
+    ) -> Callable[[], None]:
+        """Subscribe to actual-session changes; returns unsubscribe."""
+        return self._connection_state.async_add_listener(listener)
+
+    def _notify_connection_state(self) -> None:
+        self._connection_state.notify(self._client)
+
+    @property
     def available(self) -> bool:
         """Reachability from a live link, advertisements or the latest validated state poll."""
         if self._client is not None and self._client.is_connected:
@@ -643,6 +686,7 @@ class GoveeBLECoordinator(
                 self._expected_state.clear()
             return
         self.profile = profile
+        self._h613_pending_queries.clear()
         for variant in profile.music_variants:
             for spec in variant.selector_parameters:
                 setattr(self, spec.key, None)
@@ -657,7 +701,14 @@ class GoveeBLECoordinator(
         self._expected_state.clear()
         self._sync_device_configuration_url()
         if self.model not in {"H60A1", "H60A6"}:
-            self.brightness_pct = 100
+            # A pact re-resolve must not fabricate brightness for a
+            # readback profile that has not reported yet.
+            self.brightness_pct = (
+                self.brightness_pct
+                if profile.status_grammar == H613839_GRAMMAR
+                and not self._field_revisions.get("brightness_pct")
+                else 100
+            )
         self.color_mode = None
         self.effect = self.diy_code = self._scene_code = None
         self.music_mode = self.video_mode = "off"
@@ -946,6 +997,9 @@ class GoveeBLECoordinator(
         clear_stale_gatt_recovery(self.hass, self.address)
         self.fresh_service_discovery_forced = force_fresh_services
         self.last_connected_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        self._disconnect_reason_hint = None
+        self._connection_state.note_connected(self.last_connected_at)
+        self._notify_connection_state()
         self._log_availability_transition()
         return client
 
@@ -1001,12 +1055,14 @@ class GoveeBLECoordinator(
                 return
             if generation != self._disconnect_generation:
                 return
+            self._disconnect_reason_hint = REASON_IDLE_TIMEOUT
             await self._disconnect_locked()
 
     @callback
     def _disconnected_callback(self, client: BleakClient) -> None:
         if self._client is not client or self._intentional_disconnect_client is client:
             return
+        self._disconnect_reason_hint = REASON_UNEXPECTED
         self._clear_client_state(client)
         self._log_availability_transition()
         self.async_update_listeners()
@@ -1035,6 +1091,7 @@ class GoveeBLECoordinator(
         self._expected_state.clear()
         self._segment_query_incomplete = False
         self._bulk_query_incomplete = False
+        self._h613_pending_queries.clear()
         self._bulk_collector = None
         self._r16d0_assembler = None
         self._bulk_query_deadline = None
@@ -1056,6 +1113,13 @@ class GoveeBLECoordinator(
         if self._cancel_disconnect:
             self._cancel_disconnect()
             self._cancel_disconnect = None
+        if client is not None and self.last_disconnected_at is not None:
+            self._connection_state.note_disconnected(
+                self._disconnect_reason_hint or REASON_SESSION_ENDED,
+                self.last_disconnected_at,
+            )
+        self._disconnect_reason_hint = None
+        self._notify_connection_state()
 
     async def _start_notify(self) -> None:
         if not (self._client and self._client.is_connected):
@@ -1396,7 +1460,13 @@ class GoveeBLECoordinator(
                 if self.identity_fields_confirmed(video_identity_fields(self.profile, (control,)))
             }
             if query_power and profile.can_read(ReadDomain.POWER):
-                queries.append((build_power_query(self.model, profile=profile), ReadDomain.POWER, ("is_on",)))
+                queries.append((
+                    build_h613839_query("power")
+                    if profile.status_grammar == H613839_GRAMMAR
+                    else build_power_query(self.model, profile=profile),
+                    ReadDomain.POWER,
+                    ("is_on",),
+                ))
             # R16D0 acquisition is the AC status read (colour groups +
             # gradual, with power/brightness TLVs) plus the AA01
             # heartbeat above; AA04/AA05/AA A5/AA A3 are never
@@ -1405,14 +1475,22 @@ class GoveeBLECoordinator(
             if query_brightness and not r16d0_ac and profile.can_read(ReadDomain.BRIGHTNESS):
                 queries.append(
                     (
-                        build_brightness_query(self.model, profile=profile),
+                        build_h613839_query("brightness")
+                        if profile.status_grammar == H613839_GRAMMAR
+                        else build_brightness_query(self.model, profile=profile),
                         ReadDomain.BRIGHTNESS,
                         ("brightness_pct",),
                     )
                 )
             if query_color_mode and profile.supports_color_mode_readback:
                 color_domain = ReadDomain.COLOUR_MODE if profile.can_read(ReadDomain.COLOUR_MODE) else ReadDomain.MODE
-                queries.append((build_colour_mode_query(self.model, profile=profile), color_domain, ("color_mode",)))
+                queries.append((
+                    build_h613839_query("colour_mode")
+                    if profile.status_grammar == H613839_GRAMMAR
+                    else build_colour_mode_query(self.model, profile=profile),
+                    color_domain,
+                    ("color_mode",),
+                ))
             if (
                 "white_balance" in confirmed_controls
                 and profile.can_read(ReadDomain.DISPLAY_SETTING)
@@ -1584,18 +1662,35 @@ class GoveeBLECoordinator(
                         return domain not in required and all(d not in required for _, d, _ in queries[index + 1 :])
                     continue
 
-                def before_segment_write() -> None:
+                def before_segment_write(
+                    _domain: ReadDomain = domain,
+                ) -> None:
                     # A rejected transform has not started a batch. Once any page is
                     # attempted, later failures must leave the connection non-reusable.
-                    self._segment_query_incomplete = True
+                    if _domain is ReadDomain.SEGMENTS:
+                        self._segment_query_incomplete = True
+                    if profile.status_grammar == H613839_GRAMMAR:
+                        # Arm pending-query context before the write so
+                        # a zero reply byte can be told from a write ACK.
+                        self._arm_h613_pending(_domain.value, deadline=deadline)
 
                 try:
                     async with asyncio.timeout_at(deadline) as write_timeout:
                         await self._async_write_packet(
                             client,
                             query,
-                            before_write=before_segment_write if domain is ReadDomain.SEGMENTS else None,
+                            before_write=before_segment_write
+                            if domain is ReadDomain.SEGMENTS
+                            or profile.status_grammar == H613839_GRAMMAR
+                            else None,
                             cleanup_deadline=deadline,
+                            packet_validator=(
+                                lambda frame, prof: require_h613839_query(
+                                    frame, prof.read_domains
+                                )
+                            )
+                            if profile.status_grammar == H613839_GRAMMAR
+                            else require_profile_packet,
                         )
                 except TimeoutError:
                     if not write_timeout.expired():
@@ -3273,6 +3368,8 @@ class GoveeBLECoordinator(
     ) -> None:
         async with async_control_intent(self, intent):
             async with self._lock:
+                if self._disconnect_reason_hint is None:
+                    self._disconnect_reason_hint = REASON_INTENTIONAL
                 await self._disconnect_locked()
 
     async def _disconnect_locked(self, *, clear_cache: bool = False) -> None:
@@ -3320,6 +3417,9 @@ class GoveeBLECoordinator(
                 self._client = client
             if self._intentional_disconnect_client is client:
                 self._intentional_disconnect_client = None
+            # Covers the retained-failed-link case above: report the
+            # session exactly as it stands after cleanup.
+            self._notify_connection_state()
 
 
 def clear_availability_log_state(hass: HomeAssistant, address: str) -> None:

@@ -3276,7 +3276,7 @@ settings are not excluded merely because the app configures them.
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: const.MODEL_PROFILES[H613A]
 
@@ -3288,7 +3288,7 @@ settings are not excluded merely because the app configures them.
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: const.MODEL_PROFILES[H613B]
 
@@ -3312,7 +3312,7 @@ settings are not excluded merely because the app configures them.
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Not independently hardware-verified in this project review; community provenance is separate
 - Code references: const.MODEL_PROFILES[H613D]
 
@@ -3324,7 +3324,7 @@ settings are not excluded merely because the app configures them.
 - Revision gate: No additional revision gate identified in profile metadata
 - LAN: No explicit SKU row in inspected LAN dependency; not proof device lacks LAN
 - Cloud: Unknown per SKU without Developer API capability response; generic cloud code is conditional, NOT verified device coverage
-- Still to finish/establish: No profile status/read-domain declaration; do not call sent state observed; Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
+- Still to finish/establish: Complete APK feature parity not certified; non-advertised flags are not proof of absent hardware features; No explicit dependency LAN SKU entry; investigate only if APK local transport evidence applies
 - Hardware evidence: Historical owner-verified RGB + approximately 5000 K only; not every feature/transport/current release
 - Code references: const.MODEL_PROFILES[H613E]
 

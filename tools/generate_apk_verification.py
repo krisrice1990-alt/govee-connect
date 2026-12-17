@@ -21,10 +21,42 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+# The harness's own fallback imports its sibling by top-level name.
+sys.path.insert(0, str(ROOT / "tests"))
+
+
+def _load_test_harness():
+    """Load the offline test harness without trusting ``tests``.
+
+    Installed HA environments ship an unrelated third-party ``tests``
+    package that shadows this checkout's namespace ``tests`` (no
+    ``__init__.py``), so ``import tests.test_effect_...`` fails there
+    even though the file is present (v0.7.4 review rerun: 1450 run,
+    1 setup error).  Prefer the already-imported/local package module
+    when it resolves; otherwise load the harness by file path.  A
+    genuinely missing/broken harness still raises -- nothing is
+    swallowed.
+    """
+    try:
+        import tests.test_effect_clear_production_path as harness
+        return harness
+    except ImportError:
+        pass
+    import importlib.util
+    path = ROOT / "tests" / "test_effect_clear_production_path.py"
+    spec = importlib.util.spec_from_file_location(
+        "test_effect_clear_production_path", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load test harness from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
 
 # Reuse the offline test harness that stubs HA/kaitaistruct and loads
 # the real modules under its gcp064 package alias.
-import tests.test_effect_clear_production_path as _eff  # noqa: E402,F401
+_eff = _load_test_harness()
 
 const = importlib.import_module("gcp064.const")
 adapter = importlib.import_module("gcp064.generated_protocol_adapter")

@@ -98,7 +98,7 @@ class H613EEffectsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             native.build_native_scene_packets("H613E", dusk, profile=self.profile)
 
-    def test_route_and_no_readback_claim(self) -> None:
+    def test_route_and_readback_claim(self) -> None:
         self.assertEqual(
             contracts.require_effect_route(
                 "H613E",
@@ -107,8 +107,13 @@ class H613EEffectsTest(unittest.TestCase):
             ),
             "H613839",
         )
-        self.assertFalse(self.profile.supports_color_mode_readback)
-        self.assertEqual(self.profile.read_domains, frozenset())
+        # F3 (batch B): AA01/AA04/AA05 readback wired, hardware-unverified.
+        self.assertTrue(self.profile.supports_color_mode_readback)
+        self.assertEqual(self.profile.status_grammar, "H613839")
+        self.assertEqual(
+            {domain.value for domain in self.profile.read_domains},
+            {"power", "brightness", "colour_mode"},
+        )
         capability = contracts.release_capability(
             "H613E", contracts.CapabilityWorkflow.NATIVE_SCENES
         )
@@ -164,7 +169,11 @@ class H613ABDSelectorEffectsTest(unittest.TestCase):
             self.assertEqual(
                 capability.physical_validation_state.value, "not_validated", sku
             )
-            self.assertEqual(profile.read_domains, frozenset(), sku)
+            self.assertEqual(
+                {domain.value for domain in profile.read_domains},
+                {"power", "brightness", "colour_mode"},
+                sku,
+            )
             pact = const.device_profile(sku, pact_type=10, pact_code=1)
             self.assertTrue(pact.supports_scenes, sku)
             self.assertEqual(pact.scene_codes, profile.scene_codes, sku)

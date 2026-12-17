@@ -196,7 +196,15 @@ class _ActiveModeMixin(_CoordinatorBase):
                 power_in_sequence = True
             if not power_in_sequence:
                 self.is_on = True
-            if verify and self.profile.state_readable and not await self.refresh_state(expected_on=True):
+            if (
+                verify
+                and self.profile.state_readable
+                # H613839 readback is hardware-unverified: never fail
+                # a command on its confirmation until a physical
+                # reply proves the parser (batch B F3).
+                and self.profile.status_grammar != "H613839"
+                and not await self.refresh_state(expected_on=True)
+            ):
                 await self.send_command(power, write_guard=qualified)
                 if not await self.refresh_state(expected_on=True):
                     raise RuntimeError(f"Failed to confirm power-on before selecting scene {scene_name!r}")
@@ -229,6 +237,7 @@ class _ActiveModeMixin(_CoordinatorBase):
         if (
             verify
             and self.profile.supports_color_mode_readback
+            and self.profile.status_grammar != "H613839"
             and not await self.refresh_state(expected_scene_code=selector)
         ):
             if upload_count and not self.profile.effect_retry_after_upload:

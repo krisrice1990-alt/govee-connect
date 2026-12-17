@@ -22,8 +22,15 @@ here (see impl-0.6.8/patches/batch2-REPORT.md).  Do not claim a pass.
 from pathlib import Path
 path = Path(__file__).resolve().parent / "real_ha_lifecycle.py"
 source = path.read_text()
-needle = 'fingerprint="AABBCCDDEEFF", sku="H6008", ip="192.0.2.10",'
-assert source.count(needle) == 1
-source = source.replace(needle, needle + ' transport=None,')
-print('REVIEW_ONLY_FIXTURE_CORRECTION: add transport=None to fake_device; production sender unchanged', flush=True)
+# Upstream correction landed (Batch D, v0.7.4 fix work): the
+# lifecycle script now carries transport=None itself, so this driver
+# is a pass-through.  The needle patch below only fires against a
+# pre-correction copy of the script.
+if "transport=None" not in source:
+    needle = 'fingerprint="AABBCCDDEEFF", sku="H6008", ip="192.0.2.10",'
+    assert source.count(needle) == 1
+    source = source.replace(needle, needle + ' transport=None,')
+    print('REVIEW_ONLY_FIXTURE_CORRECTION: add transport=None to fake_device; production sender unchanged', flush=True)
+else:
+    print('FIXTURE_ALREADY_CORRECTED_UPSTREAM: running lifecycle as-is', flush=True)
 exec(compile(source, str(path), 'exec'), {'__name__': '__main__', '__file__': str(path)})

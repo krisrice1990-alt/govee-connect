@@ -56,6 +56,31 @@ is never silent. See [docs/ROUTING.md](docs/ROUTING.md).
 > report your exact model, how it connects (Bluetooth or LAN),
 > and what worked or failed, with debug logs if you can.
 
+**Connection diagnostics (Bluetooth lights).** Two separate
+diagnostic entities, neither of which opens a connection to take a
+reading: **Signal Strength** is advertisement RSSI in dBm as heard
+by the local adapter or Bluetooth proxy that received it (strongest
+fresh receiver, per-receiver values in its attributes, stale
+readings expire to unavailable after 180 s). It is fed by Home
+Assistant's every-advertisement callback where available, so
+unchanged advertisements still count as fresh; on older Home
+Assistant without that API it falls back to the change-driven
+callback plus manager-history refresh, disclosed in its
+`advertisement_callback` attribute. **GATT Connected** reports
+whether an actual GATT session is connected right now, with the
+last connect/disconnect times and disconnect reason. BLE lights
+normally release their session when idle, so GATT Connected being
+off after an idle timeout is expected and does **not** mean the
+device is unavailable. RSSI is neither a connection indicator nor
+proof a command was delivered. LAN/Wi-Fi and cloud devices get
+neither entity: their protocols here supply no real signal-strength
+field and no BLE GATT session, and none is inferred. Passive
+advertisement-only sensors get Signal Strength but no GATT entity
+(they never connect). Gateway leaf sub-devices get neither: they
+have no BLE address of their own and never inherit the gateway's
+RSSI or session; a traced leaf's gateway-reported raw Signal
+diagnostic is labelled as such and is not dBm.
+
 Version 0.7.2: deep APK re-check corrections. H6145, H6146,
 H6147 and H6171 were reclassified from fixed to unresolved: their
 brightness assignment is conditional (goodsType 13), so the shipped

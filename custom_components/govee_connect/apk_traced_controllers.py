@@ -29,6 +29,7 @@ bytes from offset 2; write replies report success as
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .omitted_investigation import OMITTED_UNMATCHED_49
@@ -983,12 +984,19 @@ def parse_ota_type(hard_version: str | None) -> str | None:
     ``None``/empty/wrong-length/non-3-part input parses to
     ``None`` exactly as in the APK, so the predicates below are
     simply false for it -- that is resolved, not unresolved.
+
+    Qualification (v0.7.4 review, Batch D): stricter than the APK
+    on malformed input.  Java has no digit check and its split
+    drops trailing empty parts, so "1.ab.cd" reads Telink and
+    "1.02.0." reads 3 parts there; neither is a valid hardware
+    identity, so only strict ``d.dd.dd`` ASCII digits qualify
+    here and everything else is ``None``.
     """
-    if not hard_version or len(hard_version) != 7:
+    if not isinstance(hard_version, str):
+        return None
+    if re.fullmatch(r"[0-9]\.[0-9]{2}\.[0-9]{2}", hard_version) is None:
         return None
     parts = hard_version.split(".")
-    if len(parts) != 3:
-        return None
     major, minor = parts[0], parts[1]
     if major == OTA_TELINK_MAJOR:
         return "Telink"

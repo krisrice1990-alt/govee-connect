@@ -149,6 +149,10 @@ def kelvin_companion_rgb(kelvin: int, profile: ModelProfile) -> tuple[int, int, 
         from .h613e_protocol import kelvin_companion_rgb as _curve_companion
 
         return _curve_companion(kelvin)
+    if profile.arbitrary_kelvin_zero_companion:
+        # H601C APK Bytes.A: table companion on a grid hit, zero
+        # companion off-grid -- never the curve.
+        return table_kelvin_rgb(kelvin)
     # The discrete table only covers the 100 K grid; an off-grid
     # Kelvin on a 1 K-step profile must not silently get a (0, 0, 0)
     # companion, so it falls back to the curve companion.
@@ -358,7 +362,15 @@ def parse_static_write(
         kelvin = int(detail.kelvin)
         if kelvin and rgb != (255, 255, 255):
             raise ValueError(f"{profile.command_grammar} Kelvin requires direct white RGB")
-        if kelvin and (kelvin - 2700) % 100:
+        # The 100 K grid binds only table-companion profiles.
+        # Arbitrary-Kelvin profiles (H613E curve companion, H601C
+        # zero companion off-grid) advertise a 1 K step; their
+        # range is enforced by require_profile_packet against the
+        # exact profile, and their companion by the same gate.
+        if kelvin and not (
+            profile.legacy_0d_arbitrary_kelvin
+            or profile.arbitrary_kelvin_zero_companion
+        ) and (kelvin - 2700) % 100:
             raise ValueError(f"{profile.command_grammar} Kelvin must use 100 K steps from 2700 to 6500")
         return ParsedStaticWrite(
             operation=int(generated.body.sub_mode),

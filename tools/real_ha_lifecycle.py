@@ -154,8 +154,14 @@ async def main() -> int:
 
         # ---- L2: fingerprint capture through production _bind ----
         coordinator = entry.runtime_data
+        # transport=None: the public GoveeDevice.transport field the
+        # production LAN sender reads (controller._send_message);
+        # omitting it crashed the original script at L2 (v0.7.4
+        # review).  None = no live transport in this fixture; the
+        # sender/status-query path itself is not mocked.
         fake_device = SimpleNamespace(
             fingerprint="AABBCCDDEEFF", sku="H6008", ip="192.0.2.10",
+            transport=None,
             set_update_callback=lambda cb: None)
         bound = coordinator._bind(fake_device)
         await hass.async_block_till_done()
@@ -166,6 +172,7 @@ async def main() -> int:
               f"lan_device_id={entry.data.get('lan_device_id')!r}")
         wrong = SimpleNamespace(
             fingerprint="112233445566", sku="H6008", ip="192.0.2.10",
+            transport=None,
             set_update_callback=lambda cb: None)
         check("L2_WRONG_DEVICE_REFUSED", coordinator._bind(wrong) is False)
 

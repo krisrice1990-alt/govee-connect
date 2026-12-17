@@ -5,8 +5,9 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .appliance_entity import GoveePassiveSensorEntity
 from .gateway_coordinator import GoveeGatewayCoordinator
@@ -157,6 +158,15 @@ async def async_setup_entry(
 
         async_add_entities(
             appliance_binary_sensor_entities(config_entry.runtime_data))
+        return
+    from .coordinator import GoveeBLECoordinator
+
+    if isinstance(config_entry.runtime_data, GoveeBLECoordinator):
+        # Ordinary BLE lights: one diagnostic actual-GATT-session
+        # sensor per entry, stable unique ID, so reloads reuse the
+        # same entity instead of duplicating it.
+        async_add_entities(
+            [GoveeBLEConnectedSensor(config_entry.runtime_data)])
         return
     if "lan_ip" not in config_entry.data:
         return
@@ -492,3 +502,82 @@ class GoveeGatewayH5151BinarySensor(_GoveePassivePresenceSensor):
             self.coordinator.h5151_info, self.descriptor.value_key
         )
         return value if isinstance(value, bool) else None
+
+
+class GoveeBLEConnectedSensor(CoordinatorEntity, BinarySensorEntity):
+    """Diagnostic: is an actual GATT session connected right now?
+
+    Separate from Signal Strength (advertisement RSSI) and from
+    entity availability/reachability: RSSI is neither a connection
+    indicator nor proof of command delivery.  BLE lights normally
+    release their session when idle (connection_mode=release), so
+    ``off`` after an idle timeout is expected and is *not* device
+    unavailability; this entity therefore stays available and
+    reports the session truth.  If the session flag cannot be read,
+    the state is unknown (``is_on is None``), never fabricated.
+
+    Only ordinary BLE lights (GoveeBLECoordinator, which owns the
+    GATT client) get this entity.  LAN/Wi-Fi and cloud transports
+    have no BLE GATT session here, passive sensors are
+    advertisement-only by design, and gateway leaf sub-devices must
+    not inherit the gateway's session -- none of those routes
+    fabricate a connected state.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "GATT Connected"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = (
+            f"{coordinator.address.replace(':', '').lower()}_gatt_connected"
+        )
+        self._attr_device_info = coordinator.device_info
+
+    def _diagnostics(self) -> dict:
+        getter = getattr(self.coordinator, "connection_diagnostics", None)
+        if callable(getter):
+            snapshot = getter()
+            if isinstance(snapshot, dict):
+                return snapshot
+        return {"connected": None}
+
+    @property
+    def available(self) -> bool:
+        # Session truth is always reportable; idle-off and unknown
+        # are states, not unavailability.
+        return True
+
+    @property
+    def is_on(self) -> bool | None:
+        connected = self._diagnostics().get("connected")
+        return connected if isinstance(connected, bool) else None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        snapshot = self._diagnostics()
+        return {
+            "session_type": "actual_gatt",
+            "connection_mode": snapshot.get("connection_mode"),
+            "last_connected_at": snapshot.get("last_connected_at"),
+            "last_disconnected_at": snapshot.get("last_disconnected_at"),
+            "last_disconnect_reason": snapshot.get(
+                "last_disconnect_reason"),
+            "idle_disconnect_is_unavailable": False,
+        }
+
+    async def async_added_to_hass(self) -> None:
+        added = getattr(super(), "async_added_to_hass", None)
+        if added is not None:
+            await added()
+        subscribe = getattr(
+            self.coordinator, "async_add_connection_listener", None)
+        if callable(subscribe):
+            @callback
+            def _on_connection_change() -> None:
+                self.async_write_ha_state()
+
+            self.async_on_remove(subscribe(_on_connection_change))
+

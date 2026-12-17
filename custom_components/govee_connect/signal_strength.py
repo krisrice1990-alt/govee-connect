@@ -137,6 +137,11 @@ class SignalStrengthTracker:
         if value is None:
             return False
         name = source.strip() if isinstance(source, str) and source.strip() else "unknown"
+        existing = self._by_source.get(name)
+        if existing is not None and existing.received_monotonic > now_monotonic:
+            # Out-of-order/late copy from the same receiver: never let
+            # an older packet regress the reading or its freshness.
+            return False
         self._by_source[name] = SignalReading(value, name, now_monotonic, now_wall)
         reading = self.selected(now_monotonic)
         if reading is None:  # pragma: no cover - just ingested a fresh reading

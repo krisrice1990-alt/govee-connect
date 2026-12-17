@@ -28,7 +28,7 @@ class _CoordinatorBase(DataUpdateCoordinator[dict[str, Any]]):
     mixin type-checks without importing the concrete coordinator. No ``__init__`` here.
     """
 
-    brightness_pct: int
+    brightness_pct: int | None
     profile: ModelProfile
     address: str
     model: str
@@ -36,7 +36,8 @@ class _CoordinatorBase(DataUpdateCoordinator[dict[str, Any]]):
     effect_categories: frozenset[str]
     prefix_effect_names: bool
     always_include_custom_effects: bool
-    is_on: bool
+    is_on: bool | None
+    _h613_pending_queries: dict[str, tuple[float, int, object]]
     effect: str | None
     fw_version: str | None
     hw_version: str | None

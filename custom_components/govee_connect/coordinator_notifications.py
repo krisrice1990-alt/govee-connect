@@ -35,6 +35,8 @@ from .generated_protocol_adapter import (
     upload_ack_success,
 )
 from .h6099_controls import h6099_control_status
+from .h613839_status import GRAMMAR as H613839_GRAMMAR
+from .h613839_status import H613839Status, classify_frame as classify_h613839_frame
 from .h6181_protocol import H6181Status
 from .light_commands import (
     kelvin_companion_rgb,
@@ -503,6 +505,34 @@ class _NotificationMixin(_CoordinatorBase):
                 self._bulk_query_deadline = None
                 self._bulk_query_incomplete = not succeeded
 
+    def _arm_h613_pending(self, domain: str, *, deadline: float) -> None:
+        """Arm pending-query context before an H613839 query write."""
+        pending = getattr(self, "_h613_pending_queries", None)
+        if pending is None:
+            pending = self._h613_pending_queries = {}
+        pending[domain] = (deadline, self._profile_generation, self._notification_token)
+
+    def _h613_pending_domain(self, domain: str) -> str | None:
+        """Domain whose query reply is still awaited on this connection.
+
+        Entries are armed by _send_state_queries before the query
+        write and carry (deadline, profile generation, notification
+        token); an expired or generation/token-mismatched entry is
+        stale and never lets a late zero byte pose as a read reply.
+        """
+        pending = getattr(self, "_h613_pending_queries", None)
+        if not pending:
+            return None
+        now = time.monotonic()
+        for pending_domain, (deadline, generation, token) in list(pending.items()):
+            if (
+                now > deadline
+                or generation != self._profile_generation
+                or token is not self._notification_token
+            ):
+                pending.pop(pending_domain, None)
+        return domain if domain in pending else None
+
     def _notify_callback(self, _sender: Any, data: bytearray) -> None:
         frame = bytes(data)
         if self._encryption is not None:
@@ -560,6 +590,33 @@ class _NotificationMixin(_CoordinatorBase):
             self._record_packet("rx", frame, outcome="parsed", reason="native_zone_status", parser=zone_result.parser)
             self.async_set_updated_data(self.data or {})
             return
+        h613_pending_domain = None
+        if self.profile.status_grammar == H613839_GRAMMAR and frame[:1] == b"\xaa":
+            h613_pending_domain = self._h613_pending_domain(
+                {0x01: "power", 0x04: "brightness", 0x05: "colour_mode"}.get(
+                    frame[1] if len(frame) > 1 else -1, ""
+                )
+            )
+            kind, _status, reason = classify_h613839_frame(
+                frame, pending_domain=h613_pending_domain
+            )
+            if kind == "ack":
+                # AA0500 mode-write ACK, or an ambiguous zero with no
+                # matching query pending: never state, never effect.
+                self._record_packet(
+                    "rx", frame, outcome="parsed", reason=reason, parser="h613839_status"
+                )
+                return
+            if kind == "reject":
+                self._record_packet(
+                    "rx",
+                    frame,
+                    outcome="rejected",
+                    reason=reason,
+                    parser="h613839_status",
+                    domain=frame[1] if len(frame) > 1 else None,
+                )
+                return
         ack = parse_command_ack_result(frame, self.model, profile=self.profile)
         if ack.parsed is not None:
             setting = self._setting_ack
@@ -615,7 +672,9 @@ class _NotificationMixin(_CoordinatorBase):
                 "" if self._dreamview_private_write else frame.hex(),
             )
             return
-        result = decode_status_frame_result(frame, self.model, profile=self.profile)
+        result = decode_status_frame_result(
+            frame, self.model, profile=self.profile, pending_domain=h613_pending_domain
+        )
         decoded = result.parsed
         if decoded is None:
             reason = result.rejection.value if result.rejection is not None else "schema_rejected"
@@ -701,7 +760,7 @@ class _NotificationMixin(_CoordinatorBase):
                     bool(generated.values["is_on"])
                     if isinstance(generated, ParsedH6179Status)
                     else bool(generated.is_on)
-                    if isinstance(generated, H6181Status | SpeculativeStatus)
+                    if isinstance(generated, H6181Status | SpeculativeStatus | H613839Status)
                     else bool(generated.body.is_on)
                 )
                 if self._accept_expected("is_on", value):
@@ -719,7 +778,7 @@ class _NotificationMixin(_CoordinatorBase):
                     # (H6182) the byte is read as percent and a
                     # register above 100 is rejected, not misread.
                     else int(generated.brightness_register)
-                    if isinstance(generated, H6181Status)
+                    if isinstance(generated, H6181Status | H613839Status)
                     else int(generated.percent)
                     if isinstance(generated, SpeculativeStatus)
                     else int(generated.body.percent)
@@ -728,6 +787,15 @@ class _NotificationMixin(_CoordinatorBase):
                     if hasattr(generated.body, "register")
                     else int(generated.body.brightness_pct)
                 )
+                if isinstance(generated, H613839Status):
+                    # Raw byte is percent (pact 10/1,10/2) or the
+                    # pact-selected register; zero/out-of-range is
+                    # rejected, never clamped into invented state.
+                    wire_range = self.profile.brightness_wire_range
+                    if brightness_value < 1 or brightness_value > (
+                        wire_range[1] if wire_range is not None else 100
+                    ):
+                        raise ValueError("brightness reply outside profile range")
                 if self.profile.brightness_wire_range is not None:
                     brightness_value = decode_wire_brightness(brightness_value, self.profile.brightness_wire_range)
                 if not 0 <= brightness_value <= 100:
@@ -915,6 +983,10 @@ class _NotificationMixin(_CoordinatorBase):
                             if spec.key not in self._initialized_music_parameters:
                                 setattr(self, spec.key, spec.default)
                                 self._initialized_music_parameters.add(spec.key)
+            if self.profile.status_grammar == H613839_GRAMMAR:
+                pending = getattr(self, "_h613_pending_queries", None)
+                if pending is not None:
+                    pending.pop(domain.value, None)
             self._mark_received(domain, *observed)
             self.async_set_updated_data(self.data or {})
         except (IndexError, ValueError):

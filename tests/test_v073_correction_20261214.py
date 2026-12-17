@@ -167,11 +167,14 @@ class ConditionalBranchTests(unittest.TestCase):
         for bad in (None, "", "1", "1.04", "1.04.033", "a.bb.ccc",
                     "10.4.03"):
             self.assertIsNone(const._is_telink_hardware(bad), bad)
-        # APK parseHardVersion exactly: major "1" is Telink for any
-        # second part; major "2" is BK_01 (non-Telink) only at
-        # second part "01", else null/undecidable; major "3" is an
-        # FRK type (non-Telink) for every second part (FRK_DEF
-        # fallback); other majors are null. No digit check in APK.
+        # APK parseHardVersion branch semantics for valid digit
+        # identities: major "1" is Telink; major "2" is BK_01
+        # (non-Telink) only at second part "01", else
+        # null/undecidable; major "3" is an FRK type (non-Telink)
+        # for every second part (FRK_DEF fallback); other majors
+        # are null.  Batch D qualification: the APK's missing
+        # digit check is not inherited -- malformed identities are
+        # undecidable (tests/test_batchd_v074_20261216.py).
         self.assertTrue(const._is_telink_hardware("1.99.99"))
         self.assertIsNone(const._is_telink_hardware("2.99.99"))
         self.assertIsNone(const._is_telink_hardware("2.02.02"))

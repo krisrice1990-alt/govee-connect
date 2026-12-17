@@ -55,6 +55,7 @@ from .sensor_family_protocol import (
 )
 from .h5610_protocol import H5610Advertisement, merge_h5610_advertisements
 from .sensor_protocol import ClimateAdvertisement, DualProbeAdvertisement, EncryptedEventAdvertisement, EnvironmentAdvertisement, MultiSensorAdvertisement, PresenceAdvertisement, ProbeAdvertisement, SixProbeAdvertisement, merge_probe_advertisements, parse_passive_sensor_advertisement, scanning_mode_for_model
+from .signal_strength import monotonic_age
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -169,11 +170,19 @@ class GoveePassiveSensorCoordinator(DataUpdateCoordinator[PassiveSensorData]):
             reading = self._parse(info)
             if reading is not None:
                 # Only a fresh advertisement counts; HA may retain
-                # last service info long after the device vanished,
-                # so rely on the callback timestamp when available.
-                seen = getattr(info, "time", None)
-                if seen is None or time.time() - seen <= STALE_AFTER_SECONDS:
-                    self._last_seen_monotonic = time.monotonic()
+                # last service info long after the device vanished.
+                # BluetoothServiceInfoBleak.time is MONOTONIC, not
+                # wall time: comparing time.time() to it made this
+                # refresh always look stale, so identical payloads
+                # (which never reach the change-driven callback)
+                # starved the sensor into unavailability while the
+                # device kept advertising (v0.7.4 review F4 sibling).
+                # An unknown timestamp proves nothing and refreshes
+                # nothing; freshness is never fabricated.
+                now = time.monotonic()
+                age = monotonic_age(getattr(info, "time", None), now)
+                if age is not None and age <= STALE_AFTER_SECONDS:
+                    self._last_seen_monotonic = now - age
                     return self._merge_reading(reading)
         if self.is_stale:
             return None

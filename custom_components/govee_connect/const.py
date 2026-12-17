@@ -1294,12 +1294,22 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
     # H613E (SkuH613A extends SkuH6138, goodsType 39); Govee's
     # public H613A library on disk is byte-identical to H613E's
     # (82 scenes). 9 scene_type-0 selector scenes enabled; 73
-    # param scenes gated off (A3 upload unproven). Optimistic
-    # state only, no readback claim, untested on hardware.
+    # param scenes gated off (A3 upload unproven). Readback
+    # wired F3 (h613839_status), untested on hardware.
     "H613A": ModelProfile(
         "H613A LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H600A",
+        # F3 readback (h613839_status): AA01 switch / AA04 brightness /
+        # AA05 selector-01 mode queries from BleReadManager's
+        # controllers. Implemented, hardware-unverified; assumed
+        # state until the first power reply lands.
+        status_grammar="H613839",
+        colour_mode_query_selector=1,
+        read_domains=frozenset(
+            {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE}
+        ),
+        static_readback_echoes_color=True,
         effect_grammar="H613839",
         command_operations=frozenset({"power", "brightness", "static", "scene"}),
         supports_scenes=True,
@@ -1318,12 +1328,22 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
     # H613E (SkuH613B extends SkuH6138, goodsType 39); Govee's
     # public H613B library on disk is byte-identical to H613E's
     # (82 scenes). 9 scene_type-0 selector scenes enabled; 73
-    # param scenes gated off (A3 upload unproven). Optimistic
-    # state only, no readback claim, untested on hardware.
+    # param scenes gated off (A3 upload unproven). Readback
+    # wired F3 (h613839_status), untested on hardware.
     "H613B": ModelProfile(
         "H613B LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H600A",
+        # F3 readback (h613839_status): AA01 switch / AA04 brightness /
+        # AA05 selector-01 mode queries from BleReadManager's
+        # controllers. Implemented, hardware-unverified; assumed
+        # state until the first power reply lands.
+        status_grammar="H613839",
+        colour_mode_query_selector=1,
+        read_domains=frozenset(
+            {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE}
+        ),
+        static_readback_echoes_color=True,
         effect_grammar="H613839",
         command_operations=frozenset({"power", "brightness", "static", "scene"}),
         supports_scenes=True,
@@ -1342,12 +1362,22 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
     # H613E (SkuH613D extends SkuH6138, goodsType 39); Govee's
     # public H613D library on disk is byte-identical to H613E's
     # (82 scenes). 9 scene_type-0 selector scenes enabled; 73
-    # param scenes gated off (A3 upload unproven). Optimistic
-    # state only, no readback claim, untested on hardware.
+    # param scenes gated off (A3 upload unproven). Readback
+    # wired F3 (h613839_status), untested on hardware.
     "H613D": ModelProfile(
         "H613D LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H600A",
+        # F3 readback (h613839_status): AA01 switch / AA04 brightness /
+        # AA05 selector-01 mode queries from BleReadManager's
+        # controllers. Implemented, hardware-unverified; assumed
+        # state until the first power reply lands.
+        status_grammar="H613839",
+        colour_mode_query_selector=1,
+        read_domains=frozenset(
+            {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE}
+        ),
+        static_readback_echoes_color=True,
         effect_grammar="H613839",
         command_operations=frozenset({"power", "brightness", "static", "scene"}),
         supports_scenes=True,
@@ -1486,7 +1516,8 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
     # H613E is a bounded legacy-0D profile. Its APK-derived RGB and Kelvin
     # payloads exactly match H600A's whole-bulb static envelope, but its
     # AA 05 00 reply is a write acknowledgement rather than a state update.
-    # Do not borrow H600A's status grammar. Brightness is pact-dependent
+    # Do not borrow H600A's status grammar; F3 wires the h613839
+    # grammar instead (h613839_status). Brightness is pact-dependent
     # (h613e_protocol), not the H600A percentage byte, and native Kelvin
     # is an arbitrary integer with a curve companion, not H600A's 100 K
     # table grid.
@@ -1499,13 +1530,28 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
     # Govee's public H613E library (82 scenes, fetched 2026-11-01):
     # 9 scene_type-0 selector scenes are enabled; the 73 scene_type-1
     # param scenes stay gated off -- their A3 companion upload is not
-    # proven for this SKU/revision on evidence on disk. No effect
-    # readback is claimed (state readback still missing); effect state
-    # is optimistic only. Untested on the strip until Kris's live test.
+    # proven for this SKU/revision on evidence on disk. State/effect
+    # readback wired F3 (h613839_status: AA01/AA04/AA05 selector 01,
+    # AA0500 ACK distinguished); untested on the strip until Kris's
+    # live test, so no hardware claim yet.
     "H613E": ModelProfile(
         "H613E LED Strip",
         support_quality=SupportQuality.SUPPORTED,
         command_grammar="H600A",
+        # F3 readback (h613839_status): AA01 switch / AA04 brightness /
+        # AA05 selector-01 mode queries from BleReadManager's
+        # controllers; AA0500 is a write ACK, never a mode read.
+        # Implemented, hardware-unverified; assumed state until the
+        # first power reply lands. Identity (fw/hw) reads are not
+        # claimed -- their controller command types are unexcerpted.
+        status_grammar="H613839",
+        colour_mode_query_selector=1,
+        read_domains=frozenset(
+            {ReadDomain.POWER, ReadDomain.BRIGHTNESS, ReadDomain.COLOUR_MODE}
+        ),
+        static_readback_echoes_color=True,
+        static_readback_kelvin=True,
+        static_readback_zero_kelvin_is_rgb=True,
         effect_grammar="H613839",
         command_operations=frozenset({"power", "brightness", "static", "scene"}),
         supports_scenes=True,
@@ -5277,7 +5323,7 @@ def _restricted_exact_profile(profile: ModelProfile, row) -> ModelProfile:
     )
 
 def _is_telink_hardware(hardware: str | None) -> bool | None:
-    """APK OtaType.parseHardVersion Telink test, exactly.
+    """APK OtaType.parseHardVersion Telink test, identity-qualified.
 
     parseHardVersion: empty or length != 7 -> null; split on "."
     must give 3 parts (no digit check); major "1" -> Telink;
@@ -5285,13 +5331,21 @@ def _is_telink_hardware(hardware: str | None) -> bool | None:
     major "3" -> an FRK type for second part 01/02/03/04/06/07/08
     and FRK_DEF otherwise (never null); any other major -> null.
     True = Telink, False = a proven non-Telink OtaType, None =
-    parseHardVersion null (undecidable, never proven either way).
+    undecidable (never proven either way).
+
+    Qualification (v0.7.4 review, Batch D): the APK's missing digit
+    check is NOT inherited.  Only a strict ``d.dd.dd`` ASCII-digit
+    identity qualifies; malformed strings the Java parser would
+    accept ("1.ab.cd" -> Telink, "3.ab.cd" -> FRK_DEF) and
+    trailing/leading/double-separator forms ("1.02.0.", which
+    Java's split would read as 3 parts) are undecidable here, never
+    a valid hardware identity.
     """
-    if not isinstance(hardware, str) or len(hardware) != 7:
+    if not isinstance(hardware, str):
+        return None
+    if re.fullmatch(r"[0-9]\.[0-9]{2}\.[0-9]{2}", hardware) is None:
         return None
     parts = hardware.split(".")
-    if len(parts) != 3:
-        return None
     if parts[0] == "1":
         return True
     if parts[0] == "2":

@@ -284,11 +284,31 @@ class GoveeSignalStrengthSensor(CoordinatorEntity, SensorEntity):
     (local adapter / ESPHome proxies); no GATT connection or control
     packet is opened for a reading, and no cloud source is used.
     Advertisement RSSI is the receiving scanner's measurement, not
-    the RSSI of any GATT connection.  Selection, throttling and
-    stale expiry live in signal_strength.SignalStrengthTracker.
+    the RSSI of any GATT connection, and it is neither a connection
+    indicator nor proof of command delivery.  Selection, throttling
+    and stale expiry live in signal_strength.SignalStrengthTracker.
     LAN/Wi-Fi and cloud devices get no such entity: their protocols
     in this integration supply no real signal-strength field, and
-    none is inferred from latency or Bluetooth.
+    none is inferred from latency or Bluetooth.  Gateway leaf
+    sub-devices likewise get no advertisement-RSSI sensor (no leaf
+    BLE address); their gateway-reported raw Signal diagnostic is
+    labelled ``measurement_type=gateway_reported``, never dBm.
+
+    Freshness (v0.7.4 review F4): the change-driven
+    ``bluetooth.async_register_callback`` does not dispatch identical
+    advertisements, so unchanged payloads starved this sensor even
+    while the device kept advertising.  Where available we therefore
+    use ``bluetooth.async_register_advertisement_callback``
+    (evidenced in HA 2026.12.0's habluetooth manager: fires for every
+    advertisement, once per scanner, before source arbitration, so
+    weaker proxies are still attributed).  The declared minimum HA
+    (hacs.json 2026.1.0) predates that evidence, so absence is
+    feature-detected: the fallback keeps the change-driven callback
+    and refreshes from manager history on the expiry tick, disclosed
+    as ``advertisement_callback=change_driven_fallback``.  The
+    fallback proves freshness from the winning source's timestamp
+    only; it cannot attribute every proxy.  Neither path removes
+    stale expiry or invents RSSI.
     """
 
     _attr_has_entity_name = True
@@ -302,6 +322,8 @@ class GoveeSignalStrengthSensor(CoordinatorEntity, SensorEntity):
         super().__init__(coordinator)
         self._connectable = connectable
         self._tracker = SignalStrengthTracker()
+        # Set in async_added_to_hass once the HA API surface is known.
+        self._advertisement_callback_mode = "not_registered"
         self._attr_unique_id = (
             f"{coordinator.address.replace(':', '').lower()}_signal_strength"
         )
@@ -331,9 +353,13 @@ class GoveeSignalStrengthSensor(CoordinatorEntity, SensorEntity):
         now = time.monotonic()
         reading = self._tracker.selected(now)
         if reading is None:
-            return {"measurement_type": "bluetooth_advertisement"}
+            return {
+                "measurement_type": "bluetooth_advertisement",
+                "advertisement_callback": self._advertisement_callback_mode,
+            }
         return {
             "measurement_type": "bluetooth_advertisement",
+            "advertisement_callback": self._advertisement_callback_mode,
             "receiver": reading.source,
             "last_seen": datetime.fromtimestamp(
                 reading.received_wall, tz=timezone.utc
@@ -392,22 +418,48 @@ class GoveeSignalStrengthSensor(CoordinatorEntity, SensorEntity):
         )
 
         @callback
-        def _on_advertisement(service_info, _change) -> None:
+        def _on_advertisement(service_info, _change=None) -> None:
+            # _change is present only on the change-driven fallback;
+            # the every-advertisement callback passes one argument.
             self._ingest_service_info(service_info)
 
-        self.async_on_remove(
-            bluetooth.async_register_callback(
-                self.hass,
-                _on_advertisement,
-                bluetooth.BluetoothCallbackMatcher(
-                    address=address, connectable=self._connectable
-                ),
-                bluetooth.BluetoothScanningMode.PASSIVE,
-            )
+        register_every = getattr(
+            bluetooth, "async_register_advertisement_callback", None
         )
+        if callable(register_every):
+            self._advertisement_callback_mode = "every_advertisement"
+            self.async_on_remove(
+                register_every(self.hass, _on_advertisement, address)
+            )
+        else:
+            # Older HA without the every-advertisement API: keep the
+            # change-driven callback and let the tick refresh from
+            # manager history (timestamp-true; see _on_tick).
+            self._advertisement_callback_mode = "change_driven_fallback"
+            self.async_on_remove(
+                bluetooth.async_register_callback(
+                    self.hass,
+                    _on_advertisement,
+                    bluetooth.BluetoothCallbackMatcher(
+                        address=address, connectable=self._connectable
+                    ),
+                    bluetooth.BluetoothScanningMode.PASSIVE,
+                )
+            )
 
         @callback
         def _on_tick(_now) -> None:
+            if self._advertisement_callback_mode == "change_driven_fallback":
+                # Identical advertisements never reach the
+                # change-driven callback, but manager history keeps
+                # the winning source's latest timestamp/RSSI.
+                # Ingesting it is timestamp-true: stale history
+                # expires on the same rule, nothing is made fresh.
+                self._ingest_service_info(
+                    bluetooth.async_last_service_info(
+                        self.hass, address, connectable=self._connectable
+                    )
+                )
             if self._tracker.check_expiry(time.monotonic()):
                 self.async_write_ha_state()
 

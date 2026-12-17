@@ -809,9 +809,16 @@ def require_profile_packet(frame: bytes, profile: ModelProfile) -> None:
                 if profile.command_grammar in WHOLE_BULB_GRAMMARS:
                     detail = command.body.detail
                     companion = bytes((detail.companion_rgb.red, detail.companion_rgb.green, detail.companion_rgb.blue))
-                    expected_companion = _TABLE_KELVIN_RGB.get(static.kelvin or 0, bytes(3))
+                    # Companion policy is per exact profile, not per
+                    # shared grammar: H613E (H600A grammar) carries
+                    # its APK curve companion, H601C carries the
+                    # table companion on-grid and zero off-grid
+                    # (APK Bytes.A), table profiles carry the table.
+                    expected_companion = whole_bulb_kelvin_companion(
+                        static.kelvin or 0, profile
+                    )
                     if companion != expected_companion:
-                        raise ValueError(f"{profile.command_grammar} authored companion RGB does not match Kelvin")
+                        raise ValueError(f"{profile.name} authored companion RGB does not match Kelvin")
                 if static.segment_mask is not None and not static.segment_mask:
                     raise ValueError("no segments selected")
                 if static.segment_mask is not None and (
@@ -1799,6 +1806,27 @@ def table_kelvin_rgb(kelvin: int) -> tuple[int, int, int]:
     return red, green, blue
 
 
+def whole_bulb_kelvin_companion(kelvin: int, profile: ModelProfile) -> bytes:
+    """Expected companion RGB for a whole-bulb static frame.
+
+    Single source of truth shared by the builder and the packet
+    gate, keyed to the exact selected profile's evidenced policy:
+    legacy-0D arbitrary Kelvin (H613E only) uses the APK curve
+    companion at any integer Kelvin; every other whole-bulb
+    profile uses the 100 K table companion, which is zero off
+    the table grid (H601C's APK Bytes.A behaviour: companion
+    only on a table hit).  Kelvin 0 is an RGB frame and carries
+    a zero companion.
+    """
+    if not kelvin:
+        return bytes(3)
+    if profile.legacy_0d_arbitrary_kelvin:
+        from .h613e_protocol import kelvin_companion_rgb
+
+        return bytes(kelvin_companion_rgb(kelvin))
+    return _TABLE_KELVIN_RGB.get(kelvin, bytes(3))
+
+
 def _build_h6072_legacy_colour(
     mask: int, direct: tuple[int, int, int], kelvin: int, preview: tuple[int, int, int]
 ) -> bytes:
@@ -1835,18 +1863,11 @@ def _build_whole_bulb_static_colour(
         profile.legacy_0d_arbitrary_kelvin or profile.arbitrary_kelvin_zero_companion
     ):
         raise ValueError(f"{profile.command_grammar} Kelvin must use the 100 K grid")
-    if kelvin and profile.legacy_0d_arbitrary_kelvin:
-        # H613E native-white: arbitrary integer Kelvin field with the
-        # curve-derived companion (h613e_protocol APK trace), not the
-        # discrete table.  The outbound transform re-applies the same
-        # companion, so pre- and post-transform packets agree.
-        from .h613e_protocol import kelvin_companion_rgb
-
-        companion = kelvin_companion_rgb(kelvin)
-    else:
-        # Table companion on-grid; zero companion off-grid (H601C APK
-        # Bytes.A behaviour, arbitrary_kelvin_zero_companion).
-        companion = _TABLE_KELVIN_RGB.get(kelvin, bytes(3))
+    # Per-profile companion (see whole_bulb_kelvin_companion):
+    # H613E curve, table on-grid, zero off-grid for H601C.  The
+    # H613E outbound transform re-applies the same curve
+    # companion, so pre- and post-transform packets agree.
+    companion = whole_bulb_kelvin_companion(kelvin, profile)
     root_type = _COMMAND_ROOTS[profile.command_grammar or ""][1]
     root = root_type()
     root.header = b"\x33"

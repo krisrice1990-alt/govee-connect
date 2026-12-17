@@ -1075,7 +1075,7 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
         )
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         projection = self._projection()
         if projection is not None and "power" in projection:
             return projection["power"]
@@ -1108,7 +1108,14 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
                 # Shown from an unconfirmed command expectation, not
                 # from a device report.
                 return True
-        return not self.coordinator.profile.can_read(ReadDomain.POWER)
+        if not self.coordinator.profile.can_read(ReadDomain.POWER):
+            return True
+        if self.coordinator.profile.status_grammar == "H613839":
+            # Readback is wired but unproven on hardware: assumed
+            # until a real power reply lands, then confirmed.
+            revisions = getattr(self.coordinator, "_field_revisions", {}) or {}
+            return not revisions.get("is_on")
+        return False
 
     @property
     def brightness(self) -> int | None:
@@ -1117,6 +1124,8 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
         projection = self._projection()
         if projection is not None and "brightness_pct" in projection:
             return round(projection["brightness_pct"] * 255 / 100)
+        if self.coordinator.brightness_pct is None:
+            return None
         return round(self.coordinator.brightness_pct * 255 / 100)
 
     @property
@@ -1588,6 +1597,11 @@ class GoveeBLELight(_GoveeLightServicesMixin, GoveeBLEEntity, RestoreEntity, Lig
         retry_command: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         profile = self.coordinator.profile
+        if profile.status_grammar == "H613839":
+            # Readback parser is hardware-unverified (F3): a silent
+            # or misparsed reply must never fail/retry a command
+            # that already reached GATT. Poll readback still runs.
+            return
         expectations = {
             field: value
             for field, value, readable in (
