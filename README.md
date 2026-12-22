@@ -1,5 +1,7 @@
 # Govee Connect for Home Assistant
 
+[![Support](https://img.shields.io/badge/support-PayPal-00457C?logo=paypal&logoColor=white)](https://paypal.me/ricearoni420)
+
 One Home Assistant integration for Govee devices.
 
 **Local first, cloud second.** Version 0.7.4. Devices that
