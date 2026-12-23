@@ -1,5 +1,6 @@
 # Govee Connect for Home Assistant
 
+[![Downloads](https://img.shields.io/github/downloads/krisrice1990-alt/govee-connect/total)](https://github.com/krisrice1990-alt/govee-connect/releases)
 [![Support](https://img.shields.io/badge/support-PayPal-00457C?logo=paypal&logoColor=white)](https://paypal.me/ricearoni420)
 
 One Home Assistant integration for Govee devices.
